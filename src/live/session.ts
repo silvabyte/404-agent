@@ -213,13 +213,13 @@ export class LiveSession {
   requireClient(): Sp404Client {
     if (this.client) return this.client;
     throw new DeviceUnavailable(
-      this.opts.fake ? "simulated unit not connected" : "the unit's USB serial link isn't connected. Plug the SP-404MKII in over USB-C (no hub), power it on; `404-agent doctor` shows what's missing.",
+      this.opts.fake ? "simulated unit not connected" : "the SP-404MKII isn't connected. Ask the person to plug it in with USB-C (no hub), power it on, and run `404-agent doctor`.",
     );
   }
 
   requireMidi(): MidiPort {
     if (this.midi) return this.midi;
-    throw new DeviceUnavailable("the unit's USB MIDI port isn't open. Check `amidi -l` lists the SP-404MKII and nothing else holds it (see README > MIDI access).");
+    throw new DeviceUnavailable("the unit's USB MIDI port isn't open. Check that `amidi -l` lists the SP-404MKII and no other program is using it.");
   }
 
   /** Tempo from MIDI clock, if the unit has sent clock in the last second. */
@@ -281,7 +281,7 @@ export class LiveSession {
   capture(seconds = 16, bpm?: number, bars = 0, name?: string): { pattern: Pattern; bpm: number; files: { bin: string; mid: string } } {
     const hits = this.hits(seconds);
     const report = grooveReport(hits, { bpm, clockBpm: this.clockBpm() });
-    if (!report.tempo || hits.length < 6) throw new Error(`not enough to capture: ${hits.length} hit(s) in the last ${seconds} s${report.tempo ? "" : ", tempo unknown (pass bpm)"}`);
+    if (!report.tempo || hits.length < 6) throw new Error(`not enough to capture: ${hits.length} hit(s) in the last ${seconds} s${report.tempo ? "" : ". Pass bpm"}`);
     const t = timing(hits, report.tempo.bpm, report.tempo.source === "clock" ? this.clockStart : undefined)!;
     const pattern = transcribe(hits, report.tempo.bpm, t.phase, bars, this.clockStart ?? hits[0]!.t);
     const files = this.savePattern(pattern, report.tempo.bpm, name ?? `capture-${stamp()}`);
@@ -377,7 +377,7 @@ export class LiveSession {
 
   /** A note for the agent when DOOM OS might keep its own copy of what was changed. */
   private doomNote(what: string): string[] {
-    return this.firmware === "doomos" ? [`DOOM OS keeps its own track/p-lock data; how it reacts to ${what} changed behind it is untested. Undo is there if it misbehaves.`] : [];
+    return this.firmware === "doomos" ? [`DOOM OS keeps its own data alongside ${what}, and writing them from outside hasn't been tested. Ask the person to check the unit; undo if it's wrong.`] : [];
   }
 
   async writePattern(project1: number, slot: number, p: Pattern) {

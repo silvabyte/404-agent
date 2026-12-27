@@ -55,8 +55,8 @@ export function openRawMidi(path: string, name = path): MidiPort {
 export function midiOpenHint(e: unknown): string {
   const code = (e as NodeJS.ErrnoException)?.code ?? "";
   if (code === "EACCES")
-    return "no access to /dev/snd: log in on a local seat (systemd-logind grants it) or `sudo usermod -aG audio $USER`";
+    return "run `sudo usermod -aG audio $USER`, then log in again";
   if (code === "EBUSY")
-    return "another program holds the raw MIDI port (a DAW using ALSA raw MIDI, amidi, a2jmidid?); close it, or point it at the ALSA sequencer port instead";
+    return "another program has the MIDI port open (a DAW, amidi, a2jmidid). Close it and retry";
   return "check `amidi -l` lists the SP-404MKII";
 }

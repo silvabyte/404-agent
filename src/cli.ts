@@ -23,42 +23,38 @@ import { DeviceUnavailable, loadProject, openDevice, openMidiPort, type Device, 
 import { LiveSession } from "./live/session";
 import { createServer } from "./mcp/server";
 
-const HELP = `404-agent ${pkg.version}: connect the agent you already use (Claude Code, or any MCP client) live to a Roland SP-404MKII (stock 5.52 or DOOM OS)
+const HELP = `404-agent ${pkg.version}: connect Claude Code (or any MCP client) to a Roland SP-404MKII
 
 Usage: 404-agent <command> [options]
 
-Connect an agent
-  mcp                        Serve the live connection over MCP on stdio. Add it to Claude Code with:
-                               claude mcp add sp404 -- 404-agent mcp
-                             (add --fake --fake-play to try it on the simulated unit)
+Start here
+  doctor                 Find the unit and check access
+  mcp                    Run the MCP server. Add it to Claude Code with:
+                           claude mcp add sp404 -- 404-agent mcp
 
-Plumbing
-  doctor [--hash-card]       Find the unit's USB serial + MIDI ports and show settings
-  watch                      Print the live event stream (pads, MIDI, selection) to the terminal
-  status                     Show current project / bank / pad from the unit
-  ls [PATH]                  List a directory on the unit (SD: prefix for the SD card)
-  show --pattern A1 [--project N] | show FILE.BIN
-                             Print a pattern as a step grid
-  snapshot [--project N] [--with-samples]
-                             Pull a project into the local git store (read-only on the unit)
-  history                    Show the snapshot store's git log
-  changes                    Show the change history (undo/redo stacks and recent commits)
-  undo [N] / redo [N]        Undo or redo the last N changes made to the unit (default 1)
-  audition FILE.BIN [--bpm N] [--loops N]
-                             Play a pattern file on the unit over USB MIDI
-  config [set KEY VALUE]     Show or persist firmware|port|midi|midiMode (in ${HOME}/config.json)
+Undo
+  changes                List changes you can undo
+  undo [N] / redo [N]    Undo or redo the last N changes (default 1)
+
+More
+  watch                  Print pad hits as you play
+  status                 Show the current project, bank and pad
+  ls [PATH]              List files on the unit (SD: for the card)
+  show --pattern A1      Print a pattern as a step grid (or: show FILE.BIN)
+  snapshot               Back up the current project (--with-samples to include audio)
+  history                List backups
+  audition FILE.BIN      Play a pattern file on the unit (--bpm N, --loops N)
+  config set KEY VALUE   Save firmware, port, midi or midiMode (no args: show settings)
 
 Options
-  --firmware stock|doomos|auto   What the unit runs (default auto; affects write safety)
-  --port PATH                    Serial port (default: auto-detect Roland 0582:02E7)
-  --midi PATH                    ALSA rawmidi device (default: auto-detect "SP-404MKII")
-  --midi-mode A|B                The unit's MIDI Mode setting (default A)
-  --fake                         Use a simulated unit (no hardware needed)
-  --fake-play                    With --fake: simulate someone playing a beat
+  --fake                 Use a simulated unit (add --fake-play for a simulated player)
+  --firmware stock|doomos|auto   What the unit runs (default auto)
+  --project N            Project 1-16 (default: the current one)
+  --port PATH            Serial port (default: auto-detect)
+  --midi PATH            ALSA raw MIDI device (default: auto-detect)
+  --midi-mode A|B        The unit's MIDI Mode setting (default A)
 
-The connected agent has full control of the unit's content (samples, pads, patterns, project
-settings, effects, files). Every change is committed to a git history (${HOME}/history, or
-sim-history with --fake) and can be undone. Firmware and bootloader files are never written.
+Every change is saved to ${HOME}/history and can be undone. Firmware files are never written.
 `;
 
 const { values: flags, positionals } = parseArgs({
@@ -152,7 +148,7 @@ async function cmdMcp() {
   process.on("SIGTERM", shutdown);
   process.stdin.on("end", shutdown);
   await server.connect(transport);
-  log(`404-agent MCP server ready (${flags.fake ? "simulated unit" : "hardware"}; full control, every change versioned in ${historyDir()})`);
+  log(`404-agent MCP server ready (${flags.fake ? "simulated unit" : "hardware"}). Changes are saved in ${historyDir()}.`);
 }
 
 async function cmdWatch() {
@@ -160,7 +156,7 @@ async function cmdWatch() {
   await session.start();
   const st = await session.status();
   console.log(`Watching: serial ${st.connection.serial ?? "none"}, MIDI ${st.connection.midi ?? "none"}, firmware ${st.firmware}. Ctrl-C to stop.`);
-  if (!st.connection.midi) console.log("(No USB MIDI: pad hits come from the serial status poll, without velocity. Turn on PAD Note Out; see README.)");
+  if (!st.connection.midi) console.log("No USB MIDI, so pad hits have no velocity. Turn on PAD Note Out on the unit.");
   let cursor = session.events.cursor;
   const stopAt = flags.duration ? Date.now() + Number(flags.duration) * 1000 : Infinity;
   let running = true;
@@ -181,12 +177,13 @@ async function cmdWatch() {
 
 async function cmdDoctor() {
   console.log(`404-agent ${pkg.version}, home: ${HOME}`);
-  console.log(`firmware setting: ${firmwareSetting}${firmwareSetting === "auto" ? " (set it: 404-agent config set firmware stock|doomos)" : ""}`);
+  console.log(`firmware setting: ${firmwareSetting}${firmwareSetting === "auto" ? " (to set it: 404-agent config set firmware stock|doomos)" : ""}`);
   const ports = findSerialPorts();
-  console.log(ports.length ? `serial: ${ports.map((p) => `${p.path} (${p.product || "Roland 0582:02E7"})`).join(", ")}` : "serial: none found (unit off, not plugged in, or connected through a hub?)");
+  if (flags.fake) console.log("serial and midi: simulated unit");
+  else console.log(ports.length ? `serial: ${ports.map((p) => `${p.path} (${p.product || "Roland 0582:02E7"})`).join(", ")}` : "serial: none found. Plug the unit in without a hub and power it on.");
   const midis = listRawMidi();
   const sp = findSp404Midi();
-  console.log(midis.length ? `midi: ${midis.map((m) => `${m.path} [${m.name}]${m.path === sp?.path ? "  <- using" : ""}`).join("\n      ")}` : "midi: no ALSA rawmidi devices");
+  if (!flags.fake) console.log(midis.length ? `midi: ${midis.map((m) => `${m.path} [${m.name}]${m.path === sp?.path ? "  <- using" : ""}`).join("\n      ")}` : "midi: none found. Check `amidi -l`.");
   if (!ports.length && !flags.fake) return;
   await withDevice(async (d) => {
     try {
@@ -194,11 +191,11 @@ async function cmdDoctor() {
       console.log(`unit: project ${st.project + 1}, bank ${"ABCDEFGHIJ"[st.bank]}, pad ${st.pad + 1}${st.workingMode ? " (menu screen)" : ""}; firmware mode: ${d.firmware}`);
       const fw = await d.client!.stat("SD:SP404MKII_APP1.bin");
       if (fw && flags["hash-card"]) {
-        console.log(`reading SD:SP404MKII_APP1.bin (${fw.size} bytes) to identify it; this takes a while over serial...`);
+        console.log(`Reading SD:SP404MKII_APP1.bin to identify it (takes a while)...`);
         const id = identifyApp1(await d.client!.readFile("SD:SP404MKII_APP1.bin", 4 << 20));
-        console.log(`SD card APP1: ${id.name ?? "unrecognised"} (sha256 ${id.sha256}). This is what's on the card, not necessarily what's flashed.`);
+        console.log(`SD card APP1: ${id.name ?? "unrecognised"} (sha256 ${id.sha256}). That's the file on the card, which may differ from what's installed.`);
       } else if (fw) {
-        console.log(`note: the SD card holds SP404MKII_APP1.bin (${fw.size} bytes); --hash-card identifies it (stock 5.52 or DOOM OS 0.7.4).`);
+        console.log(`The SD card has SP404MKII_APP1.bin. Run doctor --hash-card to identify it.`);
       }
     } catch (e) {
       console.log(`unit: no answer (${(e as Error).message})`);
@@ -247,17 +244,17 @@ async function cmdSnapshot() {
   await withDevice(async (d) => {
     const project = await currentProject(d);
     const store = dir("projects");
-    console.log(`Snapshotting project ${project} into ${store} (read-only on the unit)...`);
+    console.log(`Backing up project ${project} to ${store}...`);
     const r = await snapshotProject(d.client!, project, store, { withSamples: !!flags["with-samples"], log: console.log });
     console.log(`${r.files} file(s) saved to ${r.dir}${r.commit ? `, commit ${r.commit}` : ", no changes since the last snapshot"}.`);
-    if (r.unknown.length) console.log(`Non-stock entries kept as-is (DOOM OS data?): ${r.unknown.join(", ")}`);
-    console.log(`See ${join(r.dir, "README.md")}; diff with: git -C ${store} log -p`);
+    if (r.unknown.length) console.log(`Kept as is (probably DOOM OS data): ${r.unknown.join(", ")}`);
+    console.log(`Summary: ${join(r.dir, "README.md")}`);
   });
 }
 
 function cmdHistory() {
   const store = join(HOME, "projects");
-  if (!existsSync(join(store, ".git"))) die("no snapshots yet; run `404-agent snapshot`");
+  if (!existsSync(join(store, ".git"))) die("no backups yet. Run: 404-agent snapshot");
   const r = Bun.spawnSync(["git", "-C", store, "log", "--stat", "--format=%h %ad %s", "--date=short"]);
   process.stdout.write(r.stdout);
 }
@@ -266,7 +263,7 @@ async function cmdAudition(file?: string) {
   if (!file) die("audition needs a pattern file");
   await withDevice(async (d) => {
     const port = openMidiPort({ midi: flags.midi ?? config.midi, log }, d.fake);
-    if (!port) die("no MIDI port for audition; is the unit connected? (404-agent doctor)");
+    if (!port) die("no MIDI port. Run: 404-agent doctor");
     const bpm = Number(flags.bpm ?? 90), loops = Number(flags.loops ?? 2);
     console.log(`Playing ${file} on ${port.name} at ${bpm} BPM, ${loops} loop(s)...`);
     await audition(port, parsePattern(readFileSync(file)), bpm, loops, midiMap);
@@ -281,7 +278,7 @@ function cmdChanges() {
   for (const e of st.undo) console.log(`  #${e.id}  ${e.at.slice(0, 19).replace("T", " ")}  ${e.label}`);
   console.log(`Redo stack (${st.redoDepth}):`);
   for (const e of st.redo) console.log(`  #${e.id}  ${e.label}`);
-  console.log(`\nHistory repo: ${session.history.dir} (git log there for everything)`);
+  console.log(`\nFull history: git -C ${session.history.dir} log`);
 }
 
 async function cmdUndoRedo(which: "undo" | "redo", n?: string) {
@@ -314,7 +311,7 @@ function cmdConfig(args: string[]) {
     midi: () => true,
     midiMode: (v) => v === "A" || v === "B",
   };
-  if (!allowed[key]?.(value)) die(`can't set ${key}=${value}`);
+  if (!allowed[key]?.(value)) die(`can't set ${key}=${value}. Keys: firmware (stock|doomos|auto), port, midi, midiMode (A|B)`);
   saveConfig({ ...config, [key]: value });
   console.log(`saved ${key}=${value}`);
 }
@@ -330,9 +327,9 @@ if (flags.help || !cmd || cmd === "help") {
 }
 
 const removed: Record<string, string> = {
-  coach: "The built-in coach is gone: connect your own agent with `404-agent mcp` and ask it to coach you (see README).",
-  review: "The built-in review is gone: connect your own agent with `404-agent mcp` (see README).",
-  generate: "Built-in generation is gone: connect your own agent with `404-agent mcp` and ask it for a pattern (see README).",
+  coach: "coach was removed. Connect your agent with `404-agent mcp` and ask it to coach you.",
+  review: "review was removed. Connect your agent with `404-agent mcp` and ask it to review your playing.",
+  generate: "generate was removed. Connect your agent with `404-agent mcp` and ask it for a pattern.",
 };
 
 const commands: Record<string, () => Promise<void> | void> = {
@@ -353,7 +350,7 @@ const commands: Record<string, () => Promise<void> | void> = {
 
 if (removed[cmd]) die(removed[cmd]);
 const run = commands[cmd];
-if (!run) die(`unknown command "${cmd}"; try 404-agent help`);
+if (!run) die(`unknown command "${cmd}". Run: 404-agent help`);
 try {
   await run();
 } catch (e) {

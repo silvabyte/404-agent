@@ -86,7 +86,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("status", {
     title: "Unit status",
-    description: "What's connected (serial, MIDI, simulated?), firmware mode, the unit's current project/bank/pad, project tempo, the change history (undo/redo depth), what's playing, and the current event cursor.",
+    description: "What's connected, firmware mode, current project/bank/pad, tempo, undo/redo depth, what's playing, and the event cursor.",
     inputSchema: z.object({}),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(async () => ok(await session.status())));
@@ -94,9 +94,8 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
   server.registerTool("events", {
     title: "Live events",
     description:
-      "The live timeline: pad hits (with velocity), knobs/CC and other MIDI from the unit, transport, project/bank changes, and actions taken through this server. " +
-      "Pass the returned cursor as `since` to get only newer events. Set waitMs to long-poll: the call returns as soon as something new happens, or after waitMs. " +
-      "Without `since`, returns the most recent `limit` events (or, with waitMs, waits for the next ones).",
+      "Live events: pad hits, MIDI from the unit, transport, project/bank changes, and actions taken through this server. " +
+      "Pass the returned cursor as `since` to get only new events. Set waitMs to wait for the next event.",
     inputSchema: z.object({
       since: z.number().int().min(0).optional().describe("Return events with seq greater than this (the cursor from the last call)"),
       waitMs: z.number().int().min(0).max(60000).optional().describe("Long-poll: wait up to this long for a new event (default 0)"),
@@ -119,7 +118,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
   server.registerTool("analyze_playing", {
     title: "Measure recent playing",
     description:
-      "Measurements over the last N seconds of pad hits: tempo (MIDI clock, given, or estimated), mean offset and spread against a swing-aware 16th grid, swing %, per-pad timing and the pad furthest off the others, velocity stats, repeated phrases, pads used, and a quantised step-grid transcription. Numbers only; interpreting them is up to you.",
+      "Measure the last N seconds of pad hits: tempo, timing against a 16th grid, swing, per-pad timing (and the pad most off), velocities, repeated phrases, and a step-grid transcription.",
     inputSchema: z.object({
       seconds: z.number().min(2).max(600).optional().describe("Window length, default 16"),
       bpm: z.number().min(30).max(300).optional().describe("Grid tempo if you know it (otherwise MIDI clock or an estimate)"),
@@ -133,7 +132,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("capture_playing", {
     title: "Capture recent playing as a pattern",
-    description: "Quantise the last N seconds of pad hits into a pattern, save it locally as .BIN (the unit's format) and .mid, and return it as step notes you can edit, play back, or write to the unit.",
+    description: "Turn the last N seconds of pad hits into a pattern. Saves it locally as .BIN and .mid and returns step notes you can edit, play or write to the unit.",
     inputSchema: z.object({
       seconds: z.number().min(2).max(600).optional().describe("Window, default 16"),
       bpm: z.number().min(30).max(300).optional(),
@@ -151,7 +150,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("project", {
     title: "Project overview",
-    description: "A project's name, settings (tempo, tempo select, per-bank tempo/volume/protect), named pads (sample names) and the pattern slots it has, plus any non-stock data (DOOM OS). Use read_pad for one pad's full settings.",
+    description: "A project's name, settings, named pads, pattern slots, and any DOOM OS data. Use read_pad for one pad's settings.",
     inputSchema: z.object({ project: Project }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(async ({ project }) => {
@@ -172,7 +171,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("read_pattern", {
     title: "Read a pattern",
-    description: "A pattern from the unit as step notes (the same shape write_pattern and play_pattern take) plus a step grid.",
+    description: "A pattern from the unit as step notes (the shape write_pattern and play_pattern take) and a step grid.",
     inputSchema: z.object({ slot: PadLabel.describe("Pattern slot, A1..J16"), project: Project }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(async ({ slot, project }) => {
@@ -187,7 +186,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("list_files", {
     title: "List files on the unit",
-    description: "List a directory on the unit's internal storage (e.g. ROLAND/SP-404MKII/PROJECT_01) or SD card (prefix SD:, e.g. SD:IMPORT).",
+    description: "List a folder on the unit (e.g. ROLAND/SP-404MKII/PROJECT_01) or SD card (e.g. SD:IMPORT).",
     inputSchema: z.object({ path: z.string().optional().describe("Default ROLAND/SP-404MKII") }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(async ({ path }) => {
@@ -204,7 +203,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("trigger_pads", {
     title: "Play pads",
-    description: "Hit pads on the unit over USB MIDI, now or at offsets (ms) from now. Good for demonstrating, call-and-response, or auditioning sounds.",
+    description: "Hit pads on the unit, now or at offsets in ms.",
     inputSchema: z.object({
       hits: z.array(z.object({
         pad: PadLabel,
@@ -217,7 +216,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("play_pattern", {
     title: "Play a pattern",
-    description: "Play a pattern on the unit over USB MIDI, in the background (returns immediately; stop with stop_playback). Source: step notes you write, a slot on the unit, or a local .BIN file. Nothing is written to the unit.",
+    description: "Play a pattern on the unit in the background: step notes, a slot on the unit, or a local .BIN file. Stop with stop_playback. Writes nothing.",
     inputSchema: z.object({
       notes: z.array(StepNote).optional(),
       bars: Bars.optional().describe("Required with notes"),
@@ -254,21 +253,21 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("stop_playback", {
     title: "Stop playback",
-    description: "Stop a pattern started with play_pattern (releases any sounding notes).",
+    description: "Stop play_pattern.",
     inputSchema: z.object({}),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, guarded(async () => ok({ stopped: await session.stop() })));
 
   server.registerTool("send_midi", {
     title: "Send MIDI",
-    description: "Send MIDI messages to the unit (note on/off, CC, program change, start/stop/continue). What CCs do depends on the unit's MIDI settings; see the SP-404MKII MIDI implementation chart.",
+    description: "Send MIDI to the unit: note on/off, CC, program change, start/stop/continue.",
     inputSchema: z.object({ messages: z.array(MidiMessage).min(1).max(256) }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   }, guarded(async ({ messages }) => ok({ sent: await session.sendMidi(messages) })));
 
   server.registerTool("select_project", {
     title: "Switch project",
-    description: "Switch the unit to another project (1-16). Playback on the unit stops for a moment.",
+    description: "Switch the unit to project 1-16. Playback stops for a moment.",
     inputSchema: z.object({ project: z.number().int().min(1).max(16) }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   }, guarded(async ({ project }) => { await session.selectProject(project); return ok({ selected: project }); }));
@@ -277,7 +276,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("save_pattern", {
     title: "Save a pattern locally",
-    description: "Save step notes as a local .BIN (the unit's pattern format) and .mid (for a DAW). Nothing is written to the unit.",
+    description: "Save step notes on the computer as .BIN and .mid. Writes nothing to the unit.",
     inputSchema: z.object({ notes: z.array(StepNote), bars: Bars, name: z.string().min(1).max(64), bpm: z.number().min(30).max(300).optional() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(async ({ notes: ns, bars, name, bpm }) => {
@@ -287,7 +286,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("snapshot", {
     title: "Back up a project (git)",
-    description: "Pull a whole project off the unit (read-only) into the local snapshot store (a separate git repo), with patterns rendered as step grids, and commit. A full backup; individual changes are already versioned by the change history (see changes/undo).",
+    description: "Back up a whole project to the computer (a git repo). Changes are already undoable without this.",
     inputSchema: z.object({ project: Project, withSamples: z.boolean().optional().describe("Also pull .SMP audio (slow)"), message: z.string().max(200).optional() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(async ({ project, withSamples, message }) => {
@@ -298,7 +297,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("history", {
     title: "Snapshot history",
-    description: "The local snapshot store's git log (which files changed in each snapshot).",
+    description: "List project backups.",
     inputSchema: z.object({ limit: z.number().int().min(1).max(200).optional() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(({ limit }) => {
@@ -319,7 +318,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("write_pattern", {
     title: "Write a pattern to the unit",
-    description: "Write step notes into a pattern slot (overwrites it). Writing into the current project briefly switches projects so the unit reloads it (playback stops for a moment). Versioned: undo puts the old pattern back.",
+    description: "Write step notes into a pattern slot, replacing it. Undoable.",
     inputSchema: z.object({ slot: PadLabel.describe("Pattern slot A1..J16"), notes: z.array(StepNote), bars: Bars, project: Project }),
     annotations: W,
   }, guarded(async ({ slot, notes: ns, bars, project }) => {
@@ -332,7 +331,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("delete_pattern", {
     title: "Delete a pattern",
-    description: "Remove a pattern slot from a project. Versioned.",
+    description: "Delete a pattern. Undoable.",
     inputSchema: z.object({ slot: PadLabel, project: Project }),
     annotations: W,
   }, guarded(async ({ slot, project }) => {
@@ -343,7 +342,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("write_chain", {
     title: "Write a pattern chain",
-    description: "Write one of a project's 16 pattern chains: an ordered list of pattern slots and a repeat mode. Versioned.",
+    description: "Write one of a project's 16 pattern chains: pattern slots in order and a repeat mode. Undoable.",
     inputSchema: z.object({
       chain: z.number().int().min(1).max(16).describe("Chain 1-16"),
       patterns: z.array(PadLabel).max(160).describe("Pattern slots in play order"),
@@ -403,8 +402,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
   server.registerTool("make_sound", {
     title: "Make or process a sound (on the computer)",
     description:
-      "Create a WAV on the computer: synthesise one (synth), or process a local audio file with an ffmpeg filter chain (file + filters, e.g. \"atrim=0:1.5,afade=t=out:st=1.2:d=0.3,loudnorm\"). " +
-      "Returns the local path; put it on a pad with load_sample. Nothing changes on the unit. (Filters need ffmpeg: pacman -S ffmpeg.)",
+      "Make a WAV on the computer: synthesise one, or run a local file through ffmpeg filters (e.g. \"atrim=0:1.5,afade=t=out:st=1.2:d=0.3\"). Put it on a pad with load_sample.",
     inputSchema: z.object({
       name: z.string().min(1).max(64).describe("File name (no extension)"),
       synth: Synth.optional(),
@@ -454,8 +452,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
   server.registerTool("load_sample", {
     title: "Put a sound on a pad",
     description:
-      "Load audio onto a pad, replacing what's there: a local file (wav/aif/flac/mp3/anything ffmpeg reads; converted to 48 kHz 16-bit), a synth spec, or a file run through ffmpeg filters. " +
-      "Optionally name it and apply pad settings in the same step. A replaced pad keeps its settings. Works on the given project (switching to it and back if needed). Versioned: undo restores the old sample and settings.",
+      "Put a sound on a pad, replacing what's there: a local audio file, a synth spec, or a file through ffmpeg filters. Can set a name and pad settings at the same time. Undoable.",
     inputSchema: z.object({
       pad: PadLabel,
       project: Project,
@@ -478,7 +475,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("export_sample", {
     title: "Copy a pad's sound to the computer",
-    description: "Download a pad's sample from the unit as a local WAV, to process it (make_sound with filters) and load it back, or to use elsewhere. Nothing changes on the unit.",
+    description: "Copy a pad's sound to the computer as a WAV.",
     inputSchema: z.object({ pad: PadLabel, project: Project, name: z.string().max(64).optional() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(async ({ pad, project, name }) => {
@@ -497,14 +494,14 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("read_pad", {
     title: "Read a pad's settings",
-    description: "Everything about one pad: name, length, start/end/loop points and chops (frames), level, gate/loop/one-shot, pitch, vinyl, BPM and sync, time stretch, pan, mute group, pad link, bus FX, roll, envelope, groove, rate, humanize.",
+    description: "All of one pad's settings, in the names set_pad takes.",
     inputSchema: z.object({ pad: PadLabel, project: Project }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(async ({ pad, project }) => ok(await session.readPad(await currentProject(project), padIndex(pad)))));
 
   server.registerTool("set_pad", {
     title: "Change a pad's settings",
-    description: `Change any pad settings in one go (only the ones you give). Ranges: ${Object.entries(PAD_PARAMS).map(([k, p]) => `${k} ${p.doc}`).join("; ")}. Versioned.`,
+    description: `Change any of a pad's settings (only the ones you give). Undoable. Ranges: ${Object.entries(PAD_PARAMS).map(([k, p]) => `${k} ${p.doc}`).join("; ")}.`,
     inputSchema: z.object({ pad: PadLabel, project: Project, settings: PadSettings }),
     annotations: W,
   }, guarded(async ({ pad, project, settings }) => {
@@ -514,7 +511,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("pad_action", {
     title: "Truncate, normalize, emphasis or clear a pad",
-    description: "Sample edits the unit does itself: truncate (cut the sample to its start/end points), normalize, emphasis, or delete (clear the pad). Versioned: undo restores the original audio and settings.",
+    description: "Truncate (cut to start/end points), normalize, emphasis, or delete (clear the pad). Undoable.",
     inputSchema: z.object({ pad: PadLabel, action: z.enum(["truncate", "normalize", "emphasis", "delete"]), project: Project }),
     annotations: W,
   }, guarded(async ({ pad, action, project }) => {
@@ -524,7 +521,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("move_pad", {
     title: "Move or swap pads",
-    description: "Move a pad's sample and settings onto another pad (overwrite: the destination is replaced and the source emptied) or swap two pads (exchange). Versioned.",
+    description: "Swap two pads (exchange), or move one onto another (overwrite: replaces the destination, empties the source). Undoable.",
     inputSchema: z.object({ from: PadLabel, to: PadLabel, mode: z.enum(["overwrite", "exchange"]).optional().describe("Default exchange"), project: Project }),
     annotations: W,
   }, guarded(async ({ from, to, mode, project }) => {
@@ -534,7 +531,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("preview_pad", {
     title: "Preview a pad over USB serial",
-    description: "Play a pad for a moment through the serial link (works without USB MIDI). Nothing changes.",
+    description: "Play a pad for a moment over the serial link. Works without MIDI.",
     inputSchema: z.object({ pad: PadLabel, ms: z.number().int().min(50).max(10000).optional().describe("How long to hold it, default 800") }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   }, guarded(async ({ pad, ms }) => {
@@ -547,7 +544,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("set_project", {
     title: "Change project settings",
-    description: "Project tempo, tempo select (project or per-bank tempo), per-bank tempo/volume/protect, and the project name (the unit can only rename the current project; this switches to it and back). Versioned.",
+    description: "Change tempo, tempo select, per-bank tempo/volume/protect, or the project name. Undoable.",
     inputSchema: z.object({
       project: Project,
       tempo: z.number().min(40).max(200).optional(),
@@ -569,8 +566,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
   server.registerTool("set_effect", {
     title: "Control an effect",
     description:
-      "Change an effect over USB MIDI: pick the effect number (the unit's effect list, see the SP-404MKII manual), switch it on/off, and set its controls CTRL 1-6 (0-127). " +
-      "Targets: bus1-bus4 (MIDI channels 1-4) and input (channel 5), per the unit's MIDI implementation. Versioned with the values you set; the unit can't report effect state, so undo can only restore values that were set through this server.",
+      "Set an effect on bus1-4 or input: effect number, on/off, and CTRL 1-6 (0-127). Undo restores only values set through this server.",
     inputSchema: z.object({
       target: z.enum(Object.keys(FX_TARGETS) as [FxTarget, ...FxTarget[]]),
       effect: z.number().int().min(0).max(127).optional().describe("Effect number (CC 83)"),
@@ -588,8 +584,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
   server.registerTool("write_file", {
     title: "Write any file on the unit",
     description:
-      "Write a file on the unit's storage (ROLAND/SP-404MKII/...) or SD card (SD:...), from a local file, text, or base64: PADCONF.BIN, pictures, backups, anything. " +
-      "Writes into the current project's folder reload the project. Firmware and bootloader files are refused (brick risk). Versioned.",
+      "Write any file on the unit (ROLAND/SP-404MKII/...) or SD card (SD:...) from a local file, text or base64. Firmware files are refused. Undoable.",
     inputSchema: z.object({
       path: z.string().min(1).describe("e.g. ROLAND/SP-404MKII/PROJECT_01/PICTURE/screen_saver_1.bmp or SD:IMPORT/loop.wav"),
       fromFile: z.string().optional().describe("Local file to copy"),
@@ -606,7 +601,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("delete_file", {
     title: "Delete a file on the unit",
-    description: "Delete a file on the unit or SD card (firmware/bootloader files refused). Versioned: undo puts it back.",
+    description: "Delete a file on the unit or SD card. Firmware files are refused. Undoable.",
     inputSchema: z.object({ path: z.string().min(1) }),
     annotations: W,
   }, guarded(async ({ path }) => {
@@ -616,7 +611,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("read_file", {
     title: "Download a file from the unit",
-    description: "Copy a file from the unit or SD card to the computer (returns the local path; small text files are shown inline).",
+    description: "Copy a file from the unit to the computer. Small text files are also shown.",
     inputSchema: z.object({ path: z.string().min(1), saveAs: z.string().optional().describe("Local path (default the sounds/downloads folder)") }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(async ({ path, saveAs }) => {
@@ -631,7 +626,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("import_audio", {
     title: "Send audio to the unit's IMPORT folder",
-    description: "Copy a local audio file to SD:IMPORT, where the unit's own IMPORT browser finds it (to load it on the unit by hand). To put a sound straight onto a pad, use load_sample. Versioned.",
+    description: "Copy a local audio file to SD:IMPORT for loading by hand on the unit. To put it on a pad directly, use load_sample. Undoable.",
     inputSchema: z.object({ path: z.string().describe("Local file path"), name: z.string().max(64).optional().describe("File name on the card") }),
     annotations: W,
   }, guarded(async ({ path, name }) => {
@@ -643,7 +638,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("undo", {
     title: "Undo changes",
-    description: "Undo the last change(s) made to the unit through this server: puts the previous samples, pad settings, patterns, project settings, files or effect values back. Anything changed on the unit by hand since is kept in the history first.",
+    description: "Undo the last change(s) made through this server. Hand edits made since are saved first.",
     inputSchema: z.object({ steps: z.number().int().min(1).max(100).optional().describe("How many changes, default 1") }),
     annotations: W,
   }, guarded(async ({ steps }) => {
@@ -654,7 +649,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("redo", {
     title: "Redo changes",
-    description: "Redo change(s) that were undone. Making a new change clears the redo stack.",
+    description: "Redo undone change(s). A new change clears the redo stack.",
     inputSchema: z.object({ steps: z.number().int().min(1).max(100).optional() }),
     annotations: W,
   }, guarded(async ({ steps }) => {
@@ -665,7 +660,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("changes", {
     title: "Change history",
-    description: "The undo and redo stacks (newest first) and the git log of every change. Pass id to see what one change did (readable diffs for pads, project settings, chains).",
+    description: "List changes you can undo and redo. Pass id to see what one change did.",
     inputSchema: z.object({ limit: z.number().int().min(1).max(200).optional(), id: z.number().int().min(1).optional() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(({ limit, id }) => {
@@ -677,11 +672,11 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerResource("guide", "sp404://guide", {
     title: "SP-404MKII live connection guide",
-    description: "Pads, MIDI mapping, what events mean, write rules, firmware notes (stock 5.52 / DOOM OS) and limits.",
+    description: "Pads, events, MIDI mapping, how changes work, DOOM OS notes and limits.",
     mimeType: "text/markdown",
   }, async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: guide(session.firmware) }] }));
 
-  // Starting points, not modes: each is just a first message the human can send.
+  // Starting points, not modes: each is just a first message.
   const starter = (name: string, title: string, text: (focus?: string) => string) =>
     server.registerPrompt(name, {
       title,
@@ -692,7 +687,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
   starter("jam", "Jam with me", (f) => `Let's jam on my SP-404MKII. Check status and the project's pads, then listen to what I play (events with waitMs) and answer musically with trigger_pads or play_pattern.${f ? ` ${f}` : ""}`);
   starter("coach", "Coach my playing", (f) => `Watch me play my SP-404MKII and coach me in real time: long-poll events, use analyze_playing every few bars, and give one short, concrete note at a time.${f ? ` Focus: ${f}.` : ""}`);
   starter("teach", "Teach me something", (f) => `Teach me ${f ?? "a technique"} on my SP-404MKII. Demonstrate on the unit with trigger_pads/play_pattern, then have me try it and check what I played with events and analyze_playing.`);
-  starter("produce", "Produce with me", (f) => `Help me build a track on my SP-404MKII. Look at the project (pads, patterns, settings), make or load sounds onto pads, shape them with set_pad and effects, write patterns and chains, and audition as we go. Everything is versioned, so try things and undo what doesn't work${f ? `. Idea: ${f}` : ""}.`);
+  starter("produce", "Produce with me", (f) => `Help me build a track on my SP-404MKII. Look at the project (pads, patterns, settings), make or load sounds onto pads, shape them with set_pad and effects, write patterns and chains, and audition as we go. Everything can be undone, so try things${f ? `. Idea: ${f}` : ""}.`);
 
   return server;
 }

@@ -49,13 +49,13 @@ export async function openDevice(o: DeviceOptions, fake?: FakeSp404): Promise<De
     if (mode !== "off") { transport = fake.connect(); serialPath = "(simulated)"; }
   } else if (mode !== "off") {
     if (!hardwareSupported()) {
-      const msg = `talking to a real unit needs Linux (this is ${process.platform}); use --fake to try 404-agent without hardware`;
+      const msg = `a real unit needs Linux. Use --fake to try the simulated unit.`;
       if (mode === "required") throw new DeviceUnavailable(msg);
       log(msg);
     } else {
       const port = o.port ?? findSerialPorts()[0]?.path;
       if (!port) {
-        const msg = "no SP-404MKII serial port found. Plug the unit in over USB-C (no hub), power it on, and run `404-agent doctor`. Use --fake to try without hardware.";
+        const msg = "no SP-404MKII found. Plug it in with USB-C (no hub), power it on, and run `404-agent doctor`.";
         if (mode === "required") throw new DeviceUnavailable(msg);
         log(`(${msg})`);
       } else {

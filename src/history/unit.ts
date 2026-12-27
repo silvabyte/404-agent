@@ -109,7 +109,7 @@ export class UnitStore implements UnitIO {
           const smp = smpChange?.data ?? null;
           if (smp || isEmpty(cur) || sampleBytes(cur) !== sampleBytes(target)) {
             const data = smp ?? (await c.stat(path) ? await c.readFile(path, 1 << 30) : null);
-            if (!data) { warnings.push(`${padLabel(pad)} in project ${project}: its sample file is gone, so the pad can't be restored`); continue; }
+            if (!data) { warnings.push(`${padLabel(pad)} in project ${project} wasn't restored: its sample file is gone`); continue; }
             await c.loadSample(pad, path, data, cloneBlock({ ...target, pad }));
           }
           // The import block covers fields and name; chop points and later fields go by set-parameter.
@@ -149,7 +149,7 @@ export class UnitStore implements UnitIO {
         if (target.ctrl?.[n] !== undefined) await this.host.sendCc(ch, FX_CC.ctrl[n]!, target.ctrl[n]!);
         else unknown.push(`ctrl${n}`);
       }
-      if (unknown.length) warnings.push(`${f.k.target}: ${unknown.join(", ")} had no known value before 404-agent set them (the unit can't be asked), so they were left as they are`);
+      if (unknown.length) warnings.push(`${f.k.target}: ${unknown.join(", ")} left as is (no known value before 404-agent set them)`);
       if (f.data) this.host.fx[f.k.target] = target;
       else delete this.host.fx[f.k.target];
     }

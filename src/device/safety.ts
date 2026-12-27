@@ -34,7 +34,7 @@ export function normalizeToolPath(path: string): string {
   if (p.startsWith(CARD_PREFIX)) p = CARD_PREFIX + p.slice(CARD_PREFIX.length).replace(/^\/+/, "");
   else p = p.replace(/^\/+/, "");
   const rest = p.startsWith(CARD_PREFIX) ? p.slice(CARD_PREFIX.length) : p;
-  if (rest.split("/").some((s) => s === ".." || s === ".")) throw new WriteRefused(`refusing relative path segments in "${path}"`);
+  if (rest.split("/").some((s) => s === ".." || s === ".")) throw new WriteRefused(`"${path}" has . or .. in it. Use a full path.`);
   return p;
 }
 
@@ -46,5 +46,5 @@ export function isFirmwarePath(path: string): boolean {
 /** Throws WriteRefused for firmware/bootloader paths. Used for writes, deletes and renames. */
 export function assertWritable(path: string): void {
   const p = normalizeToolPath(path);
-  if (FORBIDDEN.some((re) => re.test(p))) throw new WriteRefused(`never writing or deleting firmware/bootloader files ("${p}"): that is a brick risk, not production`);
+  if (FORBIDDEN.some((re) => re.test(p))) throw new WriteRefused(`"${p}" is a firmware or bootloader file. 404-agent never writes or deletes those.`);
 }

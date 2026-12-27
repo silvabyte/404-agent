@@ -184,7 +184,7 @@ export class History {
     await this.capture(e.keys);
     const expected = target === "before" ? e.after : e.before;
     const drifted = e.keys.filter((k) => !same(this.mirrorRead(k), this.contentAt(expected, k)));
-    const drift = this.commit(`sync: unit state before ${label}`, e.keys).changed;
+    const drift = this.commit(`sync: unit state before ${label}`, e.keys);
     const commit = target === "before" ? e.before : e.after;
     const changes = e.keys
       .map((key) => ({ key, data: this.contentAt(commit, key) }))
@@ -193,8 +193,8 @@ export class History {
     await this.capture(e.keys);
     const done = this.commit(`${label}\n\n404-agent change #${e.id}`, e.keys, true);
     const notRestored = e.keys.filter((k) => !k.startsWith("fx/") && !same(this.mirrorRead(k), this.contentAt(commit, k)));
-    if (drifted.length) warnings.push(`changed on the unit since this change was made (kept in history as ${drift.length ? this.head() : "the sync commit"}): ${drifted.join(", ")}`);
-    if (notRestored.length) warnings.push(`the unit doesn't match the ${target} state yet for: ${notRestored.join(", ")}`);
+    if (drifted.length) warnings.push(`changed on the unit since this change was made (saved in commit ${drift.commit}): ${drifted.join(", ")}`);
+    if (notRestored.length) warnings.push(`didn't take effect on the unit: ${notRestored.join(", ")}`);
     return { commit: done.commit, changed: done.changed, warnings };
   }
 

@@ -83,8 +83,8 @@ export function serialOpenHint(e: unknown): string {
   const code = (e as NodeJS.ErrnoException)?.code ?? "";
   const msg = String((e as Error)?.message ?? "");
   if (code === "EACCES" || /permission denied/i.test(msg))
-    return "Your user can't open the port: run `sudo usermod -aG uucp $USER` (Arch; `dialout` on Debian/Ubuntu) and log in again, or install the udev rule from the README.";
+    return "Run `sudo usermod -aG uucp $USER` (`dialout` on Debian/Ubuntu), then log in again.";
   if (code === "EBUSY" || /busy/i.test(msg))
-    return "Another program has the port open (the Roland app in a VM, a serial monitor, ModemManager?). Close it and retry.";
-  return "Check the cable (USB-C straight in, no hub) and run `404-agent doctor` (see README > Arch Linux setup).";
+    return "Another program has the port open. Close it (or stop ModemManager) and retry.";
+  return "Plug USB-C straight in (no hub) and run `404-agent doctor`.";
 }
