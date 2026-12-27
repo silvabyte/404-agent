@@ -50,3 +50,13 @@ export function openRawMidi(path: string, name = path): MidiPort {
     close: async () => { stream.destroy(); try { closeSync(fd); } catch {} },
   };
 }
+
+/** What to do when opening the rawmidi device fails. */
+export function midiOpenHint(e: unknown): string {
+  const code = (e as NodeJS.ErrnoException)?.code ?? "";
+  if (code === "EACCES")
+    return "no access to /dev/snd: log in on a local seat (systemd-logind grants it) or `sudo usermod -aG audio $USER`";
+  if (code === "EBUSY")
+    return "another program holds the raw MIDI port (a DAW using ALSA raw MIDI, amidi, a2jmidid?); close it, or point it at the ALSA sequencer port instead";
+  return "check `amidi -l` lists the SP-404MKII";
+}

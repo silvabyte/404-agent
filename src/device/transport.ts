@@ -77,3 +77,14 @@ export function findSerialPorts(sysTty = "/sys/class/tty"): FoundSerial[] {
   }
   return out;
 }
+
+/** What to do when opening the serial port fails, phrased for Arch first (uucp), Debian/Ubuntu second (dialout). */
+export function serialOpenHint(e: unknown): string {
+  const code = (e as NodeJS.ErrnoException)?.code ?? "";
+  const msg = String((e as Error)?.message ?? "");
+  if (code === "EACCES" || /permission denied/i.test(msg))
+    return "Your user can't open the port: run `sudo usermod -aG uucp $USER` (Arch; `dialout` on Debian/Ubuntu) and log in again, or install the udev rule from the README.";
+  if (code === "EBUSY" || /busy/i.test(msg))
+    return "Another program has the port open (the Roland app in a VM, a serial monitor, ModemManager?). Close it and retry.";
+  return "Check the cable (USB-C straight in, no hub) and run `404-agent doctor` (see README > Arch Linux setup).";
+}

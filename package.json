@@ -3,6 +3,20 @@
   "version": "0.1.0",
   "private": true,
   "description": "AI co-producer and practice coach for the Roland SP-404MKII (stock 5.52 and DOOM OS), over USB",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/silvabyte/404-agent.git"
+  },
+  "homepage": "https://github.com/silvabyte/404-agent#readme",
+  "keywords": [
+    "sp-404mkii",
+    "roland",
+    "sampler",
+    "midi",
+    "doom-os",
+    "claude"
+  ],
   "type": "module",
   "bin": {
     "404-agent": "src/cli.ts"

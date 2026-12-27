@@ -10,7 +10,7 @@ import { Sp404Client, type PadHit } from "./device/client";
 import { FakeSp404 } from "./device/fake";
 import { identifyApp1, unknownProjectEntries } from "./device/firmware";
 import { WriteRefused, type FirmwareMode } from "./device/safety";
-import { findSerialPorts, SerialTransport } from "./device/transport";
+import { findSerialPorts, SerialTransport, serialOpenHint } from "./device/transport";
 import { HOME, dir, loadConfig, saveConfig, type Config } from "./config";
 import { renderGrid } from "./formats/grid";
 import { padLabel, parsePadLabel, patternFileName, projectDir, slotFromPatternFileName } from "./formats/pads";
@@ -23,7 +23,7 @@ import { transcribe } from "./coach/analysis";
 import { describeApiError } from "./agent/claude";
 import { euclidPattern, generateWithClaude, type ProjectContext } from "./agent/generate";
 import { snapshotProject } from "./projects/snapshot";
-import { findSp404Midi, listRawMidi, openRawMidi, type MidiPort } from "./midi/io";
+import { findSp404Midi, listRawMidi, midiOpenHint, openRawMidi, type MidiPort } from "./midi/io";
 import { MidiParser } from "./midi/parse";
 import { noteToPad, type MidiMapOptions, type MidiMode } from "./midi/map";
 import { audition } from "./midi/audition";
@@ -118,6 +118,11 @@ interface Session {
   close(): Promise<void>;
 }
 
+/** The USB paths (sysfs, /dev/ttyACM*, ALSA rawmidi, stty -F) are Linux-only; --fake works anywhere. */
+function requireLinux(): void {
+  if (process.platform !== "linux") die(`talking to a real unit needs Linux (this is ${process.platform}). Use --fake to try 404-agent without hardware.`);
+}
+
 /** serial: "required" dies without a unit, "optional" carries on without one, "off" never opens it. */
 async function connect(opts: { serial?: "required" | "optional" | "off" } = {}): Promise<Session> {
   const mode = opts.serial ?? "required";
@@ -128,6 +133,7 @@ async function connect(opts: { serial?: "required" | "optional" | "off" } = {}):
     fake = new FakeSp404({ doomos: firmwareFlag === "doomos", midiMap });
     transport = fake.connect();
   } else if (wantSerial) {
+    requireLinux();
     const port = flags.port ?? config.port ?? findSerialPorts()[0]?.path;
     if (!port && mode === "optional") {
       console.error("(no SP-404MKII serial port found; carrying on without the unit)");
@@ -137,7 +143,7 @@ async function connect(opts: { serial?: "required" | "optional" | "off" } = {}):
       try {
         transport = await SerialTransport.open(port);
       } catch (e) {
-        die(`could not open ${port}: ${(e as Error).message}. On Linux, add yourself to the dialout/uucp group (see README).`);
+        die(`could not open ${port}: ${(e as Error).message}. ${serialOpenHint(e)}`);
       }
     }
   }
@@ -196,7 +202,7 @@ function openMidi(s: Session): MidiPort | null {
   try {
     return openRawMidi(path);
   } catch (e) {
-    console.error(`(could not open MIDI ${path}: ${(e as Error).message})`);
+    console.error(`(could not open MIDI ${path}: ${(e as Error).message}. ${midiOpenHint(e)})`);
     return null;
   }
 }

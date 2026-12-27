@@ -10,35 +10,63 @@ It works with **stock firmware 5.52** and with **DOOM OS**. See [DOOM OS](#doom-
 
 It **never flashes firmware or writes firmware files**, whatever flags you pass. Every other write to the unit is opt-in (see [Safety](#safety)).
 
-Linux first (built for the Beelink). It has no native dependencies: it uses the serial port through `stty` and MIDI through ALSA rawmidi files.
+**Platform: Linux, Arch first.** It is developed and tested on Arch Linux. It should work on any Linux with `stty` (coreutils), sysfs and ALSA, and the notes below include the Debian/Ubuntu equivalents. It has no native dependencies: the serial port goes through `stty` and `/dev/ttyACM*`, and MIDI goes through ALSA rawmidi devices (`/dev/snd/midiC*D*`). macOS and Windows aren't supported for real hardware, but `--fake` (the simulated unit) runs anywhere Bun does.
 
 ---
 
+## Arch Linux setup
+
+1. **Packages:**
+   ```sh
+   sudo pacman -S --needed bun git alsa-utils
+   ```
+   `bun` (≥ 1.3) is in `extra`. `alsa-utils` gives you `amidi`/`aconnect`/`arecord` for checking the unit. It isn't required at runtime.
+
+2. **Serial port permissions (one time).** The unit's serial link is a CDC-ACM device, `/dev/ttyACM*`. On Arch these are owned by group **`uucp`** (`dialout` on Debian/Ubuntu). Pick one of these:
+   - **Group (simplest):**
+     ```sh
+     sudo usermod -aG uucp $USER     # then log out and back in; check with: id -nG
+     ```
+   - **udev rule (only the SP-404MKII, for whoever is logged in at the machine):**
+     ```sh
+     echo 'SUBSYSTEM=="tty", ATTRS{idVendor}=="0582", ATTRS{idProduct}=="02e7", TAG+="uaccess", SYMLINK+="sp404"' \
+       | sudo tee /etc/udev/rules.d/70-sp404mkii.rules
+     sudo udevadm control --reload && sudo udevadm trigger
+     ```
+     After that, `/dev/sp404` points at the unit and you can `404-agent config set port /dev/sp404`.
+
+   If `doctor` finds the port but the device keeps disappearing or replies with garbage right after you plug it in, check whether ModemManager is probing it (`systemctl status ModemManager`). Stop it, or add `ENV{ID_MM_DEVICE_IGNORE}="1"` to the rule above.
+
+3. **MIDI access.** The coach reads pad hits from the unit's class-compliant USB MIDI through the ALSA **rawmidi** device. On Arch, systemd-logind gives the user at the local seat access to `/dev/snd/*` automatically. Over SSH (e.g. into a headless box), add yourself to `audio` instead: `sudo usermod -aG audio $USER`. To check:
+   ```sh
+   amidi -l          # expect a line like: IO  hw:2,0,0  SP-404MKII
+   ```
+   Only one program can hold a rawmidi port. If `404-agent` reports `EBUSY`, close whatever else has it open (a DAW in raw MIDI mode, `amidi --dump`, `a2jmidid`). PipeWire and JACK DAWs that use the ALSA *sequencer* don't block it.
+
+4. **USB audio (optional, not used by 404-agent).** The unit is also a class-compliant USB audio interface. Under PipeWire (`pipewire`, `pipewire-alsa`, `pipewire-pulse`, `wireplumber`) it shows up as an ordinary card, so you can record or resample it in a DAW while 404-agent coaches over MIDI. To check: `arecord -l` lists `SP-404MKII`, or run `wpctl status`. If you use the unit as your audio interface, select its profile in `pavucontrol`/`wpctl`. Nothing in 404-agent opens the audio device, so it won't fight your DAW for it.
+
 ## Plug in your 404 and run it
 
-1. **Install** (needs [Bun](https://bun.sh) ≥ 1.3):
+1. **Install:**
    ```sh
-   cd ~/code/silvabyte/404-agent
+   git clone https://github.com/silvabyte/404-agent.git
+   cd 404-agent
    bun install
    bun link            # puts `404-agent` on your PATH (or use: bun src/cli.ts …)
    ```
-2. **Permissions (one time).** The unit's serial port is `/dev/ttyACM*`, which is owned by group `uucp` on Arch (`dialout` on Debian/Ubuntu):
-   ```sh
-   sudo usermod -aG uucp $USER   # then log out and back in
-   ```
-3. **Connect.** Use a USB-C cable **straight into the Beelink, with no hub**. Roland says a hub breaks the link. Then power the 404 on.
-4. **On the 404**, turn on pad notes over MIDI so the coach gets velocity and exact timing:
+2. **Connect.** Plug a USB-C cable **straight into the computer, with no hub**. Roland says a hub breaks the link. Then power the 404 on.
+3. **On the 404**, turn on pad notes over MIDI so the coach gets velocity and exact timing:
    `UTILITY > SYSTEM > MIDI > PAD Note Out: ON` (keep `MIDI Mode: A` unless you've changed it; otherwise pass `--midi-mode B`).
-5. **Check it:**
+4. **Check it:**
    ```sh
    404-agent doctor
    ```
-   You should see a serial port (`/dev/ttyACM0 (Roland SP-404MKII)`) and a MIDI device (`/dev/snd/midiC?D0 [... SP-404MKII]  <- using`).
-6. **Tell it what firmware you run** (affects tips and write safety):
+   You should see a serial port (`/dev/ttyACM0 (Roland SP-404MKII)`) and a MIDI device (`/dev/snd/midiC?D0 [... SP-404MKII]  <- using`). If opening either one fails, the error says which permission or busy-port fix from [Arch Linux setup](#arch-linux-setup) applies.
+5. **Tell it what firmware you run** (affects tips and write safety):
    ```sh
    404-agent config set firmware doomos     # or: stock
    ```
-7. **Play:**
+6. **Play:**
    ```sh
    404-agent coach                 # built-in coach
    404-agent coach --llm           # + Claude tips every ~30 s (needs Claude credentials, below)
@@ -80,7 +108,7 @@ bun run demo                                          # simulated player + coach
 bun src/cli.ts coach --fake --fake-play --firmware stock
 bun src/cli.ts snapshot --fake && bun src/cli.ts history
 bun src/cli.ts generate --fake --euclid "A1:4,A3:8" --write A5 --allow-writes --firmware stock
-bun run check                                         # typecheck + 54 tests
+bun run check                                         # typecheck + tests
 ```
 
 The simulated player plays a boom-bap loop at a fixed velocity and rushes its hi-hats by about 18 ms. The coach should call out both.
@@ -155,4 +183,10 @@ src/agent/      Claude structured-output client, pattern generation (Claude / Eu
 - MIDI chart summary: [404Lab](https://github.com/jjjadeRRR/404Lab) `knowledge/notes/midi.md`
 - DOOM OS changelog, manual and checksums: [klangfeld-labs/doom-os](https://github.com/klangfeld-labs/doom-os)
 - Emulator: [DM-404](https://github.com/nickpetty/dm-404)
-- Background research: `~/code/research/sp404-hacking/FINDINGS.md`
+- Other SP-404MKII firmware notes: [austinatchley/sp404-firmware-notes](https://github.com/austinatchley/sp404-firmware-notes)
+
+This repository contains no Roland firmware and no DOOM OS code or binaries. It only stores the published SHA-256 checksums so it can *identify* an `APP1.bin` you already have.
+
+## License
+
+[MIT](LICENSE). SP-404 and SP-404MKII are trademarks of Roland Corporation. DOOM OS is by Klangfeld Labs and has its own licence. This project isn't affiliated with either.
