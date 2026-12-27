@@ -1,0 +1,77 @@
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { decodeAudio, encodeWav, frames, hasFfmpeg, parseWav, pcmToSmp, smpToPcm } from "../src/audio/pcm";
+import { renderSynth } from "../src/audio/synth";
+import { parseSmpHeader } from "../src/formats/smp";
+import { blockFromPadconf, describeBlock, diffBlocks, newSampleBlock, planEdit } from "../src/formats/padblock";
+import { buildPadconf, parsePadconf } from "../src/formats/padconf";
+import { decodeSettings, diffSettings, encodeSettings, encodeSettingsReply, parseSettingsReply, planSettings } from "../src/formats/project";
+
+const tmp = mkdtempSync(join(tmpdir(), "404-agent-audio-"));
+
+describe("audio", () => {
+  test("WAV and SMP round trips keep the samples exactly", () => {
+    const pcm = { rate: 48000, channels: 2, samples: Int16Array.from({ length: 2000 }, (_, i) => (i * 37) % 65536 - 32768) };
+    expect(parseWav(encodeWav(pcm))).toEqual(pcm);
+    const smp = pcmToSmp(pcm);
+    expect(parseSmpHeader(smp)).toMatchObject({ sampleRate: 48000, channels: 2, bits: 16, frames: 1000, hashOk: true });
+    expect(smpToPcm(smp)).toEqual(pcm);
+  });
+
+  test("24-bit and float WAVs decode", () => {
+    const b = encodeWav({ rate: 48000, channels: 1, samples: Int16Array.of(1000, -1000) });
+    // Rewrite as 24-bit by hand.
+    const h = new Uint8Array(44 + 6);
+    h.set(b.slice(0, 44));
+    const v = new DataView(h.buffer);
+    v.setUint16(34, 24, true); v.setUint16(32, 3, true); v.setUint32(28, 48000 * 3, true); v.setUint32(40, 6, true); v.setUint32(4, 36 + 6, true);
+    h.set([0x00, 0xe8, 0x03, 0x00, 0x18, 0xfc], 44);
+    expect([...parseWav(h).samples]).toEqual([1000, -1000]);
+  });
+
+  test("decode converts other rates with ffmpeg", () => {
+    if (!hasFfmpeg()) return;
+    const path = join(tmp, "44k.wav");
+    writeFileSync(path, encodeWav({ rate: 44100, channels: 1, samples: new Int16Array(44100).map((_, i) => Math.round(Math.sin(i / 7) * 9000)) }));
+    const p = decodeAudio(path);
+    expect(p.rate).toBe(48000);
+    expect(Math.abs(frames(p) - 48000)).toBeLessThan(64);
+  });
+
+  test("the synth is deterministic and normalised", () => {
+    const spec = { seconds: 0.2, layers: [{ wave: "noise" as const, decayMs: 30 }, { wave: "sine" as const, freq: 200, freqEnd: 50, decayMs: 80 }] };
+    const a = renderSynth(spec), b = renderSynth(spec);
+    expect(a.samples).toEqual(b.samples);
+    expect(frames(a)).toBe(9600);
+    expect(Math.max(...a.samples.map(Math.abs))).toBe(Math.round(Math.pow(10, -1 / 20) * 32767));
+    expect(() => renderSynth({ seconds: 0, layers: [] })).toThrow();
+  });
+});
+
+describe("pad blocks and project settings", () => {
+  test("PADCONF.BIN round trip and parameter diffs", () => {
+    const b = newSampleBlock(17, 512 + 48000 * 4, "LOOP", { bpm: 93 });
+    const conf = buildPadconf({ name: "T", tempo: 90, padNames: [], pads: [b] });
+    expect(parsePadconf(conf).padNames[17]).toBe("LOOP");
+    const back = blockFromPadconf(conf, 17);
+    expect(back.body).toEqual(b.body);
+    const edited = planEdit(b, { level: 10, loopTop: 1000, groove: "16beat <", name: "LOOP 2" }, 2).next;
+    const d = diffBlocks(b, edited, 2);
+    expect(d.name).toBe("LOOP 2");
+    expect(d.params).toEqual(expect.arrayContaining([{ id: 0x69, value: 10 }, { id: 0x71, value: 1000 }, { id: 0x8a, value: 5 }]));
+    expect(describeBlock(edited, 2)).toMatchObject({ bpm: 93, loopTop: 1000, groove: "16beat <" });
+  });
+
+  test("settings words: bank tempo in bits 1-16, protect in bit 0, volume as 127 - v in half-words", () => {
+    const s = decodeSettings(3, encodeSettings({ project: 3, name: "X", tempo: 120, tempoSelect: "bank", banks: "ABCDEFGHIJ".split("").map((bank, k) => ({ bank, tempo: 80 + k, volume: 127 - k, protect: k % 2 === 1 })) }), "X");
+    expect(s.banks[3]).toEqual({ bank: "D", tempo: 83, volume: 124, protect: true });
+    expect(s.tempoSelect).toBe("bank");
+    expect(parseSettingsReply(encodeSettingsReply(s))).toEqual(s);
+    const plan = planSettings(s, { banks: [{ bank: "D", volume: 50 }] });
+    expect(plan.params).toEqual([{ id: 0x35 + 3, value: 77 }]);
+    expect(diffSettings(s, plan.next)).toEqual({ banks: [{ bank: "D", volume: 50 }] });
+    expect(() => planSettings(s, { tempo: 500 })).toThrow(RangeError);
+  });
+});

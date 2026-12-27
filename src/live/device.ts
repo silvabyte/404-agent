@@ -1,11 +1,10 @@
 /**
- * Opening the unit: the USB serial link (file API + status), the USB MIDI port, and the
- * write policy. Shared by the CLI and the MCP server. `fake` swaps in the simulated unit.
+ * Opening the unit: the USB serial link (file API + status) and the USB MIDI port. Shared by the CLI and the MCP server. `fake` swaps in the simulated unit.
  */
 import { Sp404Client } from "../device/client";
 import { FakeSp404 } from "../device/fake";
 import { unknownProjectEntries } from "../device/firmware";
-import type { FirmwareMode, WritePolicy } from "../device/safety";
+import type { FirmwareMode } from "../device/safety";
 import { findSerialPorts, SerialTransport, serialOpenHint, type Transport } from "../device/transport";
 import { parsePadconf } from "../formats/padconf";
 import { projectDir, slotFromPatternFileName } from "../formats/pads";
@@ -19,8 +18,6 @@ export interface DeviceOptions {
   port?: string;
   midi?: string;
   midiMap: MidiMapOptions;
-  allowWrites: boolean;
-  allowDoomosPatternWrites: boolean;
   /** "required" throws without a unit, "optional" carries on without one, "off" never opens it. */
   serial?: "required" | "optional" | "off";
   /** Diagnostics (stderr; never stdout, which carries MCP traffic). */
@@ -33,7 +30,6 @@ export interface Device {
   client: Sp404Client | null;
   fake: FakeSp404 | null;
   firmware: FirmwareMode;
-  policy: WritePolicy;
   serialPath: string | null;
   close(): Promise<void>;
 }
@@ -74,11 +70,9 @@ export async function openDevice(o: DeviceOptions, fake?: FakeSp404): Promise<De
       }
     }
   }
-  const policy: WritePolicy = { allowWrites: o.allowWrites, firmware: "unknown", allowDoomosPatternWrites: o.allowDoomosPatternWrites };
-  const client = transport ? new Sp404Client(transport, { policy, closeDelayMs: o.fake ? 0 : 3000 }) : null;
+  const client = transport ? new Sp404Client(transport, { closeDelayMs: o.fake ? 0 : 3000, settleMs: o.fake ? 0 : 150 }) : null;
   const firmware = await resolveFirmware(o.firmware, client);
-  policy.firmware = firmware;
-  return { client, fake: fake ?? null, firmware, policy, serialPath, close: async () => { await client?.close(); } };
+  return { client, fake: fake ?? null, firmware, serialPath, close: async () => { await client?.close(); } };
 }
 
 /** Explicit setting wins. "auto" looks for non-stock data in the current project; it can't prove stock. */

@@ -4,12 +4,14 @@ import { detectHit, Sp404Client } from "../src/device/client";
 import { assertWritable, WriteRefused } from "../src/device/safety";
 import { parsePadconf } from "../src/formats/padconf";
 import { buildPattern, serializePattern } from "../src/formats/pattern";
+import { describeBlock, newSampleBlock, planEdit, word } from "../src/formats/padblock";
+import { GLOBAL_TARGET } from "../src/protocol/control";
+import { planSettings } from "../src/formats/project";
+import { pcmToSmp } from "../src/audio/pcm";
 
-const policy = { allowWrites: false, firmware: "stock" as const };
-
-function setup(opts: ConstructorParameters<typeof FakeSp404>[0] = {}, allowWrites = false) {
+function setup(opts: ConstructorParameters<typeof FakeSp404>[0] = {}) {
   const dev = new FakeSp404({ fragment: true, ...opts });
-  const client = new Sp404Client(dev.connect(), { policy: { ...policy, allowWrites }, closeDelayMs: 0, timeoutMs: 1000 });
+  const client = new Sp404Client(dev.connect(), { closeDelayMs: 0, settleMs: 5, timeoutMs: 1000 });
   return { dev, client };
 }
 
@@ -33,15 +35,15 @@ describe("client against the fake unit", () => {
     expect(smp.length).toBe(512 + 14400 * 4);
     await client.close();
   });
-  test("writes are refused unless opted in", async () => {
+  test("firmware files are refused before anything is sent", async () => {
     const { client, dev } = setup();
-    const data = serializePattern(buildPattern([{ tick: 0, pad: 0 }], 1));
-    await expect(client.writeFile("ROLAND/SP-404MKII/PROJECT_01/PTN/PTN00005.BIN", data)).rejects.toBeInstanceOf(WriteRefused);
+    await expect(client.writeFile("SD:SP404MKII_APP1.bin", new Uint8Array(8))).rejects.toBeInstanceOf(WriteRefused);
+    await expect(client.deleteFile("SD:SP404MKII_APP0.bin")).rejects.toBeInstanceOf(WriteRefused);
     expect(dev.writesSeen).toEqual([]);
     await client.close();
   });
-  test("opted-in pattern write lands and verifies, with hot-load project switch", async () => {
-    const { client, dev } = setup({}, true);
+  test("pattern write lands and verifies, with hot-load project switch", async () => {
+    const { client, dev } = setup();
     const data = new Uint8Array(70000).map((_, i) => i & 0xff); // spans several chunks
     data.set(serializePattern(buildPattern([{ tick: 0, pad: 0 }], 1)));
     await client.writePatternLive(1, "ROLAND/SP-404MKII/PROJECT_01/PTN/PTN00005.BIN", data);
@@ -71,27 +73,80 @@ describe("client against the fake unit", () => {
   });
 });
 
-describe("write guard", () => {
-  const on = { allowWrites: true, firmware: "stock" as const };
-  const refuse = (p: string, pol = on as Parameters<typeof assertWritable>[2]) => expect(() => assertWritable(p, 100, pol)).toThrow(WriteRefused);
+describe("pads and projects over channel 5", () => {
+  test("read a pad block, set parameters and a name", async () => {
+    const { client, dev } = setup();
+    const a1 = await client.readPad(0);
+    expect(describeBlock(a1, 2)).toMatchObject({ empty: false, name: "KICK DUSTY", level: 127, lengthFrames: 4800, start: 0, end: 4800 });
+    const plan = planEdit(a1, { level: 90, pitchCoarse: -3, loop: true, playMode: "reverse", start: 100, chops: [2000, 1000], humanize: "med" }, 2);
+    await client.setParams(0, plan.params);
+    await client.setPadName(0, "KICK SOFT");
+    const after = await client.readPad(0);
+    expect(describeBlock(after, 2)).toMatchObject({ name: "KICK SOFT", level: 90, pitchCoarse: -3, loop: true, playMode: "reverse", start: 100, chops: [1000, 2000], humanize: "med" });
+    expect(word(after, 5)).toBe(0x7fffffff); // the unit reports loop-on this way
+    expect(dev.padName(0)).toBe("KICK SOFT");
+    await client.close();
+  });
+  test("one shot also clears gate and loop, like the official app", () => {
+    const b = newSampleBlock(0, 512 + 4000, "X");
+    const plan = planEdit(b, { oneShot: true }, 2);
+    expect(plan.params.map((p) => p.id)).toEqual([0x70, 0x6a, 0x6b, 0x72]);
+    expect(describeBlock(plan.next, 2)).toMatchObject({ oneShot: true, gate: false, loop: false });
+    expect(() => planEdit(b, { level: 200 }, 2)).toThrow(RangeError);
+    expect(() => planEdit(b, { end: 99999 }, 2)).toThrow(RangeError);
+  });
+  test("project settings: read, set tempo/bank params, rename", async () => {
+    const { client } = setup();
+    const s = await client.projectSettings(1);
+    expect(s).toMatchObject({ project: 1, name: "DEMO BEAT", tempo: 88, tempoSelect: "project" });
+    expect(s.banks[0]).toMatchObject({ bank: "A", tempo: 88, protect: false });
+    const plan = planSettings(s, { tempo: 92.5, tempoSelect: "bank", banks: [{ bank: "B", tempo: 140, volume: 100, protect: true }], name: "NEW BEAT" });
+    await client.setParams(GLOBAL_TARGET, plan.params);
+    await client.setProjectName(1, plan.name!);
+    expect(await client.projectSettings(1)).toEqual(plan.next);
+    await client.close();
+  });
+  test("load a sample onto an empty pad (import sequence), then edit it on the unit", async () => {
+    const { client, dev } = setup();
+    const pcm = { rate: 48000, channels: 1, samples: new Int16Array(9600).map((_, i) => Math.round(Math.sin(i / 10) * 8000)) };
+    const smp = pcmToSmp(pcm);
+    const path = "ROLAND/SP-404MKII/PROJECT_01/SMPL/BANK1-05.SMP";
+    const b = await client.loadSample(4, path, smp, newSampleBlock(4, smp.length, "SINE"));
+    expect(describeBlock(b, 1)).toMatchObject({ empty: false, name: "SINE", lengthFrames: 9600, end: 9600 });
+    expect(dev.files.get(`dev:${path}`)!.length).toBe(smp.length);
+    expect(dev.controlSeen).toEqual(expect.arrayContaining([0x91, 0x9d, 0x1e, 0x9f]));
+    await client.padOperation("normalize", 4);
+    await client.setParams(4, planEdit(b, { start: 4800 }, 1).params);
+    await client.padOperation("truncate", 4);
+    expect(describeBlock(await client.readPad(4), 1)).toMatchObject({ lengthFrames: 4800, start: 0 });
+    await client.movePad(4, 5, "overwrite");
+    expect(describeBlock(await client.readPad(4), null).empty).toBe(true);
+    expect(dev.files.has("dev:ROLAND/SP-404MKII/PROJECT_01/SMPL/BANK1-06.SMP")).toBe(true);
+    await client.deletePadSample(5);
+    expect(describeBlock(await client.readPad(5), null).empty).toBe(true);
+    await expect(client.padOperation("normalize", 5)).rejects.toThrow(/empty/);
+    await client.close();
+  });
+  test("pad state survives a project switch (saved to PADCONF.BIN like the unit)", async () => {
+    const { client } = setup();
+    await client.setPadName(1, "SNARE 2");
+    await client.inProject(2, async () => expect(describeBlock(await client.readPad(1), null).empty).toBe(true));
+    expect(parsePadconf(await client.readFile("ROLAND/SP-404MKII/PROJECT_01/PADCONF.BIN")).padNames[1]).toBe("SNARE 2");
+    expect(describeBlock(await client.readPad(1), 2).name).toBe("SNARE 2");
+    await client.close();
+  });
+});
+
+describe("write guard: only firmware and bootloader files are off limits", () => {
+  const refuse = (p: string) => expect(() => assertWritable(p)).toThrow(WriteRefused);
   test("firmware is never writable", () => {
-    for (const p of ["SD:SP404MKII_APP1.bin", "SD:SP404MKII_APP1W.bin", "SD:SP404MKII_APP0.bin", "SD:MIRXRT1060-EVK.bin", "QSPI.bin", "FCTRY/FACTORY.SVD", "SD:IMPORT/x.bin", "/SP404REMOTE//SD:SP404MKII_APP1.bin"]) refuse(p);
+    for (const p of ["SD:SP404MKII_APP1.bin", "SD:SP404MKII_APP1W.bin", "SD:SP404MKII_APP0.bin", "SD:sp404mkii_app1u.bin", "SD:MIRXRT1060-EVK.bin", "QSPI.bin", "FCTRY/FACTORY.SVD", "SD:x.bin", "SD:sub/update.upd", "/SP404REMOTE//SD:SP404MKII_APP1.bin", "ROLAND/../SD:SP404MKII_APP1.bin"]) refuse(p);
   });
-  test("allowlist", () => {
-    assertWritable("ROLAND/SP-404MKII/PROJECT_16/PTN/PTN00160.BIN", 100, on);
-    assertWritable("ROLAND/SP-404MKII/PROJECT_01/PTN/PATTERNCHAIN_03.CHN", 100, on);
-    assertWritable("SD:IMPORT/loop.wav", 100, on);
-    refuse("ROLAND/SP-404MKII/PROJECT_01/PADCONF.BIN");
-    refuse("ROLAND/SP-404MKII/PROJECT_17/PTN/PTN00001.BIN");
-    refuse("ROLAND/SP-404MKII/PROJECT_01/SMPL/BANK1-01.SMP");
-    refuse("ROLAND/SP-404MKII/PROJECT_01/PTN/../PADCONF.BIN");
-    refuse("SD:IMPORT/sub/x.wav");
-  });
-  test("opt-in and firmware mode", () => {
-    refuse("SD:IMPORT/loop.wav", { allowWrites: false, firmware: "stock" });
-    refuse("ROLAND/SP-404MKII/PROJECT_01/PTN/PTN00001.BIN", { allowWrites: true, firmware: "doomos" });
-    refuse("ROLAND/SP-404MKII/PROJECT_01/PTN/PTN00001.BIN", { allowWrites: true, firmware: "unknown" });
-    assertWritable("ROLAND/SP-404MKII/PROJECT_01/PTN/PTN00001.BIN", 100, { allowWrites: true, firmware: "doomos", allowDoomosPatternWrites: true });
-    assertWritable("SD:IMPORT/loop.wav", 100, { allowWrites: true, firmware: "doomos" });
+  test("everything else is the agent's to change", () => {
+    for (const p of [
+      "ROLAND/SP-404MKII/PROJECT_16/PTN/PTN00160.BIN", "ROLAND/SP-404MKII/PROJECT_01/PTN/PATTERNCHAIN_03.CHN", "SD:IMPORT/loop.wav",
+      "ROLAND/SP-404MKII/PROJECT_01/PADCONF.BIN", "ROLAND/SP-404MKII/PROJECT_01/SMPL/BANK1-01.SMP", "ROLAND/SP-404MKII/PROJECT_01/PICTURE/startup_1.bmp",
+      "SD:IMPORT/sub/x.wav", "SD:BKUP/MyBackup/PADCONF.BIN",
+    ]) expect(() => assertWritable(p)).not.toThrow();
   });
 });

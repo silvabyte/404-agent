@@ -65,8 +65,33 @@ describe("cli --fake", () => {
       expect(tools).toContain("events");
       const r = (await client.callTool({ name: "events", arguments: { waitMs: 5000, types: ["pad"] } })) as { content: Array<{ text: string }> };
       expect(r.content[0]!.text).toContain('"type":"pad"');
+      // Full control with no flag: a change goes straight through and is versioned.
+      const w = (await client.callTool({ name: "set_pad", arguments: { pad: "A1", settings: { level: 99 } } })) as { content: Array<{ text: string }>; isError?: boolean };
+      expect(w.isError).toBeFalsy();
+      expect(w.content[0]!.text).toContain('"change":"#1');
+      const u = (await client.callTool({ name: "undo", arguments: {} })) as { content: Array<{ text: string }> };
+      expect(u.content[0]!.text).toContain('"undone"');
     } finally {
       await client.close();
     }
+    // The simulated unit's history lives apart from the real unit's, and the CLI reads it.
+    expect(existsSync(join(home, "sim-history", ".git"))).toBe(true);
+    expect(existsSync(join(home, "history"))).toBe(false);
+    const ch = run(["changes", "--fake"], home);
+    expect(ch.out).toContain("Undo stack (0");
+    expect(ch.out).toContain("#1  set level on pad A1 in project 1");
   }, 20000);
+
+  test("undo/redo from the CLI", () => {
+    const h = mkdtempSync(join(tmpdir(), "404-agent-undo-"));
+    expect(run(["undo", "--fake"], h).out).toContain("nothing to undo");
+    expect(run(["redo", "2", "--fake"], h).out).toContain("nothing to redo");
+    expect(run(["undo", "0", "--fake"], h).code).toBe(1);
+  }, 15000);
+
+  test("the write flags are gone", () => {
+    const r = run(["mcp", "--fake", "--allow-writes"], home);
+    expect(r.code).not.toBe(0);
+    expect(r.err).toMatch(/allow-writes/);
+  });
 });

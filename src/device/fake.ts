@@ -12,6 +12,9 @@ import { buildChain } from "../formats/chain";
 import { noteToPad, padToNote, type MidiMapOptions } from "../midi/map";
 import { MidiParser, noteOff, noteOn } from "../midi/parse";
 import { buildPadconf } from "../formats/padconf";
+import { blockFromPadconf, blockName, blockToPadconf, bytesToFrames, emptyBlock, framesToBytes, ID_END, ID_LOOP_TOP, ID_START, IMPORT_BLOCK_LEN, newSampleBlock, setName, setWord, wordForParam, word, type PadBlock } from "../formats/padblock";
+import { decodeSettings, encodeSettingsReply, ID_BANK_PROTECT, ID_BANK_TEMPO, ID_BANK_VOLUME, ID_TEMPO, ID_TEMPO_SELECT, SETTINGS_WORDS } from "../formats/project";
+import { projectDir } from "../formats/pads";
 import { buildPattern, serializePattern } from "../formats/pattern";
 import { buildSmpHeader } from "../formats/smp";
 import type { Transport } from "./transport";
@@ -48,6 +51,10 @@ export class FakeSp404 {
   connected = false;
   private midiIn = new MidiParser();
   private player: ReturnType<typeof setTimeout> | null = null;
+  /** Live state of the current project (the unit keeps it in memory; PADCONF.BIN is saved on project switch). */
+  private live: { project: number; pads: PadBlock[]; words: number[]; name: string } | null = null;
+  /** Control commands received, as hex strings of their first byte (for tests). */
+  controlSeen: number[] = [];
 
   constructor(private opts: FakeOptions = {}) {
     if (opts.seed !== false) seedDemo(this, !!opts.doomos);
@@ -171,15 +178,7 @@ export class FakeSp404 {
   }
 
   private handle(m: Message) {
-    if (m.channel === CH_CONTROL) {
-      const p = m.payload;
-      if (p[0] === 0xfe) this.out(longMessage(CH_CONTROL, encodeStatus(this.currentStatus()), ADDR_DEVICE));
-      else if (p[0] === 0x9a) {
-        this.status = { ...this.status, project: p[1]! };
-        this.out(shortMessage(CH_CONTROL, [0x1a, 0x00], ADDR_DEVICE));
-      }
-      return;
-    }
+    if (m.channel === CH_CONTROL) return this.handleControl(m.payload);
     if (m.channel !== CH_FILE) return;
     let r;
     try { r = parseRequest(m.payload); } catch { return; }
@@ -237,11 +236,230 @@ export class FakeSp404 {
       }
       case Op.Unlink: {
         const k = this.key(path());
-        return this.reply(statusReply(this.files.delete(k) ? 0 : -1, 2));
+        if (this.files.delete(k)) this.writesSeen.push(`unlink ${k}`);
+        else return this.reply(statusReply(-1, 2));
+        return this.reply(statusReply(0, 0));
+      }
+      case Op.Mkdir: {
+        const k = this.key(path());
+        if (this.dirs.has(k)) return this.reply(statusReply(-1, 17));
+        this.dirs.add(k);
+        return this.reply(statusReply(0, 0));
       }
       default:
         return this.reply(statusReply(-1, 22));
     }
+  }
+  // ---- channel 5: live project state ----
+
+  private projectKey(project0: number) {
+    return `dev:${projectDir(project0 + 1)}`;
+  }
+
+  /** The current project's live state, loaded from its PADCONF.BIN the first time. */
+  private state() {
+    const project = this.status.project;
+    if (this.live?.project === project) return this.live;
+    const conf = this.files.get(`${this.projectKey(project)}/PADCONF.BIN`);
+    const words = new Array<number>(SETTINGS_WORDS).fill(0);
+    let name = `PROJECT_${String(project + 1).padStart(2, "0")}`;
+    if (conf) {
+      const v = new DataView(conf.buffer, conf.byteOffset, conf.byteLength);
+      for (let i = 0; i < SETTINGS_WORDS; i++) words[i] = v.getUint32(0x10 + 4 * i, false);
+      name = new TextDecoder("latin1").decode(conf.slice(0x80, 0xa0)).trimEnd();
+    } else {
+      words[0] = 9000 | 0x10000;
+    }
+    const pads = Array.from({ length: 160 }, (_, k) => (conf ? blockFromPadconf(conf, k) : emptyBlock(k)));
+    this.live = { project, pads, words, name };
+    return this.live;
+  }
+
+  /** Persist live state to PADCONF.BIN, as the unit does when it leaves a project. */
+  private saveLive() {
+    const l = this.live;
+    if (!l) return;
+    const key = `${this.projectKey(l.project)}/PADCONF.BIN`;
+    const used = l.pads.some((b) => word(b, 0) !== 0) || this.files.has(key);
+    if (!used) return;
+    const conf = this.files.get(key)?.slice() ?? buildPadconf({ name: l.name, tempo: 90, padNames: [] });
+    const v = new DataView(conf.buffer);
+    l.words.forEach((w, i) => v.setUint32(0x10 + 4 * i, w >>> 0, false));
+    conf.set(new TextEncoder().encode(l.name.padEnd(32, " ").slice(0, 32)), 0x80);
+    for (const b of l.pads) blockToPadconf(conf, b);
+    this.putFile(key, conf);
+  }
+
+  /** Drop live state so the next access reloads PADCONF.BIN (a project reload). */
+  reloadProject() {
+    this.live = null;
+  }
+
+  smpKey(project0: number, pad: number) {
+    return `${this.projectKey(project0)}/SMPL/BANK${Math.floor(pad / 16) + 1}-${String((pad % 16) + 1).padStart(2, "0")}.SMP`;
+  }
+
+  private channelsOf(pad: number): number {
+    const f = this.files.get(this.smpKey(this.status.project, pad));
+    return f && f.length >= 16 ? new DataView(f.buffer, f.byteOffset).getUint32(12, false) || 2 : 2;
+  }
+
+  /** Pad block as the unit would report it. */
+  padBlock(pad: number): PadBlock {
+    return this.state().pads[pad]!;
+  }
+
+  private ctl(payload: number[] | Uint8Array) {
+    const p = Uint8Array.from(payload);
+    this.out(p.length <= 7 ? shortMessage(CH_CONTROL, p, ADDR_DEVICE) : longMessage(CH_CONTROL, p, ADDR_DEVICE));
+  }
+
+  private handleControl(p: Uint8Array) {
+    const v = new DataView(p.buffer, p.byteOffset, p.byteLength);
+    const pad16 = () => v.getUint16(1, true);
+    this.controlSeen.push(p[0]!);
+    switch (p[0]) {
+      case 0xfe: return this.out(longMessage(CH_CONTROL, encodeStatus(this.currentStatus()), ADDR_DEVICE));
+      case 0x9a: {
+        this.saveLive();
+        this.live = null;
+        this.status = { ...this.status, project: p[1]! };
+        return this.ctl([0x1a, 0x00]);
+      }
+      case 0xfd: {
+        const proj = p[1]!;
+        const l = this.state();
+        const words = proj === l.project ? l.words : (() => { const save = this.status.project; this.status = { ...this.status, project: proj }; const w = this.state().words; this.status = { ...this.status, project: save }; return w; })();
+        const name = proj === l.project ? l.name : `PROJECT_${String(proj + 1).padStart(2, "0")}`;
+        this.ctl(encodeSettingsReply({ ...decodeSettings(proj + 1, words, name) }, words));
+        if (this.live?.project !== this.status.project) this.live = null;
+        for (let i = 0; i < 16; i++) this.ctl([0x35, i, ...new TextEncoder().encode(i === this.status.project ? this.state().name : `PROJECT_${String(i + 1).padStart(2, "0")}`)]);
+        return;
+      }
+      case 0x9e: return this.ctl([0x1e, ...p.slice(1, 3), ...this.padBlock(pad16()).body]);
+      case 0x01: {
+        const id = p[1]!, target = v.getUint16(3, true), value = v.getInt32(5, true);
+        if (target === 0xffff) this.setGlobal(id, value);
+        else {
+          const b = this.padBlock(target);
+          const k = wordForParam(id);
+          if (k !== undefined) {
+            const ch = this.channelsOf(target);
+            const stored = id === ID_START || id === ID_END || id === ID_LOOP_TOP ? framesToBytes(value, ch) : id === 0x6b && value ? 0x7fffffff : value;
+            setWord(b, k, stored);
+          }
+        }
+        return this.ctl(p);
+      }
+      case 0x02: {
+        const name = new TextDecoder().decode(p.slice(3));
+        setName(this.padBlock(pad16()), name);
+        return this.ctl([...p.slice(0, 3), ...new TextEncoder().encode(name.padEnd(24, " ").slice(0, 24))]);
+      }
+      case 0x35: {
+        this.state().name = new TextDecoder().decode(p.slice(2)).trimEnd();
+        return this.ctl(p);
+      }
+      case 0x91: {
+        const pad = pad16();
+        if (p[3] === 0) {
+          this.files.delete(this.smpKey(this.status.project, pad));
+          this.state().pads[pad] = emptyBlock(pad);
+          this.ctl([0x11, 0x00]);
+          this.ctl([0x1a, this.status.project]);
+        }
+        return this.ctl([0x11, 0x00]);
+      }
+      case 0x9d: return this.ctl([0x1d, 0x00]);
+      case 0x1e: {
+        if (p.length < IMPORT_BLOCK_LEN) return;
+        const pad = pad16();
+        this.pendingBlock = { pad, head: p.slice(3, IMPORT_BLOCK_LEN) };
+        return;
+      }
+      case 0x9f: {
+        const pad = pad16();
+        const smp = this.files.get(this.smpKey(this.status.project, pad));
+        if (this.pendingBlock?.pad === pad && smp) {
+          const b = this.padBlock(pad);
+          b.body.set(this.pendingBlock.head, 0);
+          for (let i = 0; i < 16; i++) setWord(b, 49 + i, -1);
+        }
+        this.pendingBlock = null;
+        return this.ctl([0x1f, ...p.slice(1, 3), smp ? 0 : 1]);
+      }
+      case 0x98: return this.editSample(pad16(), "truncate", 0x18);
+      case 0xa3: return this.editSample(pad16(), "normalize", 0x23);
+      case 0xa9: return this.editSample(pad16(), "emphasis", 0x29);
+      case 0x95: {
+        const src = pad16(), dst = v.getUint16(3, true), mode = v.getUint16(5, true);
+        const l = this.state();
+        const ks = this.smpKey(l.project, src), kd = this.smpKey(l.project, dst);
+        const fs = this.files.get(ks), fd = this.files.get(kd);
+        const bs = l.pads[src]!, bd = l.pads[dst]!;
+        this.files.delete(ks); this.files.delete(kd);
+        if (fs) this.putFile(kd, fs);
+        if (mode === 1 && fd) this.putFile(ks, fd);
+        l.pads[dst] = { pad: dst, body: bs.body };
+        l.pads[src] = mode === 1 ? { pad: src, body: bd.body } : emptyBlock(src);
+        this.ctl([0x15, 0x00]);
+        return this.ctl([0x1a, l.project]);
+      }
+      case 0x8e: { this.sound(pad16()); return this.ctl([0x0e, ...p.slice(1, 3), 0x00]); }
+      case 0x8f: return this.ctl([0x0f, ...p.slice(1, 3), 0x00]);
+      case 0xfb: case 0xfc: return;
+      default: return;
+    }
+  }
+
+  private pendingBlock: { pad: number; head: Uint8Array } | null = null;
+
+  private setGlobal(id: number, value: number) {
+    const w = this.state().words;
+    if (id === ID_TEMPO) w[0] = ((w[0]! & ~0xffff) | (value & 0xffff)) >>> 0;
+    else if (id === ID_TEMPO_SELECT) w[0] = value ? (w[0]! | 0x10000) >>> 0 : (w[0]! & ~0x10000) >>> 0;
+    else if (id >= ID_BANK_PROTECT && id < ID_BANK_PROTECT + 10) { const k = 12 + id - ID_BANK_PROTECT; w[k] = ((w[k]! & ~1) | (value ? 1 : 0)) >>> 0; }
+    else if (id >= ID_BANK_TEMPO && id < ID_BANK_TEMPO + 10) { const k = 12 + id - ID_BANK_TEMPO; w[k] = ((w[k]! & 1) | ((value & 0xffff) << 1)) >>> 0; }
+    else if (id >= ID_BANK_VOLUME && id < ID_BANK_VOLUME + 10) {
+      const bank = id - ID_BANK_VOLUME, i = 23 + (bank >> 1);
+      w[i] = bank & 1 ? ((w[i]! & 0xffff) | ((value & 0xffff) << 16)) >>> 0 : ((w[i]! & 0xffff0000) | (value & 0xffff)) >>> 0;
+    }
+  }
+
+  /** Truncate / normalize / emphasis on the simulated sample. */
+  private editSample(pad: number, op: "truncate" | "normalize" | "emphasis", reply: number) {
+    const key = this.smpKey(this.status.project, pad);
+    const smp = this.files.get(key);
+    const b = this.padBlock(pad);
+    if (!smp || word(b, 0) === 0) {
+      this.ctl([reply, 0x00]);
+      return this.ctl([0x32, ...new Uint8Array(new Int32Array([-119]).buffer)]);
+    }
+    const ch = this.channelsOf(pad);
+    let next = smp.slice();
+    if (op === "truncate") {
+      const s = word(b, 1) >>> 0, e = word(b, 2) >>> 0;
+      next = new Uint8Array(512 + (e - s));
+      next.set(smp.slice(0, 512));
+      next.set(smp.slice(s, e), 512);
+      new DataView(next.buffer).setUint32(4, next.length - 8, false);
+      setWord(b, 0, next.length); setWord(b, 1, 512); setWord(b, 2, next.length); setWord(b, 11, 512);
+    } else {
+      const dv = new DataView(next.buffer);
+      let peak = 1;
+      for (let o = 512; o + 1 < next.length; o += 2) peak = Math.max(peak, Math.abs(dv.getInt16(o, false)));
+      const gain = op === "normalize" ? 32767 / peak : 0.9;
+      for (let o = 512; o + 1 < next.length; o += 2) dv.setInt16(o, Math.max(-32768, Math.min(32767, Math.round(dv.getInt16(o, false) * gain))), false);
+    }
+    void ch;
+    this.putFile(key, next);
+    this.ctl([reply, 0x00]);
+    this.ctl([0x1a, this.status.project]);
+  }
+
+  /** Pad name as the unit reports it (tests). */
+  padName(pad: number) {
+    return blockName(this.padBlock(pad));
   }
 }
 
@@ -254,7 +472,8 @@ function seedDemo(dev: FakeSp404, doomos: boolean) {
   const proj = "dev:ROLAND/SP-404MKII/PROJECT_01";
   const names = new Array<string>(160).fill("");
   for (const [label, name] of Object.entries(DEMO_PAD_NAMES)) names[(label.charCodeAt(0) - 65) * 16 + Number(label.slice(1)) - 1] = name;
-  dev.putFile(`${proj}/PADCONF.BIN`, buildPadconf({ name: "DEMO BEAT", tempo: 88, padNames: names }));
+  const pads = [0, 1, 2].map((k) => newSampleBlock(k, 512 + 4800 * (k + 1) * 4, names[k]!, { bpm: 88 }));
+  dev.putFile(`${proj}/PADCONF.BIN`, buildPadconf({ name: "DEMO BEAT", tempo: 88, padNames: names, pads }));
   const q = 120;
   const beat = buildPattern([
     ...[0, 10].map((s) => ({ tick: s * q, pad: 0 })),
@@ -268,6 +487,12 @@ function seedDemo(dev: FakeSp404, doomos: boolean) {
     const frames = 4800 * (i + 1);
     const smp = new Uint8Array(512 + frames * 4);
     smp.set(buildSmpHeader(frames, 2));
+    const dv = new DataView(smp.buffer);
+    for (let f = 0; f < frames; f++) {
+      const x = Math.round(Math.sin((f / 48000) * 2 * Math.PI * (110 * (i + 1))) * 12000 * Math.exp(-f / 9000));
+      dv.setInt16(512 + f * 4, x, false);
+      dv.setInt16(514 + f * 4, x, false);
+    }
     dev.putFile(`${proj}/SMPL/BANK${label}.SMP`, smp);
   }
   dev.dirs.add(`${proj}/PICTURE`);

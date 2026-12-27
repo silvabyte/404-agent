@@ -42,6 +42,8 @@ Plumbing
   snapshot [--project N] [--with-samples]
                              Pull a project into the local git store (read-only on the unit)
   history                    Show the snapshot store's git log
+  changes                    Show the change history (undo/redo stacks and recent commits)
+  undo [N] / redo [N]        Undo or redo the last N changes made to the unit (default 1)
   audition FILE.BIN [--bpm N] [--loops N]
                              Play a pattern file on the unit over USB MIDI
   config [set KEY VALUE]     Show or persist firmware|port|midi|midiMode (in ${HOME}/config.json)
@@ -51,12 +53,12 @@ Options
   --port PATH                    Serial port (default: auto-detect Roland 0582:02E7)
   --midi PATH                    ALSA rawmidi device (default: auto-detect "SP-404MKII")
   --midi-mode A|B                The unit's MIDI Mode setting (default A)
-  --allow-writes                 Let the connected agent write pattern/chain files and SD:IMPORT audio
-  --doomos-pattern-writes        Allow pattern writes even under DOOM OS (untested, off by default)
   --fake                         Use a simulated unit (no hardware needed)
   --fake-play                    With --fake: simulate someone playing a beat
 
-404-agent never writes firmware or firmware-named files, whatever the flags.
+The connected agent has full control of the unit's content (samples, pads, patterns, project
+settings, effects, files). Every change is committed to a git history (${HOME}/history, or
+sim-history with --fake) and can be undone. Firmware and bootloader files are never written.
 `;
 
 const { values: flags, positionals } = parseArgs({
@@ -68,8 +70,6 @@ const { values: flags, positionals } = parseArgs({
     port: { type: "string" },
     midi: { type: "string" },
     "midi-mode": { type: "string" },
-    "allow-writes": { type: "boolean" },
-    "doomos-pattern-writes": { type: "boolean" },
     fake: { type: "boolean" },
     "fake-play": { type: "boolean" },
     bpm: { type: "string" },
@@ -102,8 +102,6 @@ const deviceOptions = (serial: DeviceOptions["serial"] = "required"): DeviceOpti
   port: flags.port ?? config.port,
   midi: flags.midi ?? config.midi,
   midiMap,
-  allowWrites: !!flags["allow-writes"],
-  allowDoomosPatternWrites: !!flags["doomos-pattern-writes"],
   serial,
   log,
 });
@@ -127,7 +125,12 @@ async function currentProject(d: Device): Promise<number> {
 }
 
 function newSession(): LiveSession {
-  return new LiveSession({ ...deviceOptions("optional"), patternsDir: () => dir("patterns"), fakePlay: !!flags["fake-play"] });
+  return new LiveSession({ ...deviceOptions("optional"), patternsDir: () => dir("patterns"), historyDir: historyDir, fakePlay: !!flags["fake-play"] });
+}
+
+/** The simulated unit gets its own history so it never mixes with the real one. */
+function historyDir(): string {
+  return dir(flags.fake ? "sim-history" : "history");
 }
 
 // ---------------------------------------------------------------- commands
@@ -149,7 +152,7 @@ async function cmdMcp() {
   process.on("SIGTERM", shutdown);
   process.stdin.on("end", shutdown);
   await server.connect(transport);
-  log(`404-agent MCP server ready (${flags.fake ? "simulated unit" : "hardware"}; writes ${flags["allow-writes"] ? "enabled" : "off"})`);
+  log(`404-agent MCP server ready (${flags.fake ? "simulated unit" : "hardware"}; full control, every change versioned in ${historyDir()})`);
 }
 
 async function cmdWatch() {
@@ -271,6 +274,34 @@ async function cmdAudition(file?: string) {
   }, "off");
 }
 
+function cmdChanges() {
+  const session = newSession();
+  const st = session.history.stacks(20);
+  console.log(`Undo stack (${st.undoDepth}, newest first):`);
+  for (const e of st.undo) console.log(`  #${e.id}  ${e.at.slice(0, 19).replace("T", " ")}  ${e.label}`);
+  console.log(`Redo stack (${st.redoDepth}):`);
+  for (const e of st.redo) console.log(`  #${e.id}  ${e.label}`);
+  console.log(`\nHistory repo: ${session.history.dir} (git log there for everything)`);
+}
+
+async function cmdUndoRedo(which: "undo" | "redo", n?: string) {
+  const steps = n ? Number(n) : 1;
+  if (!Number.isInteger(steps) || steps < 1 || steps > 100) die(`${which} takes a count 1-100`);
+  const session = newSession();
+  await session.start();
+  try {
+    const done = await session[which](steps);
+    if (!done.length) console.log(`nothing to ${which}`);
+    for (const d of done) {
+      console.log(`${which === "undo" ? "undid" : "redid"} #${d.id}: ${d.label} (commit ${d.commit})`);
+      for (const w of d.warnings) console.log(`  note: ${w}`);
+    }
+  } finally {
+    await session.close();
+  }
+  process.exit(0);
+}
+
 function cmdConfig(args: string[]) {
   const [op, key, value] = args;
   if (op !== "set" || !key || value === undefined) {
@@ -313,6 +344,9 @@ const commands: Record<string, () => Promise<void> | void> = {
   show: () => cmdShow(rest[0]),
   snapshot: cmdSnapshot,
   history: cmdHistory,
+  changes: cmdChanges,
+  undo: () => cmdUndoRedo("undo", rest[0]),
+  redo: () => cmdUndoRedo("redo", rest[0]),
   audition: () => cmdAudition(rest[0]),
   config: () => cmdConfig(rest),
 };

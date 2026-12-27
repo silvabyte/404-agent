@@ -1,8 +1,8 @@
 {
   "name": "404-agent",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Connect the AI agent you already use (Claude Code or any MCP client) live to a Roland SP-404MKII over USB (stock 5.52 and DOOM OS)",
+  "description": "Connect the AI agent you already use (Claude Code or any MCP client) live to a Roland SP-404MKII over USB, with full control and git-backed undo/redo (stock 5.52 and DOOM OS)",
   "license": "MIT",
   "repository": {
     "type": "git",

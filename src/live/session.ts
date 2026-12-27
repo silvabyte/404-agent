@@ -6,7 +6,7 @@
  * It has no opinions about what the agent should do with any of this. Coaching, jamming,
  * teaching and automation are all things a connected agent does with the same primitives.
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { PadHit, Sp404Client } from "../device/client";
 import type { FakeSp404 } from "../device/fake";
@@ -19,6 +19,15 @@ import type { MidiPort } from "../midi/io";
 import { noteToPad, padToNote } from "../midi/map";
 import { MidiParser, noteOff, noteOn } from "../midi/parse";
 import { EventLog, type LiveEvent } from "./events";
+import { History, type ChangeInfo } from "../history/history";
+import { fileKey, fxKey, padKey, projectKey, smpPath } from "../history/keys";
+import { FX_CC, FX_TARGETS, UnitStore, smpChannels, type FxState, type FxTarget } from "../history/unit";
+import { buildChain, type Chain } from "../formats/chain";
+import { blockName, describeBlock, isEmpty, newSampleBlock, planEdit, type PadEdit } from "../formats/padblock";
+import { planSettings, type SettingsEdit } from "../formats/project";
+import { GLOBAL_TARGET } from "../protocol/control";
+import { assertWritable, normalizeToolPath } from "../device/safety";
+import { frames as pcmFrames, pcmToSmp, type Pcm } from "../audio/pcm";
 import { DeviceUnavailable, loadProject, openDevice, openMidiPort, type Device, type DeviceOptions, type ProjectContext } from "./device";
 
 export interface SessionOptions extends DeviceOptions {
@@ -26,6 +35,8 @@ export interface SessionOptions extends DeviceOptions {
   patternsDir: () => string;
   /** With fake: simulate someone playing. */
   fakePlay?: boolean;
+  /** Git repo holding the change history (undo/redo). */
+  historyDir: () => string;
 }
 
 export type MidiOut =
@@ -65,8 +76,18 @@ export class LiveSession {
   private lastSel: { project: number; bank: number } | null = null;
   private playback: { abort: AbortController; done: Promise<void>; what: string } | null = null;
   project: ProjectContext | null = null;
+  /** Effect values set through this server (the unit can't be asked for them). */
+  fx: Record<string, FxState> = {};
+  readonly history: History;
+  private store: UnitStore;
 
-  constructor(readonly opts: SessionOptions) {}
+  constructor(readonly opts: SessionOptions) {
+    this.store = new UnitStore({ requireClient: () => this.requireClient(), fx: this.fx, sendCc: (ch, cc, v) => this.sendCc(ch, cc, v), onPad: (p, b) => this.notePad(p, b.pad, blockName(b)) });
+    this.history = new History(opts.historyDir(), this.store);
+    // Remember effect values from earlier sessions, so undo can still put them back.
+    const fxDir = join(this.history.dir, "fx");
+    if (existsSync(fxDir)) for (const f of readdirSync(fxDir)) if (f.endsWith(".json")) try { this.fx[f.slice(0, -5)] = JSON.parse(readFileSync(join(fxDir, f), "utf8")); } catch {}
+  }
 
   get client(): Sp404Client | null { return this.device?.client ?? null; }
   get fake(): FakeSp404 | null { return this.device?.fake ?? null; }
@@ -155,10 +176,28 @@ export class LiveSession {
     this.events.push({ type: "pad", pad: padLabel(h.pad), name: this.padName(h.pad), velocity: h.velocity, source: h.source === "replay" ? "midi" : h.source }, h.t);
   }
 
+  /** Pad names read live from the unit; PADCONF.BIN only catches up when the unit saves it. */
+  private livePadNames = new Map<string, string>();
+
+  private notePad(project1: number, pad: number, name: string) {
+    this.livePadNames.set(`${project1}:${pad}`, name);
+    if (this.project?.project === project1) this.project.padNames[pad] = name;
+  }
+
+  /** Overlay live pad names onto names from PADCONF.BIN. */
+  livePadNamesFor(project1: number, fromFile: string[]): string[] {
+    return fromFile.map((n, pad) => this.livePadNames.get(`${project1}:${pad}`) ?? n);
+  }
+
   private async refreshProject(project1: number) {
     if (!this.client) return;
     try {
-      this.project = await loadProject(this.client, project1, 0);
+      const p = await loadProject(this.client, project1, 0);
+      p.padNames = this.livePadNamesFor(project1, p.padNames);
+      // Tempo and name live: the settings reply is current, PADCONF.BIN can lag.
+      const s = await this.client.projectSettings(project1).catch(() => null);
+      if (s) Object.assign(p, { tempo: s.tempo, name: s.name || p.name });
+      this.project = p;
     } catch (e) {
       this.opts.log?.(`(could not read project ${project1}: ${(e as Error).message})`);
     }
@@ -214,12 +253,11 @@ export class LiveSession {
       unit,
       project: this.project && { number: this.project.project, name: this.project.name, tempo: this.project.tempo, nonStockData: this.project.nonStock },
       tempoFromClock: this.clockBpm() ?? null,
-      writes: {
-        enabled: this.opts.allowWrites,
-        doomosPatternWrites: this.opts.allowDoomosPatternWrites,
-        note: this.opts.allowWrites
-          ? "Pattern/chain files and SD:IMPORT audio may be written. Firmware is never written."
-          : "Device writes are off (start the server with --allow-writes to enable pattern writes and audio import). Firmware is never written.",
+      history: {
+        ...(({ undoDepth, redoDepth }) => ({ undoDepth, redoDepth }))(this.history.stacks(0)),
+        lastChange: this.history.stacks(1).undo[0]?.label ?? null,
+        dir: this.history.dir,
+        note: "Every change to the unit is committed to this git history; undo/redo put it back. Firmware and bootloader files are never written.",
       },
       playback: this.playback?.what ?? null,
       eventCursor: this.events.cursor,
@@ -321,24 +359,203 @@ export class LiveSession {
     await this.refreshProject(project1);
   }
 
-  /** Guarded: refused unless the server was started with --allow-writes (and the firmware rules allow it). */
-  async writePattern(project1: number, slot: number, p: Pattern): Promise<string> {
+  // ---------------------------------------------------------------- changes (all versioned)
+
+  private async sendCc(channel: number, controller: number, value: number): Promise<void> {
     await this.ensure();
-    const client = this.requireClient();
-    const path = `${projectDir(project1)}/PTN/${patternFileName(slot)}`;
-    await client.writePatternLive(project1, path, serializePattern(p));
-    this.events.push({ type: "agent", action: "write-pattern", detail: { project: project1, slot: padLabel(slot) } });
-    return path;
+    this.requireMidi().send(encodeMidi({ type: "cc", channel, controller, value }));
   }
 
-  /** Guarded: copy a local audio file into SD:IMPORT, where the unit's own IMPORT browser finds it. */
-  async importAudio(localPath: string, name?: string): Promise<string> {
+  /** Run a change under version control and log it on the timeline. */
+  private async change<R>(label: string, keys: string[], apply: () => Promise<R>): Promise<{ result: R; change: ChangeInfo }> {
     await this.ensure();
-    const client = this.requireClient();
+    const r = await this.history.change(label, keys, apply);
+    this.events.push({ type: "agent", action: "change", detail: { id: r.change.id, label, commit: r.change.commit } });
+    if (this.project && keys.some((k) => k.includes(`PROJECT_${String(this.project!.project).padStart(2, "0")}`))) await this.refreshProject(this.project.project);
+    return r;
+  }
+
+  /** A note for the agent when DOOM OS might keep its own copy of what was changed. */
+  private doomNote(what: string): string[] {
+    return this.firmware === "doomos" ? [`DOOM OS keeps its own track/p-lock data; how it reacts to ${what} changed behind it is untested. Undo is there if it misbehaves.`] : [];
+  }
+
+  async writePattern(project1: number, slot: number, p: Pattern) {
+    const path = `${projectDir(project1)}/PTN/${patternFileName(slot)}`;
+    const data = serializePattern(p);
+    const r = await this.change(`write pattern ${padLabel(slot)} in project ${project1}`, [fileKey(path)], () => this.requireClient().writePatternLive(project1, path, data));
+    return { path, change: r.change, notes: this.doomNote("patterns") };
+  }
+
+  async deletePattern(project1: number, slot: number) {
+    const path = `${projectDir(project1)}/PTN/${patternFileName(slot)}`;
+    const r = await this.change(`delete pattern ${padLabel(slot)} in project ${project1}`, [fileKey(path)], async () => {
+      const c = this.requireClient();
+      if (!(await c.stat(path))) throw new Error(`project ${project1} has no pattern ${padLabel(slot)}`);
+      await c.withReload(project1, () => c.deleteFile(path));
+    });
+    return { path, change: r.change };
+  }
+
+  async writeChain(project1: number, index: number, chain: Chain) {
+    if (!(index >= 0 && index <= 15)) throw new RangeError("chain must be 1-16");
+    const path = `${projectDir(project1)}/PTN/PATTERNCHAIN_${String(index).padStart(2, "0")}.CHN`;
+    const data = new TextEncoder().encode(buildChain(chain));
+    const r = await this.change(`write chain ${index + 1} in project ${project1}`, [fileKey(path)], () => this.requireClient().writePatternLive(project1, path, data));
+    return { path, change: r.change };
+  }
+
+  /** Write any file on the unit (firmware/bootloader files excepted). */
+  async writeFile(path: string, data: Uint8Array) {
+    const p = normalizeToolPath(path);
+    assertWritable(p);
+    const r = await this.change(`write ${p}`, [fileKey(p)], () => this.store.write([{ key: fileKey(p), data }]));
+    return { path: p, bytes: data.length, change: r.change, warnings: r.result };
+  }
+
+  async deleteFile(path: string) {
+    const p = normalizeToolPath(path);
+    assertWritable(p);
+    const r = await this.change(`delete ${p}`, [fileKey(p)], async () => {
+      const st = await this.requireClient().stat(p);
+      if (!st) throw new Error(`no such file: ${p}`);
+      if (st.isDir) throw new Error(`${p} is a directory`);
+      return this.store.write([{ key: fileKey(p), data: null }]);
+    });
+    return { path: p, change: r.change };
+  }
+
+  /** Copy a local audio file into SD:IMPORT, where the unit's own IMPORT browser finds it. */
+  async importAudio(localPath: string, name?: string) {
     const target = `SD:IMPORT/${basename(name ?? localPath)}`;
-    await client.writeFile(target, readFileSync(localPath));
-    this.events.push({ type: "agent", action: "import-audio", detail: target });
-    return target;
+    const r = await this.writeFile(target, readFileSync(localPath));
+    return { wrote: target, change: r.change };
+  }
+
+  /** Put audio onto a pad (in the given or current project), replacing what's there. */
+  async loadSample(project1: number, pad: number, pcm: Pcm, o: { name: string; bpm?: number; edit?: PadEdit; source: string }) {
+    const path = smpPath(project1, pad);
+    const smp = pcmToSmp(pcm);
+    const r = await this.change(`load ${o.source} onto pad ${padLabel(pad)} in project ${project1}`, [fileKey(path), padKey(project1, pad)], async () => {
+      const c = this.requireClient();
+      return c.inProject(project1, async () => {
+        const before = await c.readPad(pad);
+        // Keep the pad's settings when replacing a sample; start fresh on an empty pad.
+        const block = newSampleBlock(pad, smp.length, o.name, { bpm: o.bpm, keep: isEmpty(before) ? undefined : before });
+        let after = await c.loadSample(pad, path, smp, block);
+        if (o.edit && Object.keys(o.edit).length) {
+          const plan = planEdit(after, o.edit, pcm.channels);
+          if (plan.params.length) await c.setParams(pad, plan.params);
+          if (plan.name !== undefined) await c.setPadName(pad, plan.name);
+          after = await c.readPad(pad);
+        }
+        return describeBlock(after, pcm.channels);
+      });
+    });
+    return { pad: padLabel(pad), project: project1, seconds: Math.round((pcmFrames(pcm) / 48000) * 1000) / 1000, channels: pcm.channels, settings: r.result, change: r.change };
+  }
+
+  async readPad(project1: number, pad: number) {
+    await this.ensure();
+    const c = this.requireClient();
+    return c.inProject(project1, async () => {
+      const b = await c.readPad(pad);
+      return { pad: padLabel(pad), project: project1, ...describeBlock(b, isEmpty(b) ? null : await smpChannels(c, smpPath(project1, pad))) };
+    });
+  }
+
+  async editPad(project1: number, pad: number, edit: PadEdit) {
+    if (!Object.keys(edit).length) throw new Error("nothing to change");
+    const r = await this.change(`set ${Object.keys(edit).join(", ")} on pad ${padLabel(pad)} in project ${project1}`, [padKey(project1, pad)], async () => {
+      const c = this.requireClient();
+      return c.inProject(project1, async () => {
+        const cur = await c.readPad(pad);
+        if (isEmpty(cur) && Object.keys(edit).some((k) => k !== "name")) throw new Error(`pad ${padLabel(pad)} is empty: load a sample onto it first`);
+        const ch = (await smpChannels(c, smpPath(project1, pad))) ?? 2;
+        const plan = planEdit(cur, edit, ch);
+        if (plan.params.length) await c.setParams(pad, plan.params);
+        if (plan.name !== undefined) await c.setPadName(pad, plan.name);
+        return describeBlock(await c.readPad(pad), ch);
+      });
+    });
+    return { pad: padLabel(pad), project: project1, settings: r.result, change: r.change };
+  }
+
+  /** Truncate / normalize / emphasis (the unit rewrites the sample) or delete the pad's sample. */
+  async padOperation(project1: number, pad: number, op: "truncate" | "normalize" | "emphasis" | "delete") {
+    const r = await this.change(`${op} pad ${padLabel(pad)} in project ${project1}`, [fileKey(smpPath(project1, pad)), padKey(project1, pad)], async () => {
+      const c = this.requireClient();
+      return c.inProject(project1, async () => {
+        if (op === "delete") await c.deletePadSample(pad);
+        else await c.padOperation(op, pad);
+        const b = await c.readPad(pad);
+        return describeBlock(b, isEmpty(b) ? null : await smpChannels(c, smpPath(project1, pad)));
+      });
+    });
+    return { pad: padLabel(pad), project: project1, op, settings: r.result, change: r.change };
+  }
+
+  async movePad(project1: number, src: number, dst: number, mode: "overwrite" | "exchange") {
+    const keys = [src, dst].flatMap((p) => [fileKey(smpPath(project1, p)), padKey(project1, p)]);
+    const r = await this.change(`${mode === "exchange" ? "swap" : "move"} pad ${padLabel(src)} ${mode === "exchange" ? "with" : "to"} ${padLabel(dst)} in project ${project1}`, keys, async () => {
+      const c = this.requireClient();
+      await c.inProject(project1, () => c.movePad(src, dst, mode));
+    });
+    return { project: project1, src: padLabel(src), dst: padLabel(dst), mode, change: r.change };
+  }
+
+  async projectSettings(project1: number) {
+    await this.ensure();
+    return this.requireClient().projectSettings(project1);
+  }
+
+  async editProject(project1: number, edit: SettingsEdit) {
+    const r = await this.change(`set ${Object.keys(edit).join(", ")} on project ${project1}`, [projectKey(project1)], async () => {
+      const c = this.requireClient();
+      return c.inProject(project1, async () => {
+        const plan = planSettings(await c.projectSettings(project1), edit);
+        if (plan.params.length) await c.setParams(GLOBAL_TARGET, plan.params);
+        if (plan.name !== undefined) await c.setProjectName(project1, plan.name);
+        return c.projectSettings(project1);
+      });
+    });
+    return { settings: r.result, change: r.change };
+  }
+
+  /** Change an effect over MIDI CC (BUS 1-4 or INPUT). Versioned with the values we set. */
+  async setEffect(target: FxTarget, e: { effect?: number; on?: boolean; ctrl?: Record<string, number> }) {
+    const ch = FX_TARGETS[target];
+    const r = await this.change(`set ${target} effect ${JSON.stringify(e)}`, [fxKey(target)], async () => {
+      this.requireMidi();
+      const next: FxState = { ...this.fx[target], ctrl: { ...this.fx[target]?.ctrl } };
+      if (e.effect !== undefined) { await this.sendCc(ch, FX_CC.effect, e.effect); next.effect = e.effect; }
+      if (e.on !== undefined) { await this.sendCc(ch, FX_CC.switch, e.on ? 127 : 0); next.on = e.on; }
+      for (const [k, v] of Object.entries(e.ctrl ?? {})) {
+        if (!FX_CC.ctrl[k]) throw new RangeError(`ctrl must be 1-6, got ${k}`);
+        await this.sendCc(ch, FX_CC.ctrl[k]!, v);
+        next.ctrl![k] = v;
+      }
+      if (!Object.keys(next.ctrl!).length) delete next.ctrl;
+      this.fx[target] = next;
+      return next;
+    });
+    return { target, midiChannel: ch, known: r.result, change: r.change };
+  }
+
+  async undo(steps = 1) {
+    await this.ensure();
+    const r = await this.history.undo(steps);
+    if (r.length) this.events.push({ type: "agent", action: "undo", detail: r.map((x) => ({ id: x.id, label: x.label })) });
+    if (this.project) await this.refreshProject(this.project.project);
+    return r;
+  }
+
+  async redo(steps = 1) {
+    await this.ensure();
+    const r = await this.history.redo(steps);
+    if (r.length) this.events.push({ type: "agent", action: "redo", detail: r.map((x) => ({ id: x.id, label: x.label })) });
+    if (this.project) await this.refreshProject(this.project.project);
+    return r;
   }
 
   async close(): Promise<void> {

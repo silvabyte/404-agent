@@ -12,7 +12,13 @@ export const DOOMOS_SHORTCUTS = [
 
 export const INSTRUCTIONS = `This server is a live connection to a Roland SP-404MKII sampler over USB (serial file/status link + class-compliant USB MIDI). The person you're working with is usually at the unit, playing it.
 
-You can: watch what they play in real time (events tool; long-poll with waitMs), measure it (analyze_playing), capture it as a pattern (capture_playing), play pads and patterns on the unit (trigger_pads, play_pattern, stop_playback), send MIDI (send_midi), read projects/patterns/files (status, project, read_pattern, list_files), back projects up to a local git store (snapshot, history), and save patterns locally (save_pattern). write_pattern and import_audio change files on the unit and only work if the human started the server with --allow-writes; you cannot turn that on. Firmware is never written.
+You have full control of what's on the unit:
+- See and measure: events (long-poll with waitMs), analyze_playing, capture_playing, status, project, read_pad, read_pattern, list_files, read_file.
+- Play: trigger_pads, play_pattern, stop_playback, preview_pad, send_midi, select_project.
+- Sounds: make_sound (synthesise, or process a local file with ffmpeg filters), load_sample (file or synth straight onto a pad), export_sample (pad -> local WAV).
+- Change: set_pad (every pad setting), pad_action (truncate/normalize/emphasis/delete), move_pad, write_pattern, delete_pattern, write_chain, set_project (tempo, bank tempo/volume/protect, name), set_effect (bus/input effects over MIDI), write_file/delete_file (anything else), import_audio.
+- Version control: every change above is committed to a git history before and after; undo, redo and changes work across restarts. So experiment freely and undo what doesn't work.
+The only thing refused is firmware/bootloader files (brick risk).
 
 There is no built-in "mode": coaching, jamming, teaching, producing and automating are all just ways of using these tools. Follow the human's lead.
 
@@ -40,15 +46,19 @@ export function guide(firmware: FirmwareMode): string {
 - Notes you play are *not* echoed back as \`pad\` events (they appear as \`agent\` events instead).
 - Switch projects (playback stops for a moment).
 
-## Writes (opt-in by the human)
-- Firmware and firmware-named files: never, under any flags.
-- With --allow-writes only: pattern files (PTN*.BIN), pattern chains, and audio into SD:IMPORT/.
-- Writing a pattern into the current project switches away and back so the unit reloads it; playback stops briefly. Suggest a snapshot first.
-- PADCONF.BIN and .SMP samples are never written.
+## Changing the unit (versioned)
+- Every change goes through the history: the affected state (files, pad settings, project settings, effect values you set) is read from the unit, committed, changed, read back and committed again. undo/redo replay those commits onto the unit; changes lists them, changes {id} shows a diff.
+- If the human changed something on the unit by hand, it's committed as a "sync" before your change, so undo never loses their work.
+- Pad and project-settings commands act on the current project: for another project the server switches to it and back (playback stops briefly).
+- Writing patterns, chains, PADCONF.BIN or pictures into the current project switches away and back so the unit reloads them.
+- Samples are 48 kHz 16-bit mono/stereo. Start/end/loop/chop points are in frames (48000 per second).
+- Effects are set over MIDI CC (bus1-4 = channels 1-4, input = 5; CC 83 effect number, CC 19 on/off, CC 16/17/18/80/81/82 = CTRL 1-6). The unit can't report effect state, so undo only restores values you set.
+- Never: firmware and bootloader files (SP404MKII_APP*, QSPI, factory images), the only hard block.
+- These protocol details come from community reverse engineering of firmware 5.52 and were tested on a simulated unit. If the real unit reports an error or behaves differently, say so and undo.
 
 ## Firmware: ${firmware}
 - Stock 5.52 and DOOM OS (a community patch of 5.52 by Klangfeld Labs that adds a sequencer, mixer and synth engines as a "shadow OS") use the same USB serial and MIDI links as far as anyone knows.
-- DOOM OS keeps extra per-project data; snapshots keep it byte for byte. Pattern writes are refused under DOOM OS unless the server was started with --doomos-pattern-writes.
+- DOOM OS keeps extra per-project data; snapshots keep it byte for byte. How DOOM OS reacts to stock pattern files changed behind it is untested: write, check with the human, undo if it misbehaves.
 - If you mention DOOM OS button shortcuts, only use these (from its manual):
 ${DOOMOS_SHORTCUTS.map((s) => `  - ${s}`).join("\n")}
 

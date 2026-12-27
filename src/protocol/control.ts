@@ -40,3 +40,35 @@ export function parseDeviceError(p: Uint8Array): number | undefined {
   if (p.length < 5 || p[0] !== 0x32) return undefined;
   return new DataView(p.buffer, p.byteOffset, p.byteLength).getInt32(1, true);
 }
+
+// ---------------------------------------------------------------- pads and projects
+// Source: SparkyMK2 docs/re/03-parameters.md ("Set parameter", "Pad operations", "Project commands").
+
+const u16 = (v: number) => [v & 0xff, (v >> 8) & 0xff];
+const i32 = (v: number) => { const b = new Uint8Array(4); new DataView(b.buffer).setInt32(0, v | 0, true); return [...b]; };
+export const GLOBAL_TARGET = 0xffff;
+
+/** `01 id 00 target:u16 value:i32`, echoed back by the unit. target = pad index or FFFF. */
+export const setParam = (id: number, target: number, value: number) => [0x01, id & 0xff, 0x00, ...u16(target), ...i32(value)];
+export const readPadBlock = (pad: number) => [0x9e, ...u16(pad)];
+export const setPadName = (pad: number, name: string) => [0x02, ...u16(pad), ...new TextEncoder().encode(name.slice(0, 23))];
+/** Renames the *current* project, whatever `proj0` says. */
+export const setProjectName = (proj0: number, name: string) => [0x35, proj0 & 0xff, ...new TextEncoder().encode(name.slice(0, 32))];
+export const deletePad = (pad: number) => [0x91, ...u16(pad), 0x00, 0x00];
+export const prepareImport = (pad: number) => [0x91, ...u16(pad), 0x01, 0x00];
+export const BEFORE_SAMPLE_WRITE = [0x9d];
+export const commitPad = (pad: number) => [0x9f, ...u16(pad)];
+export const truncatePad = (pad: number) => [0x98, ...u16(pad)];
+export const normalizePad = (pad: number) => [0xa3, ...u16(pad)];
+export const emphasisPad = (pad: number) => [0xa9, ...u16(pad), 0, 0, 0, 0];
+export const movePad = (src: number, dst: number, mode: 0 | 1) => [0x95, ...u16(src), ...u16(dst), ...u16(mode)];
+export const previewStart = (pad: number) => [0x8e, ...u16(pad), 0x7f, 0xff];
+export const previewStop = (pad: number) => [0x8f, ...u16(pad), 0x00];
+export const bracketBegin = (kind: number) => [0xfb, ...u16(kind)];
+export const BRACKET_END = [0xfc, 0x00, 0x00];
+
+/** Device error codes (pushed as `32 code:i32` after a failed edit). */
+export const DEVICE_ERRORS: Record<number, string> = {
+  [-1]: "error", 1: "error", 2: "media full", 3: "media protected", 4: "media error", 5: "unsupported format",
+  6: "media unformatted", 7: "media damaged", 8: "media ejected", 9: "media busy", [-119]: "the pad is empty",
+};

@@ -11,23 +11,22 @@ import type { FirmwareMode } from "../src/device/safety";
 const tmp = mkdtempSync(join(tmpdir(), "404-agent-mcp-"));
 const sessions: LiveSession[] = [];
 
-async function connect(o: { firmware?: FirmwareMode | "auto"; allowWrites?: boolean; doomosWrites?: boolean; fake?: boolean } = {}) {
+async function connect(o: { firmware?: FirmwareMode | "auto"; fake?: boolean } = {}) {
   const home = mkdtempSync(join(tmp, "h-"));
   const session = new LiveSession({
     fake: o.fake ?? true,
     firmware: o.firmware ?? "stock",
     midiMap: { mode: "A" },
-    allowWrites: !!o.allowWrites,
-    allowDoomosPatternWrites: !!o.doomosWrites,
     // Never pick up real hardware during tests.
     port: "/nonexistent/sp404-test",
     midi: "/nonexistent/sp404-test-midi",
     log: () => {},
     patternsDir: () => { const d = join(home, "patterns"); mkdirSync(d, { recursive: true }); return d; },
+    historyDir: () => join(home, "history"),
   });
   sessions.push(session);
   await session.start();
-  const server = createServer(session, { version: "test", storeDir: () => join(home, "projects") });
+  const server = createServer(session, { version: "test", storeDir: () => join(home, "projects"), soundsDir: () => join(home, "sounds") });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(b);
   const client = new Client({ name: "test", version: "0" });
@@ -48,8 +47,9 @@ describe("mcp server", () => {
   test("exposes primitives, a guide and starter prompts (no built-in coach)", async () => {
     const { client, call } = await connect({ firmware: "doomos" });
     const tools = (await client.listTools()).tools.map((t) => t.name);
-    for (const t of ["status", "events", "analyze_playing", "capture_playing", "trigger_pads", "play_pattern", "stop_playback", "send_midi", "read_pattern", "write_pattern", "snapshot"]) expect(tools).toContain(t);
-    expect(tools.some((t) => /coach|tip|review/.test(t))).toBe(false);
+    for (const t of ["status", "events", "analyze_playing", "capture_playing", "trigger_pads", "play_pattern", "stop_playback", "send_midi", "read_pattern", "write_pattern", "snapshot",
+      "load_sample", "make_sound", "export_sample", "read_pad", "set_pad", "pad_action", "move_pad", "set_project", "set_effect", "write_file", "delete_file", "undo", "redo", "changes"]) expect(tools).toContain(t);
+    expect(tools.some((t) => /^(coach|tips?|review|generate)/.test(t))).toBe(false);
     expect((await client.listPrompts()).prompts.map((p) => p.name).sort()).toEqual(["coach", "jam", "produce", "teach"]);
     const g = await client.readResource({ uri: "sp404://guide" });
     const text = (g.contents[0] as { text: string }).text;
@@ -58,7 +58,8 @@ describe("mcp server", () => {
     const st = (await call("status")).data;
     expect(st.connection.simulated).toBe(true);
     expect(st.project).toMatchObject({ name: "DEMO BEAT", tempo: 88, nonStockData: ["FAKE_DOOMOS_DATA.DAT"] });
-    expect(st.writes.enabled).toBe(false);
+    expect(st.history).toMatchObject({ undoDepth: 0, redoDepth: 0 });
+    expect(st.writes).toBeUndefined();
   });
 
   test("live: long-poll sees named pad hits; analysis and capture measure them", async () => {
@@ -123,36 +124,176 @@ describe("mcp server", () => {
     expect((await call("list_files", { path: "ROLAND/SP-404MKII/PROJECT_01" })).data.entries.map((e: any) => e.name)).toContain("PADCONF.BIN");
   });
 
-  test("writes are the human's call: off by default, refused under DOOM OS, firmware never", async () => {
+  test("writes are on by default, versioned, and undo/redo put the old state back", async () => {
     const notes = [{ step: 0, pad: "A1" }, { step: 8, pad: "A2", velocity: 70 }];
-    const off = await connect();
-    const r1 = await off.call("write_pattern", { slot: "A5", bars: 1, notes });
-    expect(r1.isError).toBe(true);
-    expect(r1.text).toContain("--allow-writes");
-    expect(off.session.fake!.writesSeen).toEqual([]);
+    const { call, session } = await connect({ firmware: "doomos" });
+    const fake = session.fake!;
+    const before = [...fake.files.get("dev:ROLAND/SP-404MKII/PROJECT_01/PTN/PTN00001.BIN")!];
 
-    const doom = await connect({ firmware: "doomos", allowWrites: true });
-    const r2 = await doom.call("write_pattern", { slot: "A5", bars: 1, notes });
-    expect(r2.isError).toBe(true);
-    expect(r2.text).toContain("DOOM OS");
-
-    const on = await connect({ allowWrites: true });
-    const r3 = await on.call("write_pattern", { slot: "A5", bars: 1, notes });
-    expect(r3.isError).toBe(false);
-    expect(r3.data.wrote).toBe("ROLAND/SP-404MKII/PROJECT_01/PTN/PTN00005.BIN");
-    expect((await on.call("read_pattern", { slot: "A5" })).data.notes).toEqual([
+    const w = await call("write_pattern", { slot: "A1", bars: 1, notes });
+    expect(w.isError).toBe(false);
+    expect(w.data.change).toMatch(/^#1 \(commit [0-9a-f]+/);
+    expect(w.data.notes[0]).toContain("DOOM OS");
+    expect((await call("read_pattern", { slot: "A1" })).data.notes).toEqual([
       { step: 0, pad: "A1", velocity: 110, lengthSteps: 1 },
       { step: 8, pad: "A2", velocity: 70, lengthSteps: 1 },
     ]);
-    // Firmware-named import targets are refused even with writes on.
-    const fw = join(on.home, "SP404MKII_APP1.wav");
+    const w2 = await call("write_pattern", { slot: "A5", bars: 1, notes });
+    expect(w2.data.change).toMatch(/^#2 /);
+
+    const u = await call("undo", { steps: 2 });
+    expect(u.data.undone.map((x: any) => x.id)).toEqual([2, 1]);
+    expect(fake.files.has("dev:ROLAND/SP-404MKII/PROJECT_01/PTN/PTN00005.BIN")).toBe(false); // created, so undo removes it
+    expect([...fake.files.get("dev:ROLAND/SP-404MKII/PROJECT_01/PTN/PTN00001.BIN")!]).toEqual(before);
+    expect(fake.status.project).toBe(0); // reload dance went back to the project
+    const r = await call("redo");
+    expect(r.data.redone[0].id).toBe(1);
+    expect((await call("read_pattern", { slot: "A1" })).data.notes.length).toBe(2);
+    const ch = await call("changes");
+    expect(ch.data).toMatchObject({ undoDepth: 1, redoDepth: 1 });
+    expect(ch.text).toContain("write pattern A1 in project 1");
+    expect((await call("undo", { steps: 5 })).data.undone.length).toBe(1);
+    expect((await call("undo")).text).toBe("nothing to undo");
+  });
+
+  test("firmware and bootloader files are the one hard block", async () => {
+    const { call, session, home } = await connect();
+    const fw = join(home, "SP404MKII_APP1.wav");
     writeFileSync(fw, new Uint8Array(16));
-    const r4 = await on.call("import_audio", { path: fw });
-    expect(r4.isError).toBe(true);
-    expect(r4.text).toContain("never writing firmware");
-    const wav = join(on.home, "loop.wav");
+    for (const [tool, args] of [
+      ["import_audio", { path: fw }],
+      ["write_file", { path: "SD:SP404MKII_APP1.bin", text: "x" }],
+      ["write_file", { path: "SD:SP404MKII_APP1W.bin", text: "x" }],
+      ["delete_file", { path: "SD:SP404MKII_APP0.bin" }],
+      ["write_file", { path: "QSPI.bin", text: "x" }],
+    ] as const) {
+      const r = await call(tool, args);
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain("firmware");
+    }
+    expect(session.fake!.writesSeen).toEqual([]);
+    expect((await call("changes")).data.undoDepth).toBe(0);
+    const wav = join(home, "loop.wav");
     writeFileSync(wav, new Uint8Array(64));
-    expect((await on.call("import_audio", { path: wav })).data).toEqual({ wrote: "SD:IMPORT/loop.wav" });
+    expect((await call("import_audio", { path: wav })).data.wrote).toBe("SD:IMPORT/loop.wav");
+  });
+
+  test("sounds: synthesise onto a pad, set it up, process and reload, then undo it all", async () => {
+    const { call, session } = await connect();
+    const fake = session.fake!;
+    const kick = { seconds: 0.4, layers: [{ wave: "sine", freq: 160, freqEnd: 45, sweepMs: 80, decayMs: 120 }, { wave: "noise", gain: 0.3, decayMs: 8, highpassHz: 3000 }] };
+    const l = await call("load_sample", { pad: "A5", synth: kick, name: "808 KICK", settings: { level: 100, pitchCoarse: -2, oneShot: true, busFx: "bus1" } });
+    expect(l.isError).toBe(false);
+    expect(l.data.settings).toMatchObject({ empty: false, name: "808 KICK", level: 100, pitchCoarse: -2, oneShot: true, gate: false, busFx: "bus1", lengthFrames: 19200, channels: 1 });
+    expect(fake.files.get("dev:ROLAND/SP-404MKII/PROJECT_01/SMPL/BANK1-05.SMP")!.length).toBe(512 + 19200 * 2);
+    expect((await call("project")).data.pads).toContainEqual({ pad: "A5", name: "808 KICK" });
+
+    const s = await call("set_pad", { pad: "A5", settings: { level: 64, chops: [4800, 9600], playMode: "reverse" } });
+    expect(s.data.settings).toMatchObject({ level: 64, chops: [4800, 9600], playMode: "reverse" });
+    expect((await call("read_pad", { pad: "A5" })).data).toMatchObject({ pad: "A5", level: 64 });
+
+    const ex = await call("export_sample", { pad: "A5" });
+    expect(ex.data).toMatchObject({ seconds: 0.4, channels: 1 });
+    const made = await call("make_sound", { name: "tone", synth: { seconds: 0.25, layers: [{ wave: "saw", freq: 110, lowpassHz: 800, decayMs: 200 }], stereo: true } });
+    expect(made.data).toMatchObject({ seconds: 0.25, channels: 2 });
+    const l2 = await call("load_sample", { pad: "A5", file: made.data.path });
+    expect(l2.data.settings).toMatchObject({ name: "tone", level: 64, playMode: "reverse", channels: 2, lengthFrames: 12000 }); // a replaced pad keeps its settings
+
+    const diff = await call("changes", { id: 2 });
+    expect(diff.text).toContain('"level": 64');
+
+    // Undo all three: the pad goes back to empty and its sample file is gone.
+    await call("undo", { steps: 3 });
+    expect((await call("read_pad", { pad: "A5" })).data.empty).toBe(true);
+    expect(fake.files.has("dev:ROLAND/SP-404MKII/PROJECT_01/SMPL/BANK1-05.SMP")).toBe(false);
+    // Redo the first: the synthesised kick and its settings come back.
+    await call("redo");
+    expect((await call("read_pad", { pad: "A5" })).data).toMatchObject({ name: "808 KICK", level: 100, oneShot: true, lengthFrames: 19200 });
+  }, 20000);
+
+  test("pad actions, moves and project settings undo cleanly", async () => {
+    const { call, session } = await connect();
+    const fake = session.fake!;
+    const smp = (p: number) => fake.files.get(`dev:ROLAND/SP-404MKII/PROJECT_01/SMPL/BANK1-0${p}.SMP`);
+    const a3 = [...smp(3)!];
+    await call("set_pad", { pad: "A3", settings: { start: 2400, end: 7200 } });
+    const t = await call("pad_action", { pad: "A3", action: "truncate" });
+    expect(t.data.settings).toMatchObject({ lengthFrames: 4800, start: 0, end: 4800 });
+    await call("undo");
+    expect([...smp(3)!]).toEqual(a3);
+    expect((await call("read_pad", { pad: "A3" })).data).toMatchObject({ lengthFrames: 14400, start: 2400, end: 7200 });
+
+    const m = await call("move_pad", { from: "A1", to: "A2" });
+    expect(m.data.mode).toBe("exchange");
+    expect((await call("read_pad", { pad: "A1" })).data.name).toBe("SNARE CRACK");
+    await call("pad_action", { pad: "A2", action: "delete" });
+    expect((await call("read_pad", { pad: "A2" })).data.empty).toBe(true);
+    await call("undo", { steps: 2 });
+    expect((await call("read_pad", { pad: "A1" })).data).toMatchObject({ name: "KICK DUSTY", lengthFrames: 4800 });
+    expect((await call("read_pad", { pad: "A2" })).data).toMatchObject({ name: "SNARE CRACK", lengthFrames: 9600 });
+
+    const p = await call("set_project", { tempo: 96, banks: [{ bank: "C", volume: 90, protect: true }], name: "LATE NIGHT" });
+    expect(p.data.settings).toMatchObject({ tempo: 96, name: "LATE NIGHT" });
+    expect(p.data.settings.banks[2]).toMatchObject({ bank: "C", volume: 90, protect: true });
+    expect((await call("status")).data.project).toMatchObject({ tempo: 96 });
+    await call("undo");
+    expect((await call("project")).data).toMatchObject({ name: "DEMO BEAT", tempo: 88 });
+
+    // Another project: the server switches there for the change and comes back.
+    await call("load_sample", { pad: "B1", project: 2, synth: { seconds: 0.1, layers: [{ wave: "noise", decayMs: 20 }] }, name: "HAT" });
+    expect(fake.status.project).toBe(0);
+    expect((await call("read_pad", { pad: "B1", project: 2 })).data.name).toBe("HAT");
+  }, 20000);
+
+  test("hand edits on the unit are kept as a sync commit before undo", async () => {
+    const { call, session } = await connect();
+    await call("set_pad", { pad: "A1", settings: { level: 50 } });
+    // The human turns the pad's level on the unit itself.
+    await session.requireClient().setParams(0, [{ id: 0x69, value: 77 }]);
+    const u = await call("undo");
+    expect(u.data.undone[0].warnings.join(" ")).toContain("changed on the unit since");
+    expect((await call("read_pad", { pad: "A1" })).data.level).toBe(127);
+    expect((await call("changes")).text).toContain("sync: unit state before undo #1");
+    // A hand edit picked up before a new change is reported, and recorded as its own commit.
+    await session.requireClient().setParams(0, [{ id: 0x69, value: 60 }]);
+    const s = await call("set_pad", { pad: "A1", settings: { pitchFine: 10 } });
+    expect(s.data.changedOnUnitBefore).toEqual(["pads/PROJECT_01/A1.json"]);
+    expect((await call("changes")).text).toContain("sync: changed on the unit by hand");
+    expect((await call("changes")).text).toContain("baseline: unit state before");
+  });
+
+  test("effects over MIDI CC are versioned with the values we set", async () => {
+    const { call, session } = await connect();
+    const fake = session.fake!;
+    const n = fake.midiReceived.length;
+    const e = await call("set_effect", { target: "bus1", effect: 12, on: true, ctrl: { "1": 100, "4": 20 } });
+    expect(e.data).toMatchObject({ target: "bus1", midiChannel: 1, known: { effect: 12, on: true, ctrl: { "1": 100, "4": 20 } } });
+    expect(fake.midiReceived.slice(n).map((b) => [...b])).toEqual([[0xb0, 83, 12], [0xb0, 19, 127], [0xb0, 16, 100], [0xb0, 80, 20]]);
+    await call("set_effect", { target: "bus1", ctrl: { "1": 30 } });
+    const m = fake.midiReceived.length;
+    const u = await call("undo");
+    expect(fake.midiReceived.slice(m).map((b) => [...b])).toContainEqual([0xb0, 16, 100]);
+    expect(u.data.undone[0].warnings).toBeUndefined();
+    const u2 = await call("undo");
+    expect(u2.data.undone[0].warnings.join(" ")).toContain("no known value");
+  });
+
+  test("any file: write, read back and delete, all undoable", async () => {
+    const { call, session } = await connect();
+    const fake = session.fake!;
+    const pic = "ROLAND/SP-404MKII/PROJECT_01/PICTURE/screen_saver_1.bmp";
+    expect((await call("write_file", { path: pic, base64: Buffer.from("BMfake").toString("base64") })).isError).toBe(false);
+    expect(new TextDecoder().decode(fake.files.get(`dev:${pic}`)!)).toBe("BMfake");
+    expect((await call("read_file", { path: pic })).text).toContain("BMfake");
+    await call("delete_file", { path: "ROLAND/SP-404MKII/PROJECT_01/PTN/PATTERNCHAIN_00.CHN" });
+    expect(fake.files.has("dev:ROLAND/SP-404MKII/PROJECT_01/PTN/PATTERNCHAIN_00.CHN")).toBe(false);
+    await call("write_chain", { chain: 2, patterns: ["A1", "A2", "A2"] });
+    expect(new TextDecoder().decode(fake.files.get("dev:ROLAND/SP-404MKII/PROJECT_01/PTN/PATTERNCHAIN_01.CHN")!)).toContain('<PTN NUMBER="1"/>');
+    await call("undo", { steps: 3 });
+    expect(fake.files.has(`dev:${pic}`)).toBe(false);
+    expect(fake.files.has("dev:ROLAND/SP-404MKII/PROJECT_01/PTN/PATTERNCHAIN_00.CHN")).toBe(true);
+    expect(fake.files.has("dev:ROLAND/SP-404MKII/PROJECT_01/PTN/PATTERNCHAIN_01.CHN")).toBe(false);
+    expect((await call("delete_pattern", { slot: "J16" })).isError).toBe(true);
   });
 
   test("snapshot and history go to the local git store", async () => {
