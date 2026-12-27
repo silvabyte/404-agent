@@ -53,7 +53,7 @@ export interface WritePolicy {
 export function assertWritable(path: string, size: number, policy: WritePolicy): void {
   const p = normalizeToolPath(path);
   if (FORBIDDEN.some((re) => re.test(p))) throw new WriteRefused(`never writing firmware-area or firmware-named file "${p}"`);
-  if (!policy.allowWrites) throw new WriteRefused(`device writes are off; pass --allow-writes to write "${p}"`);
+  if (!policy.allowWrites) throw new WriteRefused(`device writes are off: the human has to start 404-agent with --allow-writes to write "${p}"`);
   const rule = ALLOWED.find((r) => r.re.test(p));
   if (!rule) throw new WriteRefused(`"${p}" is not a normal project/sample file 404-agent writes (patterns, chains, SD:IMPORT audio)`);
   if (size > rule.maxBytes) throw new WriteRefused(`${rule.what} of ${size} bytes is over the ${rule.maxBytes}-byte limit`);

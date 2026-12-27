@@ -1,8 +1,13 @@
 /**
  * Pure functions over a list of pad hits: tempo, grid phase, timing offsets, swing,
  * dynamics and phrase repetition. Times are in ms.
+ *
+ * These are measurements, not advice: `grooveReport` hands the numbers to whoever is
+ * connected (an agent over MCP, or a human at the terminal) to interpret.
  */
 import type { PadHit } from "../device/client";
+import { renderGrid } from "../formats/grid";
+import { padLabel } from "../formats/pads";
 import { buildPattern, PPQ, type Pattern } from "../formats/pattern";
 
 const TAU = Math.PI * 2;
@@ -179,3 +184,95 @@ export function transcribe(hits: PadHit[], bpm: number, phaseMs: number, bars = 
 
 function avg(xs: number[]) { return xs.reduce((a, b) => a + b, 0) / xs.length; }
 function std(xs: number[]) { const m = avg(xs); return Math.sqrt(avg(xs.map((x) => (x - m) ** 2))); }
+
+/** The pad whose timing differs most from the rest of the kit (>= 12 ms), compared against the other pads' hits. */
+export function padOutlier(t: TimingStats): { pad: number; diffMs: number } | null {
+  let best: { pad: number; diffMs: number } | null = null;
+  for (const p of t.perPad) {
+    const others = t.perPad.filter((o) => o.pad !== p.pad);
+    const n = others.reduce((a, o) => a + o.n, 0);
+    if (p.n < 4 || n < 4) continue;
+    const diffMs = p.meanOffsetMs - others.reduce((a, o) => a + o.meanOffsetMs * o.n, 0) / n;
+    if (Math.abs(diffMs) >= 12 && (!best || Math.abs(diffMs) > Math.abs(best.diffMs))) best = { pad: p.pad, diffMs };
+  }
+  return best;
+}
+
+export type TempoSource = "clock" | "given" | "estimate";
+
+export interface GrooveReport {
+  hits: number;
+  spanSeconds: number;
+  tempo: { bpm: number; source: TempoSource } | null;
+  /** Offsets are against a 16th grid (swing-aware); negative = ahead of the grid. */
+  timing: {
+    meanOffsetMs: number;
+    spreadMs: number;
+    swingPercent: number | null;
+    perPad: Array<{ pad: string; name: string; hits: number; meanOffsetMs: number }>;
+    /** The pad that sits furthest from the others (a flam between parts), if any is >= 12 ms off. */
+    outlier: { pad: string; name: string; diffMs: number } | null;
+  } | null;
+  dynamics: {
+    meanVelocity: number;
+    spread: number;
+    allSameVelocity: boolean;
+    perPad: Array<{ pad: string; name: string; meanVelocity: number; spread: number }>;
+  } | null;
+  /** The most recent hits repeat one phrase back to back. */
+  repetition: { phraseLength: number; repeats: number } | null;
+  padsUsed: Array<{ pad: string; name: string; hits: number }>;
+  /** Quantised transcription (16th grid), or null if the tempo is unknown. */
+  grid: string | null;
+  inputSources: string[];
+}
+
+const r1 = (x: number) => Math.round(x * 10) / 10;
+
+/**
+ * Measure a window of hits. Tempo comes from `clockBpm` (MIDI clock) if given, else `bpm`,
+ * else an estimate from the hits themselves.
+ */
+export function grooveReport(hits: PadHit[], opts: { padNames?: string[]; bpm?: number; clockBpm?: number; clockStart?: number } = {}): GrooveReport {
+  const names = opts.padNames ?? [];
+  const nm = (pad: number) => names[pad]?.trim() ?? "";
+  let tempo: GrooveReport["tempo"] = null;
+  if (opts.clockBpm) tempo = { bpm: r1(opts.clockBpm), source: "clock" };
+  else if (opts.bpm) tempo = { bpm: opts.bpm, source: "given" };
+  else {
+    const est = estimateBpm(hits.map((h) => h.t));
+    if (est && est.confidence > 0.5) tempo = { bpm: est.bpm, source: "estimate" };
+  }
+  const t = tempo ? timing(hits, tempo.bpm, tempo.source === "clock" ? opts.clockStart : undefined) : null;
+  const d = dynamics(hits);
+  const rep = repetition(hits.slice(-160).map((h) => h.pad));
+  const counts = new Map<number, number>();
+  for (const h of hits) counts.set(h.pad, (counts.get(h.pad) ?? 0) + 1);
+  const out = t ? padOutlier(t) : null;
+  let grid: string | null = null;
+  if (t && hits.length >= 6) {
+    grid = renderGrid(transcribe(hits, t.bpm, t.phase, 0, opts.clockStart ?? hits[0]!.t), Object.fromEntries(names.map((n, i) => [i, n])));
+  }
+  return {
+    hits: hits.length,
+    spanSeconds: hits.length ? r1((hits.at(-1)!.t - hits[0]!.t) / 1000) : 0,
+    tempo,
+    timing: t && {
+      meanOffsetMs: r1(t.meanOffsetMs),
+      spreadMs: r1(t.jitterMs),
+      swingPercent: t.swingPercent,
+      perPad: t.perPad.map((p) => ({ pad: padLabel(p.pad), name: nm(p.pad), hits: p.n, meanOffsetMs: r1(p.meanOffsetMs) })),
+      outlier: out && { pad: padLabel(out.pad), name: nm(out.pad), diffMs: r1(out.diffMs) },
+    },
+    dynamics: d && {
+      meanVelocity: r1(d.mean),
+      spread: r1(d.spread),
+      allSameVelocity: d.allSame,
+      perPad: d.perPad.map((p) => ({ pad: padLabel(p.pad), name: nm(p.pad), meanVelocity: r1(p.mean), spread: r1(p.spread) })),
+    },
+    repetition: rep && { phraseLength: rep.length, repeats: rep.repeats },
+    padsUsed: [...counts].sort((a, b) => b[1] - a[1]).map(([pad, n]) => ({ pad: padLabel(pad), name: nm(pad), hits: n })),
+    grid,
+    inputSources: [...new Set(hits.map((h) => h.source))],
+  };
+}

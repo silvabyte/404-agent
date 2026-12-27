@@ -9,8 +9,8 @@ import { ADDR_DEVICE, CH_CONTROL, CH_FILE, Deframer, encodeMessage, longMessage,
 import { CHUNK, dataReply, DEVICE_ROOT, encodeDirEntry, encodeStat, Op, parseRequest, statusReply } from "../protocol/fileapi";
 import { FLAG_LAST } from "../protocol/septet";
 import { buildChain } from "../formats/chain";
-import { padToNote, type MidiMapOptions } from "../midi/map";
-import { noteOff, noteOn } from "../midi/parse";
+import { noteToPad, padToNote, type MidiMapOptions } from "../midi/map";
+import { MidiParser, noteOff, noteOn } from "../midi/parse";
 import { buildPadconf } from "../formats/padconf";
 import { buildPattern, serializePattern } from "../formats/pattern";
 import { buildSmpHeader } from "../formats/smp";
@@ -43,7 +43,11 @@ export class FakeSp404 {
   private listeners: Array<(b: Uint8Array) => void> = [];
   private midiListeners: Array<(b: Uint8Array) => void> = [];
   midiReceived: Uint8Array[] = [];
+  /** Pads sounded by incoming MIDI (what the host played on the unit). */
+  padsPlayedByHost: number[] = [];
   connected = false;
+  private midiIn = new MidiParser();
+  private player: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private opts: FakeOptions = {}) {
     if (opts.seed !== false) seedDemo(this, !!opts.doomos);
@@ -90,20 +94,59 @@ export class FakeSp404 {
     return {
       name: "SP-404MKII (fake)",
       onMessage: (cb) => { this.midiListeners.push(cb); },
-      send: (b) => { this.midiReceived.push(b); },
+      send: (b) => {
+        this.midiReceived.push(b);
+        // The unit sounds pads it receives notes for; it does not echo them back as PAD Note Out.
+        for (const ev of this.midiIn.push(b)) {
+          if (ev.type !== "noteon") continue;
+          const p = noteToPad(ev.channel, ev.note, this.opts.midiMap);
+          if (p?.kind === "pad") { this.sound(p.pad); this.padsPlayedByHost.push(p.pad); }
+        }
+      },
       close: async () => { this.midiListeners = []; },
     };
   }
 
-  /** Simulate hitting a pad on the unit. */
-  hit(pad: number, velocity = 100) {
+  private sound(pad: number) {
     this.status = { ...this.status, bank: Math.floor(pad / 16), pad: pad % 16 };
     this.hitAt = Date.now();
+  }
+
+  /** Simulate someone hitting a pad on the unit. */
+  hit(pad: number, velocity = 100) {
+    this.sound(pad);
     if (this.opts.padNoteOut !== false) {
       const [ch, note] = padToNote(pad, this.opts.midiMap);
       for (const l of this.midiListeners) l(noteOn(ch, note, velocity));
       setTimeout(() => { for (const l of this.midiListeners) l(noteOff(ch, note)); }, 60);
     }
+  }
+
+  /**
+   * Simulate a player: a boom-bap loop at `bpm` with a fixed velocity and hi-hats rushed by
+   * about 18 ms, so there is something recognisable to analyse.
+   */
+  startPlayer(bpm = 90) {
+    this.stopPlayer();
+    const p16 = 60000 / bpm / 4;
+    const groove: Array<[number, number, number]> = [[0, 0, 0], [4, 1, 0], [10, 0, 0], [12, 1, 0], ...[0, 2, 4, 6, 8, 10, 12, 14].map((st) => [st, 2, -18] as [number, number, number])];
+    const t0 = Date.now() + 50;
+    let bar = 0;
+    const playBar = () => {
+      const barStart = t0 + bar * 16 * p16;
+      for (const [step, pad, skew] of groove) {
+        const at = barStart + step * p16 + skew + (Math.random() - 0.5) * 8;
+        setTimeout(() => { if (this.player) this.hit(pad, 100); }, Math.max(0, at - Date.now()));
+      }
+      bar++;
+      this.player = setTimeout(playBar, Math.max(0, t0 + bar * 16 * p16 - Date.now()));
+    };
+    this.player = setTimeout(playBar, 0);
+  }
+
+  stopPlayer() {
+    if (this.player) clearTimeout(this.player);
+    this.player = null;
   }
 
   private out(m: Message) {
