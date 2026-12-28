@@ -51,7 +51,7 @@ describe("mcp server", () => {
     for (const t of ["status", "events", "analyze_playing", "capture_playing", "trigger_pads", "play_pattern", "stop_playback", "send_midi", "read_pattern", "write_pattern", "snapshot",
       "load_sample", "make_sound", "export_sample", "read_pad", "set_pad", "pad_action", "move_pad", "set_project", "set_effect", "write_file", "delete_file", "undo", "redo", "changes"]) expect(tools).toContain(t);
     expect(tools.some((t) => /^(coach|tips?|review|generate)/.test(t))).toBe(false);
-    expect((await client.listPrompts()).prompts.map((p) => p.name).sort()).toEqual(["coach", "jam", "produce", "teach"]);
+    expect((await client.listPrompts()).prompts.map((p) => p.name).sort()).toEqual(["coach", "jam", "practice", "produce", "teach"]);
     const g = await client.readResource({ uri: "sp404://guide" });
     const text = (g.contents[0] as { text: string }).text;
     expect(text).toContain("Firmware: doomos");
@@ -370,6 +370,15 @@ describe("mcp server", () => {
     expect((await call("load_kit", { folder: join(home, "nope") })).text).toContain("no such folder");
     expect((await call("load_kit", { folder: kit, startPad: "J15" })).text).toContain("past J16");
     expect((await call("load_kit", { pads: [{ pad: "E1", file: join(kit, "1 kick.wav") }, { pad: "e1", file: join(kit, "1 kick.wav") }] })).text).toContain("only be loaded once");
+  });
+
+  test("starter prompts put the focus on its own last line (OpenCode passes \"$1\")", async () => {
+    const { client } = await connect();
+    const text = async (name: string, args?: Record<string, string>) => ((await client.getPrompt({ name, arguments: args })).messages[0]!.content as { text: string }).text;
+    expect(await text("practice")).not.toContain("Focus");
+    expect(await text("practice")).toContain("compare_playing");
+    expect(await text("teach", { focus: "$1" })).toMatch(/\n\nFocus: \$1$/);
+    expect(await text("teach", { focus: "ghost notes" })).toMatch(/^Teach me a technique[\s\S]*Focus: ghost notes$/);
   });
 
   test("send_midi takes one flat message shape and says what's missing", async () => {

@@ -12,14 +12,14 @@ export const DOOMOS_SHORTCUTS = [
 
 export const INSTRUCTIONS = `You're connected live to a Roland SP-404MKII over USB. The person is usually at the unit, playing it. Follow their lead.
 
-- Watch: events (long-poll with waitMs), analyze_playing, capture_playing.
-- Read: status, project, read_pad, read_pattern, list_files, read_file.
+- Watch: events (long-poll with waitMs), analyze_playing, capture_playing, compare_playing (score playing against a pattern).
+- Read: status, project, read_pad, read_pattern, analyze_sample, list_files, read_file, list_effects.
 - Play: trigger_pads, play_pattern, stop_playback, preview_pad, send_midi, select_project.
-- Sounds: make_sound, then load_sample to put it on a pad. export_sample copies a pad to the computer.
-- Change: set_pad, pad_action, move_pad, write_pattern, write_chain, set_project, set_effect, write_file, and more.
+- Sounds: make_sound, then load_sample (one pad) or load_kit (many pads, one undo). export_sample copies a pad to the computer.
+- Change: set_pad, chop_pad, pad_action, move_pad, write_pattern, write_chain, set_project, set_effect (by name), write_file, and more.
 - Undo: every change is saved first, so try things freely. undo, redo and changes work across restarts.
 
-Firmware and bootloader files are refused. Pads and pattern slots are A1..J16. Steps are 16th notes. Read sp404://guide for MIDI details and limits.`;
+Firmware and bootloader files are refused. Pads and pattern slots are A1..J16. Steps are 16th notes. Read the sp404://guide resource for MIDI details and limits.`;
 
 export function guide(firmware: FirmwareMode): string {
   return `# SP-404MKII guide
@@ -41,6 +41,15 @@ export function guide(firmware: FirmwareMode): string {
 - Mode A: banks A-J are channels 1-10. Each bank uses notes 36-51, from the bottom row up (pad 13 = 36, pad 1 = 48).
 - To play a pad at different pitches, use channel 16, notes 36-60: it plays the selected pad chromatically. Other notes on bank channels don't change pitch.
 - Effects: bus1-4 are channels 1-4, input is channel 5. CC 83 picks the effect, CC 19 turns it on/off, CC 16/17/18/80/81/82 are CTRL 1-6.
+- Each target has its own effect list (list_effects). bus1/bus2 and bus3/bus4 differ, and input has vocal effects. On bus1/bus2, Direct FX1-5 are whatever is assigned to the five effect buttons.
+
+## Samples
+- analyze_sample finds transients and guesses a loop's tempo. chop_pad sets chop points at transients or in equal slices, between the pad's start and end.
+- Chop points include the first slice's start, as on the unit.
+
+## Practice
+- compare_playing lines the target loop up with what the person played and scores it. Tell it the bpm you demonstrated at.
+- Hits are matched to the nearest 16th, so swing shows up as late off-beats.
 
 ## Changes
 - Each change is saved before and after. If the person changed something by hand, that's saved first, so undo never loses their work.

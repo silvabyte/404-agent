@@ -8,8 +8,8 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
 
-function run(args: string[], home: string) {
-  const r = Bun.spawnSync(["bun", CLI, ...args], { env: { ...process.env, SP404_AGENT_HOME: home }, stdout: "pipe", stderr: "pipe" });
+function run(args: string[], home: string, stdin?: string) {
+  const r = Bun.spawnSync(["bun", CLI, ...args], { env: { ...process.env, SP404_AGENT_HOME: home }, stdout: "pipe", stderr: "pipe", ...(stdin !== undefined ? { stdin: Buffer.from(stdin) } : {}) });
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 }
 
@@ -31,10 +31,50 @@ describe("cli --fake", () => {
     expect(existsSync(join(home, "projects", ".git"))).toBe(true);
   });
 
-  test("doctor reports the unit and how to connect Claude Code", () => {
+  test("tools lists what an agent gets; tools NAME shows its inputs", () => {
+    const r = run(["tools", "--fake"], home);
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/set_effect\s+Control an effect/);
+    expect(r.out).toMatch(/chop_pad\s+Chop a pad's sample/);
+    const one = run(["tools", "chop_pad", "--fake"], home);
+    expect(one.out).toContain('"slices"');
+    expect(run(["tools", "nope", "--fake"], home).err).toContain('no tool "nope"');
+  });
+
+  test("call runs one tool, from an argument or stdin, and its changes persist", () => {
+    const h = mkdtempSync(join(tmpdir(), "404-agent-call-"));
+    const st = run(["call", "status", "--fake"], h);
+    expect(st.code).toBe(0);
+    expect(JSON.parse(st.out).project.name).toBe("DEMO BEAT");
+    const set = run(["call", "set_pad", "-", "--fake"], h, JSON.stringify({ pad: "A1", settings: { level: 77 } }));
+    expect(set.code).toBe(0);
+    expect(JSON.parse(set.out).settings.level).toBe(77);
+    expect(run(["changes", "--fake"], h).out).toContain("set level on pad A1 in project 1");
+    expect(run(["undo", "--fake"], h).out).toContain("undid #1");
+    const bad = run(["call", "read_pad", '{"pad":"Z9"}', "--fake"], h);
+    expect(bad.code).toBe(1);
+    expect(bad.out).toContain('bad pad label "Z9"');
+    expect(run(["call", "status", "{nope", "--fake"], h).err).toContain("must be JSON");
+    expect(JSON.parse(run(["call", "list_effects", '{"target":"input"}', "--json", "--fake"], h).out).content[0].text).toContain("2 Vocoder");
+  });
+
+  test("setup prints the config for Claude Code, OpenCode or any MCP client", () => {
+    const claude = run(["setup", "claude", "--firmware", "doomos"], home).out;
+    expect(claude).toMatch(/claude mcp add -s user sp404 -- \S+ \S+cli\.ts mcp --firmware doomos/);
+    const oc = run(["setup", "opencode", "--fake", "--fake-play"], home).out;
+    const cfg = JSON.parse(oc.slice(oc.indexOf("{"), oc.lastIndexOf("}") + 1));
+    expect(cfg.mcp["sp404-sim"]).toMatchObject({ type: "local", enabled: true });
+    expect(cfg.mcp["sp404-sim"].command.slice(1)).toEqual([CLI, "mcp", "--fake", "--fake-play"]);
+    expect(oc).toContain("/sp404-sim:jam");
+    const json = JSON.parse(run(["setup", "json", "--name", "my404"], home).out);
+    expect(json.mcpServers.my404.args).toEqual([CLI, "mcp"]);
+    expect(run(["setup", "vim"], home).code).toBe(1);
+  });
+
+  test("doctor reports the unit and how to connect an agent", () => {
     const r = run(["doctor", "--fake"], home);
     expect(r.out).toContain("firmware mode: unknown"); // auto can't prove stock
-    expect(r.out).toContain("claude mcp add sp404 -- 404-agent mcp --fake --fake-play");
+    expect(r.out).toContain("404-agent setup claude --fake --fake-play (or setup opencode)");
   });
 
   test("watch streams the simulated player's pad hits", () => {

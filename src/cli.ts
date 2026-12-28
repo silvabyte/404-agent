@@ -211,7 +211,7 @@ async function cmdDoctor() {
       console.log(`unit: no answer (${(e as Error).message})`);
     }
   });
-  console.log(`\nConnect Claude Code: claude mcp add sp404 -- 404-agent mcp${flags.fake ? " --fake --fake-play" : ""}`);
+  console.log(`\nConnect your agent: 404-agent setup claude${flags.fake ? " --fake --fake-play" : ""} (or setup opencode)`);
 }
 
 async function cmdStatus() {
@@ -361,15 +361,9 @@ async function cmdTools(name?: string) {
   process.exit(0);
 }
 
-async function readStdin(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const c of process.stdin) chunks.push(c as Buffer);
-  return Buffer.concat(chunks).toString("utf8");
-}
-
 async function cmdCall(name?: string, rawArgs?: string) {
   if (!name) die("call needs a tool name. Run: 404-agent tools");
-  const text = rawArgs === "-" ? await readStdin() : rawArgs ?? "{}";
+  const text = rawArgs === "-" ? await Bun.stdin.text() : rawArgs ?? "{}";
   let args: Record<string, unknown>;
   try {
     args = JSON.parse(text);

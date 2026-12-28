@@ -849,18 +849,20 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     mimeType: "text/markdown",
   }, async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: guide(session.firmware) }] }));
 
-  // Starting points, not modes: each is just a first message.
-  const starter = (name: string, title: string, text: (focus?: string) => string) =>
+  // Starting points, not modes: each is just a first message. The focus goes on its own last line,
+  // so the text reads the same whether a client fills it in, leaves it out, or (OpenCode) passes "$1".
+  const starter = (name: string, title: string, text: string) =>
     server.registerPrompt(name, {
       title,
       description: `${title}, live on the connected SP-404MKII`,
       argsSchema: z.object({ focus: z.string().optional().describe("Anything specific") }),
-    }, ({ focus }) => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text: text(focus) } }] }));
+    }, ({ focus }) => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text: focus?.trim() ? `${text}\n\nFocus: ${focus.trim()}` : text } }] }));
 
-  starter("jam", "Jam with me", (f) => `Let's jam on my SP-404MKII. Check status and the project's pads, then listen to what I play (events with waitMs) and answer musically with trigger_pads or play_pattern.${f ? ` ${f}` : ""}`);
-  starter("coach", "Coach my playing", (f) => `Watch me play my SP-404MKII and coach me in real time: long-poll events, use analyze_playing every few bars, and give one short, concrete note at a time.${f ? ` Focus: ${f}.` : ""}`);
-  starter("teach", "Teach me something", (f) => `Teach me ${f ?? "a technique"} on my SP-404MKII. Demonstrate on the unit with trigger_pads/play_pattern, then have me try it and check what I played with events and analyze_playing.`);
-  starter("produce", "Produce with me", (f) => `Help me build a track on my SP-404MKII. Look at the project (pads, patterns, settings), make or load sounds onto pads, shape them with set_pad and effects, write patterns and chains, and audition as we go. Everything can be undone, so try things${f ? `. Idea: ${f}` : ""}.`);
+  starter("jam", "Jam with me", "Let's jam on my SP-404MKII. Check status and the project's pads, then listen to what I play (events with waitMs) and answer musically with trigger_pads or play_pattern.");
+  starter("coach", "Coach my playing", "Watch me play my SP-404MKII and coach me in real time: long-poll events, use analyze_playing every few bars, and give one short, concrete note at a time.");
+  starter("practice", "Practice drill", "Give me a practice drill on my SP-404MKII. Pick or write a short pattern that suits my pads and level, play it for me with play_pattern, then have me play it back and score it with compare_playing. Tell me the one thing to fix, and go again.");
+  starter("teach", "Teach me something", "Teach me a technique on my SP-404MKII (the focus below, if there is one). Demonstrate it on the unit with trigger_pads or play_pattern, then have me try it and check what I played with events and analyze_playing.");
+  starter("produce", "Produce with me", "Help me build a track on my SP-404MKII. Look at the project (pads, patterns, settings), make or load sounds onto pads, shape them with set_pad, chop_pad and effects, write patterns and chains, and audition as we go. Everything can be undone, so try things.");
 
   return server;
 }
