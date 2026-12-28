@@ -334,6 +334,14 @@ describe("mcp server", () => {
       ...[0, 2, 4, 6, 8, 10, 12, 14].map((step) => ({ step, pad: "A3", velocity: 80 })),
     ];
     const r = await call("compare_playing", { notes, bars: 1, bpm: 120, seconds: 6 });
+    // listenSeconds waits for a take first, then measures that window.
+    session.fake!.startPlayer(120);
+    const t0 = Date.now();
+    const heard = await call("compare_playing", { notes, bars: 1, bpm: 120, listenSeconds: 2.5 });
+    session.fake!.stopPlayer();
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(2500);
+    expect(heard.data.loops).toBeGreaterThanOrEqual(1);
+    expect(heard.data.loops).toBeLessThan(1.5);
     expect(r.isError).toBe(false);
     expect(r.data.tempoSource).toBe("given");
     expect(r.data.mostMissed[0]).toMatchObject({ step: 8, pad: "A1" });
@@ -345,7 +353,7 @@ describe("mcp server", () => {
     expect(r.text).toContain("X = hit every time");
     // A slot on the unit works as the target too; a missing one is an error.
     expect((await call("compare_playing", { slot: "J16", seconds: 6 })).text).toContain("has no pattern J16");
-  });
+  }, 15000);
 
   test("load a kit from a folder or a list as one change, undone in one step", async () => {
     const { call, home } = await connect();
@@ -370,6 +378,15 @@ describe("mcp server", () => {
     expect((await call("load_kit", { folder: join(home, "nope") })).text).toContain("no such folder");
     expect((await call("load_kit", { folder: kit, startPad: "J15" })).text).toContain("past J16");
     expect((await call("load_kit", { pads: [{ pad: "E1", file: join(kit, "1 kick.wav") }, { pad: "e1", file: join(kit, "1 kick.wav") }] })).text).toContain("only be loaded once");
+  });
+
+  test("events listenMs collects everything heard in that time", async () => {
+    const { session, call } = await connect();
+    session.fake!.startPlayer(120);
+    const r = await call("events", { listenMs: 1200, types: ["pad"] });
+    session.fake!.stopPlayer();
+    // 120 BPM: a hat every 8th (250 ms) plus kicks and snares, so well over one event.
+    expect(Number(/events: (\d+)/.exec(r.text)![1])).toBeGreaterThanOrEqual(5);
   });
 
   test("starter prompts put the focus on its own last line (OpenCode passes \"$1\")", async () => {

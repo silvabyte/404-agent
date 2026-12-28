@@ -49,6 +49,7 @@ export function guide(firmware: FirmwareMode): string {
 
 ## Practice
 - compare_playing lines the target loop up with what the person played and scores it. Tell it the bpm you demonstrated at.
+- To hear a take, pass listenSeconds to compare_playing, analyze_playing or capture_playing: it waits while the person plays, then measures. events with listenMs returns everything heard in that time.
 - Hits are matched to the nearest 16th, so swing shows up as late off-beats.
 
 ## Changes

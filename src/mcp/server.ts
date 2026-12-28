@@ -68,6 +68,8 @@ const StepNote = z.object({
 });
 const Bars = z.number().int().min(1).max(64).describe("Pattern length in bars (4/4)");
 const Project = z.number().int().min(1).max(16).optional().describe("Project 1-16 (default: the unit's current project)");
+const Listen = z.number().min(1).max(60).optional().describe("Wait this long first, while the person plays; the window defaults to this");
+const listen = (s?: number) => (s ? Bun.sleep(s * 1000) : Promise.resolve());
 const EVENT_TYPES = ["pad", "midi", "transport", "selection", "agent", "device-error", "connection"] as const;
 
 // One flat object rather than a union: some model providers reject oneOf/const in tool schemas.
@@ -144,20 +146,22 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     title: "Live events",
     description:
       "Live events: pad hits, MIDI from the unit, transport, project/bank changes, and actions taken through this server. " +
-      "Pass the returned cursor as `since` to get only new events. Set waitMs to wait for the next event.",
+      "Pass the returned cursor as `since` to get only new events. waitMs returns at the next event; listenMs collects everything for that long.",
     inputSchema: z.object({
       since: z.number().int().min(0).optional().describe("Return events with seq greater than this (the cursor from the last call)"),
       waitMs: z.number().int().min(0).max(60000).optional().describe("Long-poll: wait up to this long for a new event (default 0)"),
+      listenMs: z.number().int().min(1).max(60000).optional().describe("Or: collect all events for this long, e.g. while the person plays a take"),
       types: z.array(z.enum(EVENT_TYPES)).optional().describe("Only these event types"),
       limit: z.number().int().min(1).max(2000).optional().describe("At most this many (the newest), default 200"),
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(session, async ({ since, waitMs, types, limit }) => {
+  }, guarded(session, async ({ since, waitMs, listenMs, types, limit }) => {
     void session.ensure();
     const t = types as LiveEventType[] | undefined;
-    // No cursor: with waitMs, wait for what happens next; without, show the recent past.
-    const base = since ?? (waitMs ? session.events.cursor : Math.max(0, session.events.cursor - (limit ?? 200)));
-    const got = waitMs ? await session.events.wait(base, waitMs, t) : session.events.since(base, { types: t });
+    // No cursor: when waiting or listening, return what happens next; otherwise, the recent past.
+    const base = since ?? (waitMs || listenMs ? session.events.cursor : Math.max(0, session.events.cursor - (limit ?? 200)));
+    if (listenMs) await Bun.sleep(listenMs);
+    const got = waitMs && !listenMs ? await session.events.wait(base, waitMs, t) : session.events.since(base, { types: t });
     const list = got.slice(-(limit ?? 200));
     const cursor = list.length ? Math.max(session.events.cursor, list.at(-1)!.seq) : session.events.cursor;
     const lines = list.map((e) => JSON.stringify(e));
@@ -171,10 +175,12 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     inputSchema: z.object({
       seconds: z.number().min(2).max(600).optional().describe("Window length, default 16"),
       bpm: z.number().min(30).max(300).optional().describe("Grid tempo if you know it (otherwise MIDI clock or an estimate)"),
+      listenSeconds: Listen,
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(session, async ({ seconds, bpm }) => {
-    const r = session.analyze(seconds ?? 16, bpm);
+  }, guarded(session, async ({ seconds, bpm, listenSeconds }) => {
+    await listen(listenSeconds);
+    const r = session.analyze(seconds ?? listenSeconds ?? 16, bpm);
     const { grid, ...rest } = r;
     return ok(rest, ...(grid ? [`Transcription (16th grid):\n${grid}`] : []));
   }));
@@ -187,10 +193,12 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       bpm: z.number().min(30).max(300).optional(),
       bars: z.number().int().min(1).max(16).optional().describe("Force a length (default: fit 1/2/4/8/16 bars)"),
       name: z.string().max(64).optional().describe("Local file name (no extension)"),
+      listenSeconds: Listen,
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(session, async ({ seconds, bpm, bars, name }) => {
-    const c = session.capture(seconds ?? 16, bpm, bars ?? 0, name);
+  }, guarded(session, async ({ seconds, bpm, bars, name, listenSeconds }) => {
+    await listen(listenSeconds);
+    const c = session.capture(seconds ?? listenSeconds ?? 16, bpm, bars ?? 0, name);
     const d = describe(c.pattern);
     return ok({ bpm: c.bpm, files: c.files, bars: d.bars, notes: d.notes }, d.grid);
   }));
@@ -203,11 +211,13 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       ...PatternSource,
       seconds: z.number().min(2).max(600).optional().describe("Window, default 16"),
       bpm: z.number().min(30).max(300).optional().describe("Tempo the person played at (default: MIDI clock, then the project tempo)"),
+      listenSeconds: Listen,
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(session, async (a) => {
     const { p } = await resolvePattern(a);
-    const { grid, ...report } = session.compare(a.seconds ?? 16, p, a.bpm);
+    await listen(a.listenSeconds);
+    const { grid, ...report } = session.compare(a.seconds ?? a.listenSeconds ?? 16, p, a.bpm);
     return ok(report, grid);
   }));
 
@@ -859,8 +869,8 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     }, ({ focus }) => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text: focus?.trim() ? `${text}\n\nFocus: ${focus.trim()}` : text } }] }));
 
   starter("jam", "Jam with me", "Let's jam on my SP-404MKII. Check status and the project's pads, then listen to what I play (events with waitMs) and answer musically with trigger_pads or play_pattern.");
-  starter("coach", "Coach my playing", "Watch me play my SP-404MKII and coach me in real time: long-poll events, use analyze_playing every few bars, and give one short, concrete note at a time.");
-  starter("practice", "Practice drill", "Give me a practice drill on my SP-404MKII. Pick or write a short pattern that suits my pads and level, play it for me with play_pattern, then have me play it back and score it with compare_playing. Tell me the one thing to fix, and go again.");
+  starter("coach", "Coach my playing", "Watch me play my SP-404MKII and coach me in real time: long-poll events, use analyze_playing (listenSeconds lets a few bars go by first), and give one short, concrete note at a time.");
+  starter("practice", "Practice drill", "Give me a practice drill on my SP-404MKII. Pick or write a short pattern that suits my pads and level, play it for me with play_pattern, then have me play it back while you listen and score it (compare_playing with listenSeconds). Tell me the one thing to fix, and go again.");
   starter("teach", "Teach me something", "Teach me a technique on my SP-404MKII (the focus below, if there is one). Demonstrate it on the unit with trigger_pads or play_pattern, then have me try it and check what I played with events and analyze_playing.");
   starter("produce", "Produce with me", "Help me build a track on my SP-404MKII. Look at the project (pads, patterns, settings), make or load sounds onto pads, shape them with set_pad, chop_pad and effects, write patterns and chains, and audition as we go. Everything can be undone, so try things.");
 

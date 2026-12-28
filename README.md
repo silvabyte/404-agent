@@ -1,6 +1,6 @@
 # 404-agent
 
-Connect Claude Code (or any MCP client) to a **Roland SP-404MKII** over USB. Your agent can then watch you play, play the unit, make sounds, and change anything on it. Every change can be undone.
+Connect Claude Code, OpenCode or any MCP client to a **Roland SP-404MKII** over USB. Your agent can then watch you play, drill you, play the unit, make and chop sounds, and change anything on it. Every change can be undone.
 
 Works with stock firmware 5.52 and with DOOM OS. Runs on Linux (Arch first).
 
@@ -9,10 +9,10 @@ Works with stock firmware 5.52 and with DOOM OS. Runs on Linux (Arch first).
 ```sh
 sudo pacman -S --needed bun git ffmpeg
 git clone https://github.com/silvabyte/404-agent.git && cd 404-agent && bun install
-claude mcp add -s user sp404-sim -- bun "$PWD/src/cli.ts" mcp --fake --fake-play --firmware doomos
+bun src/cli.ts setup claude --fake --fake-play     # or: setup opencode
 ```
 
-Start `claude` and ask: *"Use sp404-sim: what am I playing, and is anything off?"* The simulated unit plays a beat with rushed hi-hats.
+Run the command it prints (Claude Code) or paste the config into `~/.config/opencode/opencode.json` (OpenCode). Then start your agent and ask: *"Use sp404-sim: what am I playing, and is anything off?"* The simulated unit plays a beat with rushed hi-hats.
 
 ## Use your 404
 
@@ -27,23 +27,26 @@ Start `claude` and ask: *"Use sp404-sim: what am I playing, and is anything off?
    bun src/cli.ts doctor
    ```
    You should see a serial port and a MIDI device marked `<- using`. If not, see [Troubleshooting](#troubleshooting).
-5. **Add it to Claude Code:**
+5. **Connect your agent:**
    ```sh
-   claude mcp add -s user sp404 -- bun "$PWD/src/cli.ts" mcp --firmware doomos   # or --firmware stock
+   bun src/cli.ts setup claude --firmware doomos     # or: setup opencode; --firmware stock
    ```
-6. Start `claude` and play.
+   Run what it prints, or paste it into your OpenCode config.
+6. Start your agent and play.
 
 If you added `sp404` with `--allow-writes` before, remove it (`claude mcp remove sp404 -s user`) and add it again. That flag is gone.
 
 ## What to ask
 
 - "Watch me play and tell me if I'm rushing."
+- "Drill me on pattern A1 and score each take."
 - "Make a dusty 808 kick on A5 and tune it down two semitones."
-- "Chop the loop on B1 into 8 and put bus 1 on it."
+- "Chop the loop on B1 at the hits into 8 and put SX Reverb on bus 3."
+- "Load every sample in ~/kits/dusty onto bank C."
 - "Write a half-time variation of pattern A1 and play it."
 - "That was worse. Undo it."
 
-In Claude Code, `/mcp__sp404__jam`, `/mcp__sp404__coach`, `/mcp__sp404__teach` and `/mcp__sp404__produce` are ready-made first messages.
+Ready-made first messages: `jam`, `coach`, `practice`, `teach` and `produce`. In Claude Code type `/mcp__sp404__jam`; in OpenCode, `/sp404:jam`. Add a focus after it, e.g. `/sp404:teach ghost notes`.
 
 ## Undo
 
@@ -68,7 +71,7 @@ DOOM OS keeps its own data for each project. Snapshots keep that data as is. Nob
 
 All of this has run against the simulated unit only. If the real unit reports an error, the tool says so, and you can undo.
 
-- Loading samples, pad edits (truncate, normalize, move) and effect changes
+- Loading samples, pad edits (truncate, normalize, move, chop points) and effect changes. Effect numbers come from Roland's manual.
 - Writing a pattern made from scratch
 - MIDI clock from the unit, MIDI mode B, and pad hits while you're in the DOOM OS screens
 
@@ -99,6 +102,7 @@ Run `bun link` to get `404-agent` on your PATH, or use `bun src/cli.ts`. Add `--
 
 ```sh
 404-agent doctor              # find the unit and check access
+404-agent setup opencode      # print the config for your agent (claude, opencode, json)
 404-agent watch               # print pad hits as you play
 404-agent status              # current project, bank and pad
 404-agent changes             # list changes you can undo
@@ -112,11 +116,23 @@ Run `bun link` to get `404-agent` on your PATH, or use `bun src/cli.ts`. Add `--
 
 Files go to `~/.404-agent/` (set `SP404_AGENT_HOME` to change it).
 
+## Scripts
+
+Every tool your agent gets also runs from the shell, with the same undo:
+
+```sh
+404-agent tools                                  # list them
+404-agent tools chop_pad                         # what one takes
+404-agent call set_effect '{"target":"bus1","effect":"Lo-fi","on":true}'
+404-agent call load_kit '{"folder":"/home/me/kits/dusty","startPad":"C1"}'
+echo '{"seconds":8}' | 404-agent call analyze_playing -
+```
+
+`call` prints the result and exits 1 if the tool failed. Add `--json` for the raw MCP result.
+
 ## Other MCP clients
 
-```json
-{ "mcpServers": { "sp404": { "command": "bun", "args": ["/path/to/404-agent/src/cli.ts", "mcp", "--firmware", "stock"] } } }
-```
+`404-agent setup json` prints the usual `mcpServers` block. In OpenCode, tools show up as `sp404_<tool>` and the guide is the `sp404://guide` resource.
 
 ## Development
 
@@ -128,9 +144,9 @@ bun run demo    # watch the simulated player for 15 s
 The [DM-404](https://github.com/nickpetty/dm-404) emulator can also stand in for a unit. Attach its serial port with `usbip`. Bridge its MIDI with `snd-virmidi` and `aconnect`, then pass `--midi /dev/snd/midiC<card>D0`.
 
 ```
-src/mcp/        MCP tools, the sp404://guide resource, starter prompts
+src/mcp/        MCP tools, the sp404://guide resource, starter prompts, in-process client for `call`
 src/live/       the live session: serial + MIDI link, events, playback
-src/analysis/   timing, swing and dynamics measurements
+src/analysis/   timing, swing and dynamics; practice drills; sample transients and tempo
 src/protocol/   the unit's serial protocol
 src/device/     unit client, serial transport, firmware write guard, simulated unit
 src/history/    git-backed undo and redo
@@ -144,6 +160,7 @@ src/projects/   project snapshots
 
 - Serial protocol and file formats: [SparkyMK2](https://github.com/TuscanPL/SparkyMK2) `docs/re/`. Written independently from those notes; no code was copied.
 - MIDI chart and effect CCs: [404Lab](https://github.com/jjjadeRRR/404Lab) `knowledge/notes/midi.md`
+- Effect numbers: Roland SP-404MKII Reference Manual 5.50, pp. 157-160. CTRL 1-3 names: [DM-404](https://github.com/nickpetty/dm-404) `core/fx/fxparams.h`
 - DOOM OS: [klangfeld-labs/doom-os](https://github.com/klangfeld-labs/doom-os)
 
 This repo contains no Roland or DOOM OS firmware. It only stores published SHA-256 checksums, so `doctor --hash-card` can identify an `APP1.bin` on your SD card.
