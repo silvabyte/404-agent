@@ -11,6 +11,8 @@ import { basename, join } from "node:path";
 import type { PadHit, Sp404Client } from "../device/client";
 import type { FakeSp404 } from "../device/fake";
 import { grooveReport, timing, transcribe, type GrooveReport } from "../analysis/groove";
+import { compareToTarget, type DrillReport } from "../analysis/drill";
+import { patternToSteps } from "../formats/steps";
 import { patternToSmf } from "../formats/smf";
 import { BANKS, padLabel, parsePadLabel, patternFileName, projectDir } from "../formats/pads";
 import { serializePattern, type Pattern } from "../formats/pattern";
@@ -96,10 +98,16 @@ export class LiveSession {
 
   padName(pad: number): string { return this.padNames[pad]?.trim() ?? ""; }
 
+  /** Settles once the first connection attempt (from start) is over. Tools wait for it. */
+  ready: Promise<void> = Promise.resolve();
+
   /** Connect to whatever is there. Never throws for a missing unit: the session stays up and retries on use. */
-  async start(): Promise<void> {
-    await this.connect();
-    if (this.fake && this.opts.fakePlay) this.fake.startPlayer();
+  start(): Promise<void> {
+    this.ready = (async () => {
+      await this.connect();
+      if (this.fake && this.opts.fakePlay) this.fake.startPlayer();
+    })();
+    return this.ready;
   }
 
   private connect(): Promise<void> {
@@ -277,6 +285,22 @@ export class LiveSession {
     return grooveReport(this.hits(seconds), { padNames: this.padNames, bpm, clockBpm: this.clockBpm(), clockStart: this.clockStart });
   }
 
+  /**
+   * Compare the last `seconds` of playing with a target pattern (a practice drill). Tempo: the one
+   * given (what the target was demonstrated at), else MIDI clock, else the project's.
+   */
+  compare(seconds: number, target: Pattern, bpm?: number): DrillReport & { tempoSource: string } {
+    const clock = bpm ? undefined : this.clockBpm();
+    const tempo = bpm ?? clock ?? this.project?.tempo;
+    if (!tempo) throw new Error("tempo unknown: pass bpm");
+    const { notes, bars, beatsPerBar } = patternToSteps(target);
+    const report = compareToTarget(this.hits(seconds), { notes: notes.map((n) => ({ step: n.step, pad: parsePadLabel(n.pad), velocity: n.velocity })), steps: bars * beatsPerBar * 4 }, tempo, {
+      phaseMs: clock ? this.clockStart : undefined,
+      padNames: this.padNames,
+    });
+    return { tempoSource: bpm ? "given" : clock ? "clock" : "project", ...report };
+  }
+
   /** Quantise the last `seconds` of playing into a pattern and save it locally as .BIN + .mid. */
   capture(seconds = 16, bpm?: number, bars = 0, name?: string): { pattern: Pattern; bpm: number; files: { bin: string; mid: string } } {
     const hits = this.hits(seconds);
@@ -434,25 +458,39 @@ export class LiveSession {
 
   /** Put audio onto a pad (in the given or current project), replacing what's there. */
   async loadSample(project1: number, pad: number, pcm: Pcm, o: { name: string; bpm?: number; edit?: PadEdit; source: string }) {
-    const path = smpPath(project1, pad);
-    const smp = pcmToSmp(pcm);
-    const r = await this.change(`load ${o.source} onto pad ${padLabel(pad)} in project ${project1}`, [fileKey(path), padKey(project1, pad)], async () => {
+    const r = await this.loadSamples(project1, [{ pad, pcm, ...o }], `load ${o.source} onto pad ${padLabel(pad)} in project ${project1}`);
+    return { ...r.pads[0]!, change: r.change };
+  }
+
+  /** Put several sounds onto pads as one change (one undo puts them all back). */
+  async loadSamples(project1: number, items: Array<{ pad: number; pcm: Pcm; name: string; bpm?: number; edit?: PadEdit; source: string }>, label?: string) {
+    if (!items.length) throw new Error("nothing to load");
+    const pads = items.map((i) => i.pad);
+    if (new Set(pads).size !== pads.length) throw new Error("each pad can only be loaded once per change");
+    const keys = items.flatMap((i) => [fileKey(smpPath(project1, i.pad)), padKey(project1, i.pad)]);
+    const r = await this.change(label ?? `load ${items.length} sounds onto ${items.map((i) => padLabel(i.pad)).join(", ")} in project ${project1}`, keys, async () => {
       const c = this.requireClient();
       return c.inProject(project1, async () => {
-        const before = await c.readPad(pad);
-        // Keep the pad's settings when replacing a sample; start fresh on an empty pad.
-        const block = newSampleBlock(pad, smp.length, o.name, { bpm: o.bpm, keep: isEmpty(before) ? undefined : before });
-        let after = await c.loadSample(pad, path, smp, block);
-        if (o.edit && Object.keys(o.edit).length) {
-          const plan = planEdit(after, o.edit, pcm.channels);
-          if (plan.params.length) await c.setParams(pad, plan.params);
-          if (plan.name !== undefined) await c.setPadName(pad, plan.name);
-          after = await c.readPad(pad);
+        const out = [];
+        for (const o of items) {
+          const path = smpPath(project1, o.pad);
+          const smp = pcmToSmp(o.pcm);
+          const before = await c.readPad(o.pad);
+          // Keep the pad's settings when replacing a sample; start fresh on an empty pad.
+          const block = newSampleBlock(o.pad, smp.length, o.name, { bpm: o.bpm, keep: isEmpty(before) ? undefined : before });
+          let after = await c.loadSample(o.pad, path, smp, block);
+          if (o.edit && Object.keys(o.edit).length) {
+            const plan = planEdit(after, o.edit, o.pcm.channels);
+            if (plan.params.length) await c.setParams(o.pad, plan.params);
+            if (plan.name !== undefined) await c.setPadName(o.pad, plan.name);
+            after = await c.readPad(o.pad);
+          }
+          out.push({ pad: padLabel(o.pad), project: project1, seconds: Math.round((pcmFrames(o.pcm) / 48000) * 1000) / 1000, channels: o.pcm.channels, settings: describeBlock(after, o.pcm.channels) });
         }
-        return describeBlock(after, pcm.channels);
+        return out;
       });
     });
-    return { pad: padLabel(pad), project: project1, seconds: Math.round((pcmFrames(pcm) / 48000) * 1000) / 1000, channels: pcm.channels, settings: r.result, change: r.change };
+    return { pads: r.result, change: r.change };
   }
 
   async readPad(project1: number, pad: number) {

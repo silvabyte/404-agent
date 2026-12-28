@@ -4,7 +4,7 @@
  * what to do with them. Every change to the unit is versioned; only firmware is off limits.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -16,7 +16,7 @@ import { patternToSteps, stepsToPattern } from "../formats/steps";
 import { snapshotProject } from "../projects/snapshot";
 import { DeviceUnavailable, loadProject } from "../live/device";
 import type { LiveEventType } from "../live/events";
-import type { LiveSession } from "../live/session";
+import type { LiveSession, MidiOut } from "../live/session";
 import { guide, INSTRUCTIONS } from "./guide";
 import { decodeAudio, encodeWav, ffmpegToWav, frames as pcmFrames, parseWav, peakDb, smpToPcm, type Pcm } from "../audio/pcm";
 import { renderSynth, type SynthSpec } from "../audio/synth";
@@ -24,6 +24,8 @@ import { BUS_FX, CHROMATIC, GROOVES, HUMANIZE, PAD_PARAMS, PLAY_MODES, type PadE
 import { BANKS } from "../formats/pads";
 import { FX_TARGETS, type FxTarget } from "../history/unit";
 import { smpPath } from "../history/keys";
+import { ctrlNames, EFFECTS, effectName, effectNumber } from "../formats/effects";
+import { analyzeSample, detectOnsets, equalChops, transientChops } from "../analysis/sample";
 
 export interface ServerOptions {
   version: string;
@@ -40,10 +42,14 @@ const json = (v: unknown) => JSON.stringify(v);
 const ok = (data: unknown, ...extra: string[]): Result => ({ content: [{ type: "text", text: typeof data === "string" ? data : json(data) }, ...extra.map((text) => ({ type: "text" as const, text }))] });
 const fail = (msg: string): Result => ({ content: [{ type: "text", text: msg }], isError: true });
 
-/** Expected failures (no unit, refused write, bad input) become tool errors the agent can read and act on. */
-function guarded<A>(fn: (args: A) => Promise<Result> | Result): (args: A) => Promise<Result> {
+/**
+ * Expected failures (no unit, refused write, bad input) become tool errors the agent can read and act on.
+ * Calls wait for the session's first connection attempt, which may still be running when the client connects.
+ */
+function guarded<A>(session: LiveSession, fn: (args: A) => Promise<Result> | Result): (args: A) => Promise<Result> {
   return async (args: A) => {
     try {
+      await session.ready.catch(() => {});
       return await fn(args);
     } catch (e) {
       if (e instanceof WriteRefused) return fail(`Refused: ${e.message}`);
@@ -64,13 +70,31 @@ const Bars = z.number().int().min(1).max(64).describe("Pattern length in bars (4
 const Project = z.number().int().min(1).max(16).optional().describe("Project 1-16 (default: the unit's current project)");
 const EVENT_TYPES = ["pad", "midi", "transport", "selection", "agent", "device-error", "connection"] as const;
 
-const MidiMessage = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("note_on"), channel: z.number().int().min(1).max(16), note: z.number().int().min(0).max(127), velocity: z.number().int().min(0).max(127) }),
-  z.object({ type: z.literal("note_off"), channel: z.number().int().min(1).max(16), note: z.number().int().min(0).max(127) }),
-  z.object({ type: z.literal("cc"), channel: z.number().int().min(1).max(16), controller: z.number().int().min(0).max(127), value: z.number().int().min(0).max(127) }),
-  z.object({ type: z.literal("program_change"), channel: z.number().int().min(1).max(16), program: z.number().int().min(0).max(127) }),
-  z.object({ type: z.enum(["start", "stop", "continue"]) }),
-]);
+// One flat object rather than a union: some model providers reject oneOf/const in tool schemas.
+const MIDI_FIELDS = {
+  note_on: ["channel", "note", "velocity"],
+  note_off: ["channel", "note"],
+  cc: ["channel", "controller", "value"],
+  program_change: ["channel", "program"],
+  start: [], stop: [], continue: [],
+} as const;
+const b7 = () => z.number().int().min(0).max(127).optional();
+const MidiMessage = z.object({
+  type: z.enum(Object.keys(MIDI_FIELDS) as [keyof typeof MIDI_FIELDS, ...Array<keyof typeof MIDI_FIELDS>]),
+  channel: z.number().int().min(1).max(16).optional().describe("1-16 (all but start/stop/continue)"),
+  note: b7().describe("note_on/note_off"),
+  velocity: b7().describe("note_on"),
+  controller: b7().describe("cc"),
+  value: b7().describe("cc"),
+  program: b7().describe("program_change"),
+});
+type MidiIn = z.infer<typeof MidiMessage>;
+
+function toMidiOut(m: MidiIn): MidiOut {
+  const missing = MIDI_FIELDS[m.type].filter((f) => m[f] === undefined);
+  if (missing.length) throw new Error(`${m.type} needs ${missing.join(", ")}`);
+  return m as MidiOut;
+}
 
 export function createServer(session: LiveSession, opts: ServerOptions): McpServer {
   const server = new McpServer({ name: "sp404", title: "SP-404MKII live", version: opts.version }, { instructions: INSTRUCTIONS });
@@ -82,6 +106,31 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
   const names = () => Object.fromEntries(session.padNames.map((n, i) => [i, n]));
   const describe = (p: Pattern) => ({ ...patternToSteps(p), grid: renderGrid(p, names()) });
 
+  const PatternSource = {
+    notes: z.array(StepNote).optional(),
+    bars: Bars.optional().describe("Required with notes"),
+    slot: PadLabel.optional().describe("Or: a pattern slot on the unit"),
+    project: Project,
+    file: z.string().optional().describe("Or: a local .BIN pattern file"),
+  };
+  /** A pattern from step notes, a slot on the unit, or a local .BIN file. */
+  const resolvePattern = async (a: { notes?: z.infer<typeof StepNote>[]; bars?: number; slot?: string; project?: number; file?: string }): Promise<{ p: Pattern; what: string; dropped: number }> => {
+    if (a.notes) {
+      if (!a.bars) throw new Error("bars is required with notes");
+      const { pattern, dropped } = stepsToPattern(a.notes, a.bars);
+      return { p: pattern, what: `${a.notes.length} notes`, dropped };
+    }
+    if (a.slot) {
+      await session.ensure();
+      const proj = await currentProject(a.project);
+      const path = `${projectDir(proj)}/PTN/${patternFileName(parsePadLabel(a.slot))}`;
+      if (!(await session.requireClient().stat(path))) throw new Error(`project ${proj} has no pattern ${a.slot.toUpperCase()}`);
+      return { p: parsePattern(await session.requireClient().readFile(path)), what: `pattern ${a.slot.toUpperCase()} of project ${proj}`, dropped: 0 };
+    }
+    if (a.file) return { p: parsePattern(readFileSync(a.file)), what: a.file, dropped: 0 };
+    throw new Error("give notes+bars, slot, or file");
+  };
+
   // ---------------------------------------------------------------- see
 
   server.registerTool("status", {
@@ -89,7 +138,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "What's connected, firmware mode, current project/bank/pad, tempo, undo/redo depth, what's playing, and the event cursor.",
     inputSchema: z.object({}),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(async () => ok(await session.status())));
+  }, guarded(session, async () => ok(await session.status())));
 
   server.registerTool("events", {
     title: "Live events",
@@ -103,7 +152,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       limit: z.number().int().min(1).max(2000).optional().describe("At most this many (the newest), default 200"),
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(async ({ since, waitMs, types, limit }) => {
+  }, guarded(session, async ({ since, waitMs, types, limit }) => {
     void session.ensure();
     const t = types as LiveEventType[] | undefined;
     // No cursor: with waitMs, wait for what happens next; without, show the recent past.
@@ -124,7 +173,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       bpm: z.number().min(30).max(300).optional().describe("Grid tempo if you know it (otherwise MIDI clock or an estimate)"),
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(async ({ seconds, bpm }) => {
+  }, guarded(session, async ({ seconds, bpm }) => {
     const r = session.analyze(seconds ?? 16, bpm);
     const { grid, ...rest } = r;
     return ok(rest, ...(grid ? [`Transcription (16th grid):\n${grid}`] : []));
@@ -140,10 +189,26 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       name: z.string().max(64).optional().describe("Local file name (no extension)"),
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(async ({ seconds, bpm, bars, name }) => {
+  }, guarded(session, async ({ seconds, bpm, bars, name }) => {
     const c = session.capture(seconds ?? 16, bpm, bars ?? 0, name);
     const d = describe(c.pattern);
     return ok({ bpm: c.bpm, files: c.files, bars: d.bars, notes: d.notes }, d.grid);
+  }));
+
+  server.registerTool("compare_playing", {
+    title: "Compare playing with a pattern",
+    description:
+      "Practice drills: compare the last N seconds of pad hits with a target pattern (step notes, a slot or a .BIN file). Returns a score, hits, misses and extra notes per pad, timing, accents, the most-missed steps and a grid.",
+    inputSchema: z.object({
+      ...PatternSource,
+      seconds: z.number().min(2).max(600).optional().describe("Window, default 16"),
+      bpm: z.number().min(30).max(300).optional().describe("Tempo the person played at (default: MIDI clock, then the project tempo)"),
+    }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, guarded(session, async (a) => {
+    const { p } = await resolvePattern(a);
+    const { grid, ...report } = session.compare(a.seconds ?? 16, p, a.bpm);
+    return ok(report, grid);
   }));
 
   // ---------------------------------------------------------------- read
@@ -153,7 +218,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "A project's name, settings, named pads, pattern slots, and any DOOM OS data. Use read_pad for one pad's settings.",
     inputSchema: z.object({ project: Project }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(async ({ project }) => {
+  }, guarded(session, async ({ project }) => {
     await session.ensure();
     const proj = await currentProject(project);
     const p = await loadProject(session.requireClient(), proj, 160);
@@ -174,7 +239,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "A pattern from the unit as step notes (the shape write_pattern and play_pattern take) and a step grid.",
     inputSchema: z.object({ slot: PadLabel.describe("Pattern slot, A1..J16"), project: Project }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(async ({ slot, project }) => {
+  }, guarded(session, async ({ slot, project }) => {
     await session.ensure();
     const client = session.requireClient();
     const proj = await currentProject(project);
@@ -189,7 +254,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "List a folder on the unit (e.g. ROLAND/SP-404MKII/PROJECT_01) or SD card (e.g. SD:IMPORT).",
     inputSchema: z.object({ path: z.string().optional().describe("Default ROLAND/SP-404MKII") }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(async ({ path }) => {
+  }, guarded(session, async ({ path }) => {
     await session.ensure();
     const client = session.requireClient();
     const dir = path ?? "ROLAND/SP-404MKII";
@@ -212,38 +277,20 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       })).min(1).max(256),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-  }, guarded(async ({ hits }) => ok({ played: await session.trigger(hits) })));
+  }, guarded(session, async ({ hits }) => ok({ played: await session.trigger(hits) })));
 
   server.registerTool("play_pattern", {
     title: "Play a pattern",
     description: "Play a pattern on the unit in the background: step notes, a slot on the unit, or a local .BIN file. Stop with stop_playback. Writes nothing.",
     inputSchema: z.object({
-      notes: z.array(StepNote).optional(),
-      bars: Bars.optional().describe("Required with notes"),
-      slot: PadLabel.optional().describe("Or: a pattern slot on the unit"),
-      project: Project,
-      file: z.string().optional().describe("Or: a local .BIN pattern file"),
+      ...PatternSource,
       bpm: z.number().min(30).max(300).optional().describe("Default: the project tempo"),
       loops: z.number().int().min(1).max(64).optional().describe("Default 2"),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-  }, guarded(async (a) => {
+  }, guarded(session, async (a) => {
     await session.ensure();
-    let p: Pattern;
-    let what: string;
-    let dropped = 0;
-    if (a.notes) {
-      if (!a.bars) return fail("bars is required with notes");
-      ({ pattern: p, dropped } = stepsToPattern(a.notes, a.bars));
-      what = `${a.notes.length} notes`;
-    } else if (a.slot) {
-      const proj = await currentProject(a.project);
-      p = parsePattern(await session.requireClient().readFile(`${projectDir(proj)}/PTN/${patternFileName(parsePadLabel(a.slot))}`));
-      what = `pattern ${a.slot.toUpperCase()} of project ${proj}`;
-    } else if (a.file) {
-      p = parsePattern(readFileSync(a.file));
-      what = a.file;
-    } else return fail("give notes+bars, slot, or file");
+    const { p, what, dropped } = await resolvePattern(a);
     const bpm = a.bpm ?? session.project?.tempo ?? 90;
     const loops = a.loops ?? 2;
     await session.play(p, bpm, loops, what);
@@ -256,21 +303,21 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "Stop play_pattern.",
     inputSchema: z.object({}),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, guarded(async () => ok({ stopped: await session.stop() })));
+  }, guarded(session, async () => ok({ stopped: await session.stop() })));
 
   server.registerTool("send_midi", {
     title: "Send MIDI",
     description: "Send MIDI to the unit: note on/off, CC, program change, start/stop/continue.",
     inputSchema: z.object({ messages: z.array(MidiMessage).min(1).max(256) }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-  }, guarded(async ({ messages }) => ok({ sent: await session.sendMidi(messages) })));
+  }, guarded(session, async ({ messages }) => ok({ sent: await session.sendMidi(messages.map(toMidiOut)) })));
 
   server.registerTool("select_project", {
     title: "Switch project",
     description: "Switch the unit to project 1-16. Playback stops for a moment.",
     inputSchema: z.object({ project: z.number().int().min(1).max(16) }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-  }, guarded(async ({ project }) => { await session.selectProject(project); return ok({ selected: project }); }));
+  }, guarded(session, async ({ project }) => { await session.selectProject(project); return ok({ selected: project }); }));
 
   // ---------------------------------------------------------------- keep
 
@@ -279,7 +326,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "Save step notes on the computer as .BIN and .mid. Writes nothing to the unit.",
     inputSchema: z.object({ notes: z.array(StepNote), bars: Bars, name: z.string().min(1).max(64), bpm: z.number().min(30).max(300).optional() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(async ({ notes: ns, bars, name, bpm }) => {
+  }, guarded(session, async ({ notes: ns, bars, name, bpm }) => {
     const { pattern, dropped } = stepsToPattern(ns, bars);
     return ok({ files: session.savePattern(pattern, bpm ?? session.project?.tempo ?? 90, name), droppedNotes: dropped }, renderGrid(pattern, names()));
   }));
@@ -289,7 +336,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "Back up a whole project to the computer (a git repo). Changes are already undoable without this.",
     inputSchema: z.object({ project: Project, withSamples: z.boolean().optional().describe("Also pull .SMP audio (slow)"), message: z.string().max(200).optional() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(async ({ project, withSamples, message }) => {
+  }, guarded(session, async ({ project, withSamples, message }) => {
     await session.ensure();
     const r = await snapshotProject(session.requireClient(), await currentProject(project), opts.storeDir(), { withSamples, message });
     return ok({ dir: r.dir, files: r.files, commit: r.commit ?? "(no changes since last snapshot)", nonStockData: r.unknown });
@@ -300,7 +347,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "List project backups.",
     inputSchema: z.object({ limit: z.number().int().min(1).max(200).optional() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(({ limit }) => {
+  }, guarded(session, ({ limit }) => {
     const store = opts.storeDir();
     if (!existsSync(join(store, ".git"))) return ok("no snapshots yet");
     const r = spawnSync("git", ["-C", store, "log", `-${limit ?? 20}`, "--stat", "--format=%h %ad %s", "--date=iso"], { encoding: "utf8" });
@@ -321,7 +368,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "Write step notes into a pattern slot, replacing it. Undoable.",
     inputSchema: z.object({ slot: PadLabel.describe("Pattern slot A1..J16"), notes: z.array(StepNote), bars: Bars, project: Project }),
     annotations: W,
-  }, guarded(async ({ slot, notes: ns, bars, project }) => {
+  }, guarded(session, async ({ slot, notes: ns, bars, project }) => {
     await session.ensure();
     const { pattern, dropped } = stepsToPattern(ns, bars);
     const proj = await currentProject(project);
@@ -334,7 +381,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "Delete a pattern. Undoable.",
     inputSchema: z.object({ slot: PadLabel, project: Project }),
     annotations: W,
-  }, guarded(async ({ slot, project }) => {
+  }, guarded(session, async ({ slot, project }) => {
     const proj = await currentProject(project);
     const r = await session.deletePattern(proj, parsePadLabel(slot));
     return ok({ deleted: r.path, ...changed(r) });
@@ -350,7 +397,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       project: Project,
     }),
     annotations: W,
-  }, guarded(async ({ chain, patterns, repeat, project }) => {
+  }, guarded(session, async ({ chain, patterns, repeat, project }) => {
     const proj = await currentProject(project);
     const r = await session.writeChain(proj, chain - 1, { repeat: repeat ?? "All", current: 0, patterns: patterns.map(parsePadLabel) });
     return ok({ wrote: r.path, ...changed(r) });
@@ -410,7 +457,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       filters: z.string().max(2000).optional().describe("ffmpeg -af filter chain"),
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(async (a) => {
+  }, guarded(session, async (a) => {
     const { pcm } = sourceAudio(a);
     const path = join(soundsDir(), `${safeName(a.name)}.wav`);
     writeFileSync(path, encodeWav(pcm));
@@ -464,7 +511,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       settings: PadSettings.optional(),
     }),
     annotations: W,
-  }, guarded(async (a) => {
+  }, guarded(session, async (a) => {
     const proj = await currentProject(a.project);
     const { pcm, source } = sourceAudio(a);
     if (pcmFrames(pcm) < 480) throw new Error("that sound is under 10 ms; the unit rejects very short samples");
@@ -473,21 +520,116 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     { const { change: _c, ...rest } = r; return ok({ ...rest, ...changed(r) }); }
   }));
 
+  const AUDIO_EXT = /\.(wav|wave|aif|aiff|flac|mp3|ogg|m4a|aac|opus)$/i;
+
+  server.registerTool("load_kit", {
+    title: "Put several sounds on pads",
+    description:
+      "Load several sounds onto pads as one change (one undo puts them all back): a list of pads, or every audio file in a local folder (sorted by name) onto pads from startPad on.",
+    inputSchema: z.object({
+      project: Project,
+      pads: z.array(z.object({
+        pad: PadLabel,
+        file: z.string().optional(),
+        synth: Synth.optional(),
+        filters: z.string().max(2000).optional(),
+        name: z.string().max(23).optional(),
+        bpm: z.number().min(40).max(200).optional(),
+        settings: PadSettings.optional(),
+      })).max(160).optional(),
+      folder: z.string().optional().describe("Or: a local folder of audio files"),
+      startPad: PadLabel.optional().describe("With folder: the first pad, default A1"),
+      settings: PadSettings.optional().describe("With folder: settings for every pad"),
+    }),
+    annotations: W,
+  }, guarded(session, async (a) => {
+    const proj = await currentProject(a.project);
+    type Item = { pad: string; file?: string; synth?: SynthSpec; filters?: string; name?: string; bpm?: number; settings?: z.infer<typeof PadSettings> };
+    let list: Item[];
+    if (a.pads?.length) list = a.pads as Item[];
+    else if (a.folder) {
+      if (!existsSync(a.folder)) return fail(`no such folder: ${a.folder}`);
+      const files = readdirSync(a.folder).filter((f) => AUDIO_EXT.test(f)).sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
+      if (!files.length) return fail(`no audio files in ${a.folder}`);
+      const first = parsePadLabel(a.startPad ?? "A1");
+      if (first + files.length > 160) return fail(`${files.length} files from ${padLabel(first)} would run past J16`);
+      list = files.map((f, i) => ({ pad: padLabel(first + i), file: join(a.folder!, f), settings: a.settings }));
+    } else return fail("give pads or folder");
+    const items = list.map((it) => {
+      const { pcm, source } = sourceAudio(it);
+      if (pcmFrames(pcm) < 480) throw new Error(`${it.pad.toUpperCase()}: that sound is under 10 ms; the unit rejects very short samples`);
+      const name = it.name ?? (it.file ? basename(it.file).replace(/\.[^.]+$/, "") : "SYNTH");
+      return { pad: padIndex(it.pad), pcm, name: name.slice(0, 23), bpm: it.bpm, edit: it.settings as PadEdit | undefined, source };
+    });
+    const r = await session.loadSamples(proj, items);
+    return ok({ project: proj, loaded: r.pads.map((p) => ({ pad: p.pad, name: (p.settings as { name?: string }).name, seconds: p.seconds })), ...changed(r) });
+  }));
+
+  /** A pad's audio, read from the unit. */
+  const padAudio = async (proj: number, pad: string): Promise<Pcm> => {
+    await session.ensure();
+    const c = session.requireClient();
+    const path = smpPath(proj, padIndex(pad));
+    if (!(await c.stat(path))) throw new Error(`pad ${pad.toUpperCase()} in project ${proj} has no sample`);
+    return smpToPcm(await c.readFile(path, 1 << 30));
+  };
+
   server.registerTool("export_sample", {
     title: "Copy a pad's sound to the computer",
     description: "Copy a pad's sound to the computer as a WAV.",
     inputSchema: z.object({ pad: PadLabel, project: Project, name: z.string().max(64).optional() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(async ({ pad, project, name }) => {
-    await session.ensure();
+  }, guarded(session, async ({ pad, project, name }) => {
     const proj = await currentProject(project);
-    const c = session.requireClient();
-    const path = smpPath(proj, padIndex(pad));
-    if (!(await c.stat(path))) return fail(`pad ${pad.toUpperCase()} in project ${proj} has no sample`);
-    const pcm = smpToPcm(await c.readFile(path, 1 << 30));
+    const pcm = await padAudio(proj, pad);
     const out = join(soundsDir(), `${safeName(name ?? `P${proj}-${pad.toUpperCase()}-${session.padName(padIndex(pad)) || "pad"}`)}.wav`);
     writeFileSync(out, encodeWav(pcm));
     return ok({ path: out, ...describePcm(pcm) });
+  }));
+
+  server.registerTool("analyze_sample", {
+    title: "Measure a sample",
+    description:
+      "Measure a pad's sample (or a local audio file): length, peak and RMS level, silence at the ends, transients (in frames and ms), and a tempo guess for loops. Reads only.",
+    inputSchema: z.object({ pad: PadLabel.optional(), project: Project, file: z.string().optional().describe("Or: a local audio file") }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, guarded(session, async ({ pad, project, file }) => {
+    if (!pad && !file) return fail("give pad or file");
+    const pcm = pad ? await padAudio(await currentProject(project), pad) : sourceAudio({ file }).pcm;
+    return ok(analyzeSample(pcm));
+  }));
+
+  server.registerTool("chop_pad", {
+    title: "Chop a pad's sample",
+    description:
+      "Set a pad's chop points: equal slices, or slices at the loudest transients (gaps are split evenly). Works between the pad's start and end points. Undoable.",
+    inputSchema: z.object({
+      pad: PadLabel,
+      slices: z.number().int().min(2).max(16).describe("How many slices"),
+      mode: z.enum(["transients", "equal"]).optional().describe("Default transients"),
+      project: Project,
+    }),
+    annotations: W,
+  }, guarded(session, async ({ pad, slices, mode, project }) => {
+    const proj = await currentProject(project);
+    const settings = (await session.readPad(proj, padIndex(pad))) as { empty?: boolean; start?: number; end?: number };
+    if (settings.empty) return fail(`pad ${pad.toUpperCase()} is empty`);
+    const pcm = await padAudio(proj, pad);
+    const start = settings.start ?? 0;
+    const end = settings.end || pcmFrames(pcm);
+    if (end - start < slices * 480) return fail(`the pad plays only ${end - start} frames; that's too short for ${slices} slices`);
+    const how = mode ?? "transients";
+    const chop = how === "equal" ? { points: equalChops(start, end, slices), filled: 0 } : transientChops(detectOnsets(pcm), start, end, slices);
+    const r = await session.editPad(proj, padIndex(pad), { chops: chop.points });
+    return ok({
+      pad: pad.toUpperCase(),
+      project: proj,
+      mode: how,
+      chops: chop.points,
+      seconds: chop.points.map((f) => Math.round((f / 48000) * 1000) / 1000),
+      ...(chop.filled ? { note: `found ${slices - chop.filled} transient(s) for ${slices} slices; split the longest gaps for the rest` } : {}),
+      ...changed(r),
+    });
   }));
 
   // ---------------------------------------------------------------- pads
@@ -497,14 +639,14 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "All of one pad's settings, in the names set_pad takes.",
     inputSchema: z.object({ pad: PadLabel, project: Project }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(async ({ pad, project }) => ok(await session.readPad(await currentProject(project), padIndex(pad)))));
+  }, guarded(session, async ({ pad, project }) => ok(await session.readPad(await currentProject(project), padIndex(pad)))));
 
   server.registerTool("set_pad", {
     title: "Change a pad's settings",
     description: `Change any of a pad's settings (only the ones you give). Undoable. Ranges: ${Object.entries(PAD_PARAMS).map(([k, p]) => `${k} ${p.doc}`).join("; ")}.`,
     inputSchema: z.object({ pad: PadLabel, project: Project, settings: PadSettings }),
     annotations: W,
-  }, guarded(async ({ pad, project, settings }) => {
+  }, guarded(session, async ({ pad, project, settings }) => {
     const r = await session.editPad(await currentProject(project), padIndex(pad), settings as PadEdit);
     { const { change: _c, ...rest } = r; return ok({ ...rest, ...changed(r) }); }
   }));
@@ -514,7 +656,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "Truncate (cut to start/end points), normalize, emphasis, or delete (clear the pad). Undoable.",
     inputSchema: z.object({ pad: PadLabel, action: z.enum(["truncate", "normalize", "emphasis", "delete"]), project: Project }),
     annotations: W,
-  }, guarded(async ({ pad, action, project }) => {
+  }, guarded(session, async ({ pad, action, project }) => {
     const r = await session.padOperation(await currentProject(project), padIndex(pad), action);
     { const { change: _c, ...rest } = r; return ok({ ...rest, ...changed(r) }); }
   }));
@@ -524,7 +666,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "Swap two pads (exchange), or move one onto another (overwrite: replaces the destination, empties the source). Undoable.",
     inputSchema: z.object({ from: PadLabel, to: PadLabel, mode: z.enum(["overwrite", "exchange"]).optional().describe("Default exchange"), project: Project }),
     annotations: W,
-  }, guarded(async ({ from, to, mode, project }) => {
+  }, guarded(session, async ({ from, to, mode, project }) => {
     const r = await session.movePad(await currentProject(project), padIndex(from), padIndex(to), mode ?? "exchange");
     { const { change: _c, ...rest } = r; return ok({ ...rest, ...changed(r) }); }
   }));
@@ -534,7 +676,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "Play a pad for a moment over the serial link. Works without MIDI.",
     inputSchema: z.object({ pad: PadLabel, ms: z.number().int().min(50).max(10000).optional().describe("How long to hold it, default 800") }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-  }, guarded(async ({ pad, ms }) => {
+  }, guarded(session, async ({ pad, ms }) => {
     await session.ensure();
     await session.requireClient().preview(padIndex(pad), ms ?? 800);
     return ok({ previewed: pad.toUpperCase() });
@@ -558,25 +700,56 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       name: z.string().max(32).optional(),
     }),
     annotations: W,
-  }, guarded(async ({ project, ...edit }) => {
+  }, guarded(session, async ({ project, ...edit }) => {
     const r = await session.editProject(await currentProject(project), edit);
     return ok({ settings: r.settings, ...changed(r) });
+  }));
+
+  const FxTargetEnum = z.enum(Object.keys(FX_TARGETS) as [FxTarget, ...FxTarget[]]);
+  /** An effect state with names: what's on, and what CTRL 1-3 do on it. */
+  const describeFx = (target: FxTarget, st: { effect?: number; on?: boolean; ctrl?: Record<string, number> }) => {
+    const name = st.effect === undefined ? undefined : effectName(target, st.effect);
+    const knobs = ctrlNames(name);
+    return {
+      ...(st.effect !== undefined ? { effect: name ?? st.effect, effectNumber: st.effect } : {}),
+      ...(st.on !== undefined ? { on: st.on } : {}),
+      ...(st.ctrl ? { ctrl: Object.fromEntries(Object.entries(st.ctrl).map(([k, v]) => [knobs?.[Number(k) - 1] ? `${k} ${knobs[Number(k) - 1]}` : k, v])) } : {}),
+    };
+  };
+
+  server.registerTool("list_effects", {
+    title: "List effects",
+    description: "The effects each target (bus1-4, input) can run, by name and number, with what CTRL 1-3 do on each.",
+    inputSchema: z.object({ target: FxTargetEnum.optional().describe("Default: all targets") }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, guarded(session, ({ target }) => {
+    const groups: Array<[string, FxTarget]> = target ? [[target, target]] : [["bus1, bus2", "bus1"], ["bus3, bus4", "bus3"], ["input", "input"]];
+    const lines = groups.flatMap(([label, t]) => [
+      `${label}:`,
+      ...EFFECTS[t].map((n, i) => `  ${i} ${n}${ctrlNames(n) ? ` (CTRL 1-3: ${ctrlNames(n)!.join(", ")})` : ""}`),
+    ]);
+    const known = (target ? [target] : (Object.keys(FX_TARGETS) as FxTarget[])).filter((t) => session.fx[t]).map((t) => ({ target: t, ...describeFx(t, session.fx[t]!) }));
+    return ok(lines.join("\n") + "\n\nOn bus1/bus2, Direct FX1-5 are the effects assigned to the unit's five effect buttons. CTRL 4-6 have no published names.",
+      ...(known.length ? [`Set through this server so far: ${json(known)}`] : []));
   }));
 
   server.registerTool("set_effect", {
     title: "Control an effect",
     description:
-      "Set an effect on bus1-4 or input: effect number, on/off, and CTRL 1-6 (0-127). Undo restores only values set through this server.",
+      "Set an effect on bus1-4 or input: which effect (by name, e.g. \"SX Reverb\", or number), on/off, and CTRL 1-6 (0-127). See list_effects. Undo restores only values set through this server.",
     inputSchema: z.object({
-      target: z.enum(Object.keys(FX_TARGETS) as [FxTarget, ...FxTarget[]]),
-      effect: z.number().int().min(0).max(127).optional().describe("Effect number (CC 83)"),
-      on: z.boolean().optional().describe("Effect switch (CC 19)"),
-      ctrl: z.partialRecord(z.enum(["1", "2", "3", "4", "5", "6"]), z.number().int().min(0).max(127)).optional().describe('Controls, e.g. {"1": 100, "3": 20}'),
+      target: FxTargetEnum,
+      // Name or number in one string field: a union would put anyOf in the schema, which some providers reject.
+      effect: z.preprocess((v) => (typeof v === "number" ? String(v) : v), z.string().max(32)).optional().describe('Effect name or number, e.g. "Reverb", "Lo-fi", "off" or 22'),
+      on: z.boolean().optional().describe("Effect switch"),
+      // Explicit keys rather than a record: some model providers reject propertyNames in tool schemas.
+      ctrl: z.object(Object.fromEntries(["1", "2", "3", "4", "5", "6"].map((k) => [k, z.number().int().min(0).max(127).optional()]))).optional().describe('CTRL 1-6, e.g. {"1": 100, "3": 20}'),
     }),
     annotations: W,
-  }, guarded(async ({ target, effect, on, ctrl }) => {
-    const r = await session.setEffect(target, { effect, on, ctrl: ctrl as Record<string, number> | undefined });
-    { const { change: _c, ...rest } = r; return ok({ ...rest, ...changed(r) }); }
+  }, guarded(session, async ({ target, effect, on, ctrl }) => {
+    const number = effect === undefined ? undefined : effectNumber(target, effect);
+    const r = await session.setEffect(target, { effect: number, on, ctrl: ctrl as Record<string, number> | undefined });
+    return ok({ target, midiChannel: r.midiChannel, now: describeFx(target, r.known), ...changed(r) });
   }));
 
   // ---------------------------------------------------------------- files
@@ -592,7 +765,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       base64: z.string().optional(),
     }),
     annotations: W,
-  }, guarded(async ({ path, fromFile, text, base64 }) => {
+  }, guarded(session, async ({ path, fromFile, text, base64 }) => {
     const data = fromFile ? new Uint8Array(readFileSync(fromFile)) : text !== undefined ? new TextEncoder().encode(text) : base64 !== undefined ? new Uint8Array(Buffer.from(base64, "base64")) : null;
     if (!data) return fail("give fromFile, text or base64");
     const r = await session.writeFile(path, data);
@@ -604,7 +777,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "Delete a file on the unit or SD card. Firmware files are refused. Undoable.",
     inputSchema: z.object({ path: z.string().min(1) }),
     annotations: W,
-  }, guarded(async ({ path }) => {
+  }, guarded(session, async ({ path }) => {
     const r = await session.deleteFile(path);
     return ok({ deleted: r.path, ...changed(r) });
   }));
@@ -614,7 +787,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "Copy a file from the unit to the computer. Small text files are also shown.",
     inputSchema: z.object({ path: z.string().min(1), saveAs: z.string().optional().describe("Local path (default the sounds/downloads folder)") }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(async ({ path, saveAs }) => {
+  }, guarded(session, async ({ path, saveAs }) => {
     await session.ensure();
     const data = await session.requireClient().readFile(path, 1 << 30);
     const out = saveAs ?? join(soundsDir(), "..", "downloads", basename(path.replace(/^SD:/, "")));
@@ -629,7 +802,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "Copy a local audio file to SD:IMPORT for loading by hand on the unit. To put it on a pad directly, use load_sample. Undoable.",
     inputSchema: z.object({ path: z.string().describe("Local file path"), name: z.string().max(64).optional().describe("File name on the card") }),
     annotations: W,
-  }, guarded(async ({ path, name }) => {
+  }, guarded(session, async ({ path, name }) => {
     const r = await session.importAudio(path, name);
     return ok({ wrote: r.wrote, ...changed(r) });
   }));
@@ -641,7 +814,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "Undo the last change(s) made through this server. Hand edits made since are saved first.",
     inputSchema: z.object({ steps: z.number().int().min(1).max(100).optional().describe("How many changes, default 1") }),
     annotations: W,
-  }, guarded(async ({ steps }) => {
+  }, guarded(session, async ({ steps }) => {
     const r = await session.undo(steps ?? 1);
     if (!r.length) return ok("nothing to undo");
     return ok({ undone: r.map((x) => ({ id: x.id, label: x.label, commit: x.commit, ...(x.warnings.length ? { warnings: x.warnings } : {}) })), ...session.history.stacks(0) });
@@ -652,7 +825,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "Redo undone change(s). A new change clears the redo stack.",
     inputSchema: z.object({ steps: z.number().int().min(1).max(100).optional() }),
     annotations: W,
-  }, guarded(async ({ steps }) => {
+  }, guarded(session, async ({ steps }) => {
     const r = await session.redo(steps ?? 1);
     if (!r.length) return ok("nothing to redo");
     return ok({ redone: r.map((x) => ({ id: x.id, label: x.label, commit: x.commit, ...(x.warnings.length ? { warnings: x.warnings } : {}) })), ...session.history.stacks(0) });
@@ -663,7 +836,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     description: "List changes you can undo and redo. Pass id to see what one change did.",
     inputSchema: z.object({ limit: z.number().int().min(1).max(200).optional(), id: z.number().int().min(1).optional() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(({ limit, id }) => {
+  }, guarded(session, ({ limit, id }) => {
     if (id) return ok(session.history.diff(id) || "(no differences)");
     return ok({ ...session.history.stacks(limit ?? 20), repo: session.history.dir }, session.history.log(limit ?? 10));
   }));

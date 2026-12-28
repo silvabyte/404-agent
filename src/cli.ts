@@ -22,6 +22,7 @@ import { audition } from "./midi/audition";
 import { DeviceUnavailable, loadProject, openDevice, openMidiPort, type Device, type DeviceOptions } from "./live/device";
 import { LiveSession } from "./live/session";
 import { createServer } from "./mcp/server";
+import { localClient } from "./mcp/local";
 
 const HELP = `404-agent ${pkg.version}: connect Claude Code (or any MCP client) to a Roland SP-404MKII
 
@@ -29,8 +30,13 @@ Usage: 404-agent <command> [options]
 
 Start here
   doctor                 Find the unit and check access
-  mcp                    Run the MCP server. Add it to Claude Code with:
-                           claude mcp add sp404 -- 404-agent mcp
+  setup [claude|opencode|json]   Print the config that connects your agent
+  mcp                    Run the MCP server (your agent starts it)
+
+Scripts
+  tools [NAME]           List the tools an agent gets, or show one tool's inputs
+  call TOOL [JSON]       Run one tool, e.g. call set_pad '{"pad":"A1","settings":{"level":100}}'
+                         (JSON from stdin with -; --json prints the raw result)
 
 Undo
   changes                List changes you can undo
@@ -75,6 +81,8 @@ const { values: flags, positionals } = parseArgs({
     "with-samples": { type: "boolean" },
     loops: { type: "string" },
     "hash-card": { type: "boolean" },
+    json: { type: "boolean" },
+    name: { type: "string" },
   },
 });
 
@@ -133,7 +141,6 @@ function historyDir(): string {
 
 async function cmdMcp() {
   const session = newSession();
-  await session.start();
   const server = createServer(session, { version: pkg.version, storeDir: () => dir("projects") });
   const transport = new StdioServerTransport();
   let closing = false;
@@ -148,6 +155,9 @@ async function cmdMcp() {
   process.on("SIGTERM", shutdown);
   process.stdin.on("end", shutdown);
   await server.connect(transport);
+  // Answer the client's handshake first: some clients (OpenCode) give up on a server after 5 s,
+  // and opening the serial link can take longer than that. Tool calls wait for the connection.
+  void session.start().catch((e) => log(`(${(e as Error).message})`));
   log(`404-agent MCP server ready (${flags.fake ? "simulated unit" : "hardware"}). Changes are saved in ${historyDir()}.`);
 }
 
@@ -316,6 +326,89 @@ function cmdConfig(args: string[]) {
   console.log(`saved ${key}=${value}`);
 }
 
+
+// ---------------------------------------------------------------- scripting and setup
+
+/** An in-process MCP client on a fresh session: what `call` and `tools` run against. */
+async function withTools<T>(fn: (c: Awaited<ReturnType<typeof localClient>>) => Promise<T>): Promise<T> {
+  const session = newSession();
+  const server = createServer(session, { version: pkg.version, storeDir: () => dir("projects") });
+  void session.start().catch(() => {});
+  const client = await localClient(server, pkg.version);
+  try {
+    return await fn(client);
+  } finally {
+    await client.close().catch(() => {});
+    await session.close().catch(() => {});
+  }
+}
+
+async function cmdTools(name?: string) {
+  await withTools(async (c) => {
+    const tools = await c.listTools();
+    if (name) {
+      const t = tools.find((x) => x.name === name);
+      if (!t) die(`no tool "${name}". Run: 404-agent tools`);
+      console.log(`${t.name}: ${t.description ?? ""}\n`);
+      console.log(JSON.stringify(t.inputSchema.properties ?? {}, null, 2));
+      return;
+    }
+    if (flags.json) return void console.log(JSON.stringify(tools, null, 2));
+    const w = Math.max(...tools.map((t) => t.name.length));
+    for (const t of tools) console.log(`${t.name.padEnd(w)}  ${t.title ?? ""}`);
+    console.log(`\nInputs of one tool: 404-agent tools NAME. Run one: 404-agent call NAME '{...}'`);
+  });
+  process.exit(0);
+}
+
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const c of process.stdin) chunks.push(c as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function cmdCall(name?: string, rawArgs?: string) {
+  if (!name) die("call needs a tool name. Run: 404-agent tools");
+  const text = rawArgs === "-" ? await readStdin() : rawArgs ?? "{}";
+  let args: Record<string, unknown>;
+  try {
+    args = JSON.parse(text);
+  } catch {
+    die(`the arguments must be JSON, e.g. '{"pad":"A1"}'`);
+  }
+  if (typeof args !== "object" || args === null || Array.isArray(args)) die("the arguments must be a JSON object");
+  const r = await withTools((c) => c.callTool(name, args));
+  if (flags.json) console.log(JSON.stringify(r, null, 2));
+  else for (const part of r.content) console.log(part.text ?? JSON.stringify(part));
+  process.exit(r.isError ? 1 : 0);
+}
+
+function cmdSetup(client = "claude") {
+  const name = flags.name ?? (flags.fake ? "sp404-sim" : "sp404");
+  const args = [join(import.meta.dir, "cli.ts"), "mcp"];
+  if (flags.fake) args.push("--fake", ...(flags["fake-play"] ? ["--fake-play"] : []));
+  if (flags.firmware) args.push("--firmware", flags.firmware);
+  if (flags["midi-mode"]) args.push("--midi-mode", midiMode);
+  for (const k of ["port", "midi"] as const) if (flags[k]) args.push(`--${k}`, flags[k]!);
+  const bun = process.execPath;
+  const q = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`);
+  switch (client) {
+    case "claude":
+      console.log(`Run this once:\n\n  claude mcp add -s user ${name} -- ${[bun, ...args].map(q).join(" ")}\n\nThen start claude. Starter prompts: /mcp__${name}__jam, coach, teach, produce.`);
+      return;
+    case "opencode":
+      console.log(`Add this to ~/.config/opencode/opencode.json (or opencode.json in a project):\n`);
+      console.log(JSON.stringify({ $schema: "https://opencode.ai/config.json", mcp: { [name]: { type: "local", command: [bun, ...args], enabled: true } } }, null, 2));
+      console.log(`\nThen start opencode. Starter prompts: /${name}:jam, coach, teach, produce.`);
+      return;
+    case "json":
+      console.log(JSON.stringify({ mcpServers: { [name]: { command: bun, args } } }, null, 2));
+      return;
+    default:
+      die("setup takes claude, opencode or json");
+  }
+}
+
 const [cmd, ...rest] = positionals;
 if (flags.version) {
   console.log(pkg.version);
@@ -346,6 +439,9 @@ const commands: Record<string, () => Promise<void> | void> = {
   redo: () => cmdUndoRedo("redo", rest[0]),
   audition: () => cmdAudition(rest[0]),
   config: () => cmdConfig(rest),
+  tools: () => cmdTools(rest[0]),
+  call: () => cmdCall(rest[0], rest[1]),
+  setup: () => cmdSetup(rest[0]),
 };
 
 if (removed[cmd]) die(removed[cmd]);

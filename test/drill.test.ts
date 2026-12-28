@@ -1,0 +1,77 @@
+/** Practice drills: compare playing with a target pattern. */
+import { describe, expect, test } from "bun:test";
+import type { PadHit } from "../src/device/client";
+import { compareToTarget, type TargetNote } from "../src/analysis/drill";
+import { sixteenthMs } from "../src/analysis/groove";
+
+const KICK = 0, SNARE = 1, HAT = 2;
+// One bar: kick on 1 and 3, snare on 2 and 4 (accented), closed hat on every 8th (soft).
+const target: TargetNote[] = [
+  { step: 0, pad: KICK, velocity: 120 }, { step: 8, pad: KICK, velocity: 120 },
+  { step: 4, pad: SNARE, velocity: 120 }, { step: 12, pad: SNARE, velocity: 120 },
+  ...[0, 2, 4, 6, 8, 10, 12, 14].map((step) => ({ step, pad: HAT, velocity: 70 })),
+];
+
+/** Play the target from `startStep` for `steps` steps, with per-note offsets and edits. */
+function play(o: { bpm: number; startStep?: number; steps: number; lateMs?: (pad: number) => number; skip?: (absStep: number, pad: number) => boolean; velocity?: (n: TargetNote) => number }): PadHit[] {
+  const p16 = sixteenthMs(o.bpm);
+  const out: PadHit[] = [];
+  const t0 = 1_000_000;
+  for (let i = 0; i < o.steps; i++) {
+    const s = (o.startStep ?? 0) + i;
+    for (const n of target.filter((n) => n.step === s % 16)) {
+      if (o.skip?.(s, n.pad)) continue;
+      out.push({ t: t0 + i * p16 + (o.lateMs?.(n.pad) ?? 0), pad: n.pad, velocity: o.velocity ? o.velocity(n) : n.velocity!, source: "midi" });
+    }
+  }
+  return out;
+}
+
+describe("drill comparison", () => {
+  test("a clean take scores 100, and timing is measured per pad", () => {
+    const r = compareToTarget(play({ bpm: 90, steps: 32 }), { notes: target, steps: 16 }, 90);
+    expect(r.score).toEqual({ percent: 100, expected: 24, hit: 24, missed: 0, extra: 0 });
+    expect(r.loops).toBe(1.9); // the last hit is on step 30 of 32
+    expect(r.startedAtStep).toBe(0);
+    expect(Math.abs(r.timing!.meanOffsetMs)).toBeLessThan(1);
+    expect(r.grid).toContain("|X-X- X-X- X-X- X-X-|");
+  });
+
+  test("finds where in the loop they started, what they missed and added", () => {
+    const hits = play({ bpm: 90, startStep: 4, steps: 32, skip: (s, pad) => pad === SNARE && s === 28 });
+    // An extra kick on step 6 of the first bar.
+    const p16 = sixteenthMs(90);
+    hits.push({ t: 1_000_000 + 2 * p16, pad: KICK, velocity: 100, source: "midi" });
+    hits.sort((a, b) => a.t - b.t);
+    const r = compareToTarget(hits, { notes: target, steps: 16 }, 90);
+    expect(r.startedAtStep).toBe(4);
+    expect(r.score.missed).toBe(1);
+    expect(r.score.extra).toBe(1);
+    expect(r.mostMissed).toEqual([{ step: 12, pad: "A2", missed: 1, of: 2 }]);
+    expect(r.extras).toEqual([{ step: 6, pad: "A1", count: 1 }]);
+    const snare = r.perPad.find((p) => p.pad === "A2")!;
+    expect(snare).toMatchObject({ expected: 4, hit: 3, missed: 1 });
+    expect(r.grid).toMatch(/A1 .*\|X--- --\+- X--- ----\|/);
+    expect(r.grid).toMatch(/A2 .*\|---- X--- ---- \/---\|/);
+  });
+
+  test("a part played late shows up against the others", () => {
+    const r = compareToTarget(play({ bpm: 100, steps: 64, lateMs: (pad) => (pad === SNARE ? 30 : 0) }), { notes: target, steps: 16 }, 100);
+    const snare = r.perPad.find((p) => p.pad === "A2")!.meanOffsetMs!;
+    const hat = r.perPad.find((p) => p.pad === "A3")!.meanOffsetMs!;
+    expect(snare - hat).toBeGreaterThan(25);
+    expect(r.score.percent).toBe(100);
+  });
+
+  test("accents: velocity on loud vs soft target notes", () => {
+    const flat = compareToTarget(play({ bpm: 90, steps: 16, velocity: () => 100 }), { notes: target, steps: 16 }, 90);
+    expect(flat.accents).toEqual({ loudTargetMeanVelocity: 100, softTargetMeanVelocity: 100 });
+    const shaped = compareToTarget(play({ bpm: 90, steps: 16 }), { notes: target, steps: 16 }, 90);
+    expect(shaped.accents).toEqual({ loudTargetMeanVelocity: 120, softTargetMeanVelocity: 70 });
+  });
+
+  test("says why it can't compare", () => {
+    expect(() => compareToTarget([], { notes: target, steps: 16 }, 90)).toThrow("not enough playing");
+    expect(() => compareToTarget(play({ bpm: 90, steps: 4 }), { notes: [], steps: 16 }, 90)).toThrow("no notes");
+  });
+});

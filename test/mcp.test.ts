@@ -7,6 +7,7 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { LiveSession, encodeMidi } from "../src/live/session";
 import { createServer } from "../src/mcp/server";
 import type { FirmwareMode } from "../src/device/safety";
+import { encodeWav } from "../src/audio/pcm";
 
 const tmp = mkdtempSync(join(tmpdir(), "404-agent-mcp-"));
 const sessions: LiveSession[] = [];
@@ -267,7 +268,7 @@ describe("mcp server", () => {
     const fake = session.fake!;
     const n = fake.midiReceived.length;
     const e = await call("set_effect", { target: "bus1", effect: 12, on: true, ctrl: { "1": 100, "4": 20 } });
-    expect(e.data).toMatchObject({ target: "bus1", midiChannel: 1, known: { effect: 12, on: true, ctrl: { "1": 100, "4": 20 } } });
+    expect(e.data).toMatchObject({ target: "bus1", midiChannel: 1, now: { effect: "SBF", effectNumber: 12, on: true, ctrl: { "1 INTERVAL": 100, "4": 20 } } });
     expect(fake.midiReceived.slice(n).map((b) => [...b])).toEqual([[0xb0, 83, 12], [0xb0, 19, 127], [0xb0, 16, 100], [0xb0, 80, 20]]);
     await call("set_effect", { target: "bus1", ctrl: { "1": 30 } });
     const m = fake.midiReceived.length;
@@ -276,6 +277,117 @@ describe("mcp server", () => {
     expect(u.data.undone[0].warnings).toBeUndefined();
     const u2 = await call("undo");
     expect(u2.data.undone[0].warnings.join(" ")).toContain("no known value");
+  });
+
+  test("effects by name, per target, from the manual's CC 83 tables", async () => {
+    const { call, session } = await connect();
+    const fake = session.fake!;
+    const n = fake.midiReceived.length;
+    const r = await call("set_effect", { target: "bus3", effect: "sx reverb", ctrl: { "2": 64 } });
+    expect(r.data.now).toEqual({ effect: "SX Reverb", effectNumber: 37, ctrl: { "2 TONE": 64 } });
+    expect(fake.midiReceived.slice(n).map((b) => [...b])).toEqual([[0xb2, 83, 37], [0xb2, 17, 64]]);
+    expect((await call("set_effect", { target: "input", effect: "Vocoder" })).data.now.effectNumber).toBe(2);
+    expect((await call("set_effect", { target: "bus2", effect: "off" })).data.now).toEqual({ effect: "OFF", effectNumber: 0 });
+    expect((await call("set_effect", { target: "bus2", effect: 22 })).data.now.effect).toBe("Reverb");
+    const wrong = await call("set_effect", { target: "bus1", effect: "Isolator" });
+    expect(wrong.isError).toBe(true);
+    expect(wrong.text).toContain("available on bus3, bus4");
+    expect((await call("set_effect", { target: "input", effect: 40 })).text).toContain("unused");
+    const list = await call("list_effects", { target: "bus1" });
+    expect(list.text).toContain("1 Direct FX1");
+    expect(list.text).toContain("42 DJFX Delay (CTRL 1-3: LENGTH, TIME, LOOP SW)");
+    expect(list.text).not.toContain("Isolator");
+    expect((await call("list_effects")).text).toMatch(/bus3, bus4:[\s\S]*8 Isolator[\s\S]*input:[\s\S]*1 Auto Pitch/);
+  });
+
+  test("analyze a pad's sample, chop it at its transients, undo", async () => {
+    const { call, home } = await connect();
+    // Four kicks, one per beat at 120 BPM: a one-bar loop of 2 s.
+    const n = 96000, at = [0, 24000, 48000, 72000];
+    const samples = new Int16Array(n);
+    for (const a of at) for (let i = 0; i < 9000; i++) samples[a + i] = Math.round(26000 * Math.sin((2 * Math.PI * 70 * i) / 48000) * Math.exp(-i / 2400));
+    const wav = join(home, "loop.wav");
+    writeFileSync(wav, encodeWav({ rate: 48000, channels: 1, samples }));
+    expect((await call("load_sample", { pad: "B1", file: wav, name: "LOOP" })).isError).toBe(false);
+    const a = await call("analyze_sample", { pad: "B1" });
+    expect(a.data).toMatchObject({ seconds: 2, frames: 96000, channels: 1, transients: 4, tempo: { bpm: 120, beats: 4, from: "loop-length" } });
+    const chop = await call("chop_pad", { pad: "B1", slices: 4 });
+    expect(chop.isError).toBe(false);
+    expect(chop.data.chops).toHaveLength(4);
+    chop.data.chops.forEach((f: number, i: number) => expect(Math.abs(f - at[i]!)).toBeLessThanOrEqual(64));
+    expect((await call("read_pad", { pad: "B1" })).data.chops).toEqual(chop.data.chops);
+    expect((await call("chop_pad", { pad: "B1", slices: 8, mode: "equal" })).data.chops).toEqual([0, 12000, 24000, 36000, 48000, 60000, 72000, 84000]);
+    await call("undo", { steps: 2 });
+    expect((await call("read_pad", { pad: "B1" })).data.chops).toEqual([]);
+    expect((await call("analyze_sample", { file: wav })).data.transients).toBe(4);
+    expect((await call("chop_pad", { pad: "J16", slices: 4 })).isError).toBe(true);
+  });
+
+  test("practice drill: compare live playing with a target pattern", async () => {
+    const { session, call } = await connect();
+    session.fake!.startPlayer(120);
+    await Bun.sleep(4300);
+    session.fake!.stopPlayer();
+    // The target puts the second kick on step 8; the simulated player plays it on step 10.
+    const notes = [
+      { step: 0, pad: "A1" }, { step: 8, pad: "A1" }, { step: 4, pad: "A2" }, { step: 12, pad: "A2" },
+      ...[0, 2, 4, 6, 8, 10, 12, 14].map((step) => ({ step, pad: "A3", velocity: 80 })),
+    ];
+    const r = await call("compare_playing", { notes, bars: 1, bpm: 120, seconds: 6 });
+    expect(r.isError).toBe(false);
+    expect(r.data.tempoSource).toBe("given");
+    expect(r.data.mostMissed[0]).toMatchObject({ step: 8, pad: "A1" });
+    expect(r.data.extras[0]).toMatchObject({ step: 10, pad: "A1" });
+    const kick = r.data.perPad.find((p: any) => p.pad === "A1"), snare = r.data.perPad.find((p: any) => p.pad === "A2"), hat = r.data.perPad.find((p: any) => p.pad === "A3");
+    expect(snare.missed).toBe(0);
+    expect(kick.missed).toBeGreaterThanOrEqual(2);
+    expect(snare.meanOffsetMs - hat.meanOffsetMs).toBeGreaterThan(10);
+    expect(r.text).toContain("X = hit every time");
+    // A slot on the unit works as the target too; a missing one is an error.
+    expect((await call("compare_playing", { slot: "J16", seconds: 6 })).text).toContain("has no pattern J16");
+  });
+
+  test("load a kit from a folder or a list as one change, undone in one step", async () => {
+    const { call, home } = await connect();
+    const kit = join(home, "kit");
+    mkdirSync(kit);
+    for (const [i, f] of ["2 snare.wav", "10 hat.wav", "1 kick.wav", "notes.txt"].entries()) {
+      writeFileSync(join(kit, f), f.endsWith(".wav") ? encodeWav({ rate: 48000, channels: 1, samples: new Int16Array(4800).map((_, j) => Math.round(9000 * Math.sin(j / (3 + i)))) }) : "not audio");
+    }
+    const before = (await call("status")).data.history.undoDepth;
+    const r = await call("load_kit", { folder: kit, startPad: "C1", settings: { level: 90 } });
+    expect(r.isError).toBe(false);
+    expect(r.data.loaded.map((p: any) => [p.pad, p.name])).toEqual([["C1", "1 kick"], ["C2", "2 snare"], ["C3", "10 hat"]]);
+    expect((await call("read_pad", { pad: "C2" })).data).toMatchObject({ name: "2 snare", level: 90 });
+    expect((await call("status")).data.history.undoDepth).toBe(before + 1);
+    const list = await call("load_kit", { pads: [{ pad: "D1", synth: { seconds: 0.2, layers: [{ wave: "sine", freq: 150, freqEnd: 45, decayMs: 120 }] }, name: "808" }, { pad: "D2", file: join(kit, "1 kick.wav") }] });
+    expect(list.data.loaded.map((p: any) => p.pad)).toEqual(["D1", "D2"]);
+    await call("undo");
+    expect((await call("read_pad", { pad: "D1" })).data.empty).toBe(true);
+    expect((await call("read_pad", { pad: "C1" })).data.empty).toBe(false);
+    await call("undo");
+    for (const pad of ["C1", "C2", "C3"]) expect((await call("read_pad", { pad })).data.empty).toBe(true);
+    expect((await call("load_kit", { folder: join(home, "nope") })).text).toContain("no such folder");
+    expect((await call("load_kit", { folder: kit, startPad: "J15" })).text).toContain("past J16");
+    expect((await call("load_kit", { pads: [{ pad: "E1", file: join(kit, "1 kick.wav") }, { pad: "e1", file: join(kit, "1 kick.wav") }] })).text).toContain("only be loaded once");
+  });
+
+  test("send_midi takes one flat message shape and says what's missing", async () => {
+    const { call, session } = await connect();
+    const fake = session.fake!;
+    const n = fake.midiReceived.length;
+    const r = await call("send_midi", { messages: [{ type: "cc", channel: 2, controller: 19, value: 127 }, { type: "program_change", channel: 1, program: 3 }, { type: "start" }] });
+    expect(r.data).toEqual({ sent: 3 });
+    expect(fake.midiReceived.slice(n).map((b) => [...b])).toEqual([[0xb1, 19, 127], [0xc0, 3], [0xfa]]);
+    const bad = await call("send_midi", { messages: [{ type: "note_on", channel: 1, note: 36 }] });
+    expect(bad.isError).toBe(true);
+    expect(bad.text).toContain("note_on needs velocity");
+  });
+
+  test("tool schemas avoid constructs some model providers reject", async () => {
+    const { client } = await connect();
+    const s = JSON.stringify((await client.listTools()).tools.map((t) => t.inputSchema));
+    for (const bad of ["oneOf", "anyOf", "allOf", "propertyNames", "patternProperties", "$ref", '"const"']) expect(s).not.toContain(bad);
   });
 
   test("any file: write, read back and delete, all undoable", async () => {
