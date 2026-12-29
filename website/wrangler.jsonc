@@ -1,0 +1,11 @@
+// Cloudflare Workers, static assets only (no Worker code). Free plan is fine.
+// Deploy: bun run deploy. No custom domain is set here: attach one in the dashboard later.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "404-agent-site",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  }
+}

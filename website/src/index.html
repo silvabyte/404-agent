@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>404-agent: an AI production assistant for the SP-404MKII</title>
+<meta name="description" content="Prompt your SP-404MKII from Claude Code, Claude Desktop, OpenCode or any MCP agent. It chops, tunes, loads, writes patterns and watches you play. Every change can be undone.">
+<meta name="theme-color" content="#0a0a0a">
+<meta property="og:type" content="website">
+<meta property="og:title" content="404-agent">
+<meta property="og:description" content="An AI production assistant for the SP-404MKII. Every change can be undone.">
+<meta property="og:image" content="/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/anton-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <filter id="rough" x="-5%" y="-20%" width="110%" height="140%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.035 0.6" numOctaves="2" seed="4" result="n"/>
+    <feDisplacementMap in="SourceGraphic" in2="n" scale="4" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+</svg>
+
+<nav class="top" aria-label="Site">
+  <a href="https://github.com/silvabyte/404-agent">github</a>
+  <a href="https://github.com/silvabyte/404-agent#readme">readme</a>
+  <span class="sep"></span>
+  <button class="sound" id="sound" aria-pressed="false" title="Pad sounds">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2 6h3l4-3v10l-4-3H2z"/><path class="on" d="M11 5.5c1 .8 1 4.2 0 5M12.8 3.8c2 1.8 2 6.6 0 8.4"/><path class="off" d="M11 6l4 4M15 6l-4 4"/></svg>
+    <span class="off">sound</span><span class="on">sound on</span>
+  </button>
+</nav>
+
+<div class="glow" aria-hidden="true"></div>
+
+<main class="wrap">
+
+  <header class="hero">
+    <h1 class="wordmark" aria-label="404-agent">
+      <span class="glyph" id="glyph" aria-hidden="true"></span>
+      <span aria-hidden="true">404<span class="dash">-</span>agent</span>
+    </h1>
+
+    <p class="lede">
+      an <mark>AI production assistant</mark> for the <mark>SP-404MKII</mark>.<br>
+      prompt it from claude code, claude desktop, opencode or any MCP agent.<br>
+      it drives the unit over USB: chops, tunes, loads, writes patterns, watches you play.<br>
+      <mark class="ok">every change can be undone</mark>.
+    </p>
+
+    <p class="note"><b>early.</b> so far it has run against a simulated unit only, not real hardware. linux first. stock 5.52 and DOOM OS.</p>
+
+    <div class="tabs" role="tablist" data-tabs="setup">
+      <button class="tab" role="tab" aria-selected="true" data-tab="agent">agent</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="terminal">terminal</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="sim">no 404 yet</button>
+    </div>
+    <div data-panels="setup">
+      <div class="copybox" data-panel="agent">
+        <pre>Set up 404-agent from <a href="https://github.com/silvabyte/404-agent">https://github.com/silvabyte/404-agent</a> for my SP-404MKII. Follow its README.</pre>
+        <button class="copy">copy</button>
+      </div>
+      <div class="copybox" data-panel="terminal" hidden>
+        <pre><span class="p">$ </span>git clone https://github.com/silvabyte/404-agent.git &amp;&amp; cd 404-agent
+<span class="p">$ </span>bun install
+<span class="p">$ </span>bun src/cli.ts doctor
+<span class="p">$ </span>bun src/cli.ts setup claude   <span class="c"># or: setup opencode, setup json</span></pre>
+        <button class="copy">copy</button>
+      </div>
+      <div class="copybox" data-panel="sim" hidden>
+        <pre><span class="p">$ </span>bun src/cli.ts setup claude --fake --fake-play
+<span class="c"># then ask your agent:</span>
+<span class="c"># "use sp404-sim: what am I playing, and is anything off?"</span></pre>
+        <button class="copy">copy</button>
+      </div>
+    </div>
+
+    <div class="actions">
+      <a class="gh" href="https://github.com/silvabyte/404-agent">
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .2a8 8 0 0 0-2.5 15.6c.4 0 .5-.2.5-.4v-1.5c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.3 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.7-3.6 3.9.3.3.5.8.5 1.5v2.2c0 .2.1.5.6.4A8 8 0 0 0 8 .2z"/></svg>
+        star on github<span class="n" id="stars"></span>
+      </a>
+      <a href="#undo">how undo works &darr;</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ prompt -->
+  <section class="sec" id="prompt">
+    <div class="side">
+      <h2>you prompt.<br>it plays.</h2>
+      <p>say what you want in plain words. the agent picks the tools and runs them on the unit.</p>
+      <p class="small">sounds, chops, pad settings, patterns, chains, effects, whole kits.</p>
+    </div>
+    <div>
+      <div class="tabs" role="tablist" data-tabs="prompt">
+        <button class="tab" role="tab" aria-selected="true" data-tab="chop">chop</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="sound">sound</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="pattern">pattern</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="fx">effects</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="kit">kit</button>
+      </div>
+      <p class="say">pick a tab. click a pad to hear it.</p>
+      <div class="stage">
+        <div class="log" id="log" aria-live="polite"></div>
+        <div class="unit" id="unit">
+          <div class="lcd" id="lcd"><div class="l1"></div><div class="l2"></div><canvas id="wave" width="520" height="60"></canvas></div>
+          <div class="pads" id="pads"></div>
+          <div class="foot"><span id="bank">bank a</span><span id="saved"></span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ undo -->
+  <section class="sec big" id="undo">
+    <div class="side">
+      <h2>undo<br>anything.</h2>
+      <p>every change is saved to a local git repo, before and after. so <mark class="ok">try things</mark>.</p>
+      <p>undo and redo work after a restart, too.</p>
+      <p>if you changed something on the unit by hand, that is saved first. undo never eats your work.</p>
+      <p class="small">effects are the one gap: the unit can't report its effect settings, so undo only restores values the agent set.</p>
+    </div>
+    <div>
+      <div class="undo-top">
+        <p class="say">pattern a1, four asks in. <q>that was worse. undo it.</q></p>
+        <div class="ctl">
+          <button class="play" id="uplay">play</button>
+          <button id="uundo">undo</button>
+          <button id="uredo">redo</button>
+        </div>
+      </div>
+      <div class="grid" id="ugrid"></div>
+      <div class="tape" id="tape"></div>
+      <div class="term" id="uterm"></div>
+    </div>
+  </section>
+
+  <!-- ============================================================ watch -->
+  <section class="sec" id="watch">
+    <div class="side">
+      <h2>it watches<br>you play.</h2>
+      <p>with the unit plugged in, the agent sees every pad hit: which pad, how hard, and when.</p>
+      <p>ask if you're rushing. get drilled on a pattern and have each take scored.</p>
+      <p class="small">it sees pad hits, not audio. it won't pretend to hear your mix.</p>
+    </div>
+    <div>
+      <div class="tabs" role="tablist" data-tabs="watch">
+        <button class="tab" role="tab" aria-selected="true" data-tab="timing">timing</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="drill">drill</button>
+      </div>
+      <div data-panels="watch">
+        <div data-panel="timing" class="timing">
+          <div class="top-r">
+            <p class="say"><q>watch me play and tell me if I'm rushing.</q></p>
+            <div class="ctl"><button id="tplay">play</button></div>
+          </div>
+          <div class="tl" id="tl"></div>
+          <div class="legend"><span><i></i>on time (&plusmn;4 ms)</span><span><i class="a"></i>hi-hats, about 18 ms early</span><span>offsets drawn 4&times; wider so you can see them</span></div>
+          <p class="fix"><b>agent:</b> kick and snare sit together. your hi-hats land about 18 ms ahead of them, every one. relax the right hand a little.</p>
+        </div>
+        <div data-panel="drill" hidden>
+          <div class="top-r">
+            <p class="say"><q>drill me on pattern a1 and score each take.</q></p>
+          </div>
+          <table class="takes" id="takes">
+            <thead><tr><th>take</th><th></th><th class="n" style="padding-left:18px">score</th><th class="n hide-s">missed</th><th class="n hide-s">extra</th><th class="n">timing</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <p class="fix"><b>agent:</b> take 3 is clean. the ghost snare on the last 16th of bar two still comes in late. one more, just that bar.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ agents -->
+  <section class="sec" id="agents">
+    <div class="side">
+      <h2>bring your<br>own agent.</h2>
+      <p>404-agent is an MCP server. any agent that speaks MCP can drive your 404. setup prints the exact config.</p>
+    </div>
+    <div>
+      <table class="kv">
+        <tr><td>claude code</td><td><code>404-agent setup claude</code></td></tr>
+        <tr><td>opencode</td><td><code>404-agent setup opencode</code></td></tr>
+        <tr><td>claude desktop, other MCP apps</td><td><code>404-agent setup json</code> prints the usual <code>mcpServers</code> block</td></tr>
+        <tr><td>firmware</td><td>stock 5.52, or DOOM OS with <code>--firmware doomos</code></td></tr>
+        <tr><td>computer</td><td>linux (arch first). plug the 404 straight in with USB-C, no hub.</td></tr>
+        <tr><td>scripts</td><td>every tool also runs from the shell, with the same undo: <code>404-agent call</code></td></tr>
+      </table>
+      <div class="starters">
+        <div><code>/jam</code><span>it listens and answers on the pads.</span></div>
+        <div><code>/coach</code><span>one short note at a time while you play.</span></div>
+        <div><code>/practice</code><span>a pattern, a click, a score. go again.</span></div>
+        <div><code>/teach</code><span>it shows you, then checks your go.</span></div>
+        <div><code>/produce</code><span>sounds, chops, patterns, chains.</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ firmware -->
+  <section class="sec" id="safe">
+    <div class="side">
+      <h2>hands off<br>the firmware.</h2>
+      <p>404-agent never writes or deletes firmware or bootloader files. everything else is fair game, with undo.</p>
+    </div>
+    <div>
+<div class="ls"><span class="p">$ </span><span class="f">404-agent call delete_file '{"path":"SD:SP404MKII_APP1.bin"}'</span>
+<span class="no">Refused:</span> <span class="x">"SD:SP404MKII_APP1.bin"</span> is a firmware or bootloader file.
+404-agent never writes or deletes those.
+
+<span class="p">$ </span><span class="f">404-agent call write_file '{"path":"SD:QSPI.bin", ...}'</span>
+<span class="no">Refused:</span> <span class="x">"SD:QSPI.bin"</span> is a firmware or bootloader file.
+404-agent never writes or deletes those.</div>
+    </div>
+  </section>
+
+  <!--FILM-->
+
+  <!-- ============================================================ status -->
+  <section class="sec" id="status">
+    <div class="side">
+      <h2>not yet tested<br>on a real unit.</h2>
+      <p>all of it has run against the simulated unit only. if the real unit reports an error, the tool says so, and you can undo.</p>
+      <a class="go" href="https://github.com/silvabyte/404-agent/issues">tell us how it went &nearr;</a>
+    </div>
+    <div>
+      <ul class="todo">
+        <li>loading samples, pad edits (truncate, normalize, move, chop points) and effect changes</li>
+        <li>writing a pattern made from scratch</li>
+        <li>MIDI clock from the unit, MIDI mode B, and pad hits inside the DOOM OS screens</li>
+      </ul>
+    </div>
+  </section>
+
+</main>
+
+<footer class="wrap end">
+  <p class="big" aria-hidden="true">404<span class="dash">-</span>agent</p>
+  <div class="row">
+    <span>MIT. not affiliated with Roland or Klangfeld Labs. SP-404 is a trademark of Roland Corporation.</span>
+    <span><a href="https://github.com/silvabyte/404-agent">github</a> &middot; <a href="https://github.com/silvabyte">silvabyte</a></span>
+  </div>
+</footer>
+
+<script src="/app.js" type="module"></script>
+</body>
+</html>
