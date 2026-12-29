@@ -409,7 +409,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   // ---------------------------------------------------------------- change the unit (all versioned: undo/redo)
 
-  const changed = (r: { change: { id: number; commit: string; drift: string[] } }) => ({
+  const changed = (r: { change: { id: number; commit: string; changed: string[]; drift: string[] } }) => (forgetAudio([...r.change.changed, ...r.change.drift]), {
     change: `#${r.change.id} (commit ${r.change.commit}; undo with undo)`,
     ...(r.change.drift.length ? { changedOnUnitBefore: r.change.drift } : {}),
   });
@@ -626,13 +626,32 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     return ok({ project: proj, loaded: r.pads.map((p) => ({ pad: p.pad, name: (p.settings as { name?: string }).name, seconds: p.seconds })), ...changed(r) });
   }));
 
+  // Samples come over serial at ~90 KB/s, so a 2 MB loop takes ~20 s. Keep the last few, checked
+  // against the file's size and its first 64 KB (a hand edit on the unit changes one or the other).
+  const audioCache = new Map<string, { size: number; head: number | bigint; pcm: Pcm }>();
+  const HEAD = 1 << 16;
+  /** Drop cached audio when a change touched files on the unit (pad settings alone don't). */
+  function forgetAudio(keys: string[]) { if (keys.some((k) => k.startsWith("files/"))) audioCache.clear(); }
+
   /** A pad's audio, read from the unit. */
   const padAudio = async (proj: number, pad: string): Promise<Pcm> => {
     await session.ensure();
     const c = session.requireClient();
     const path = smpPath(proj, padIndex(pad));
-    if (!(await c.stat(path))) throw new Error(`pad ${pad.toUpperCase()} in project ${proj} has no sample`);
-    return smpToPcm(await c.readFile(path, 1 << 30));
+    const st = await c.stat(path);
+    if (!st) throw new Error(`pad ${pad.toUpperCase()} in project ${proj} has no sample`);
+    if (st.size <= HEAD * 2) return smpToPcm(await c.readFile(path, 1 << 30));
+    const head = Bun.hash((await c.readHead(path, HEAD)) ?? new Uint8Array());
+    const hit = audioCache.get(path);
+    if (hit && hit.size === st.size && hit.head === head) {
+      audioCache.delete(path);
+      audioCache.set(path, hit);
+      return hit.pcm;
+    }
+    const pcm = smpToPcm(await c.readFile(path, 1 << 30));
+    audioCache.set(path, { size: st.size, head, pcm });
+    while (audioCache.size > 4) audioCache.delete(audioCache.keys().next().value!);
+    return pcm;
   };
 
   server.registerTool("export_sample", {
@@ -876,6 +895,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     inputSchema: z.object({ steps: z.number().int().min(1).max(100).optional().describe("How many changes, default 1") }),
     annotations: W,
   }, guarded(session, async ({ steps }) => {
+    audioCache.clear();
     const r = await session.undo(steps ?? 1);
     if (!r.length) return ok("nothing to undo");
     return ok({ undone: r.map((x) => ({ id: x.id, label: x.label, commit: x.commit, ...(x.warnings.length ? { warnings: x.warnings } : {}) })), ...session.history.stacks(0) });
@@ -887,6 +907,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     inputSchema: z.object({ steps: z.number().int().min(1).max(100).optional() }),
     annotations: W,
   }, guarded(session, async ({ steps }) => {
+    audioCache.clear();
     const r = await session.redo(steps ?? 1);
     if (!r.length) return ok("nothing to redo");
     return ok({ redone: r.map((x) => ({ id: x.id, label: x.label, commit: x.commit, ...(x.warnings.length ? { warnings: x.warnings } : {}) })), ...session.history.stacks(0) });

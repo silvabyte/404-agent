@@ -324,6 +324,35 @@ describe("mcp server", () => {
     expect((await call("chop_pad", { pad: "J16", slices: 4 })).isError).toBe(true);
   });
 
+  test("a pad's audio is read from the unit once, until it changes", async () => {
+    const { session, call, home } = await connect();
+    const samples = new Int16Array(96000).map((_, i) => Math.round(12000 * Math.sin(i / 7) * Math.exp(-(i % 24000) / 3000)));
+    const wav = join(home, "long.wav");
+    writeFileSync(wav, encodeWav({ rate: 48000, channels: 1, samples }));
+    await call("load_sample", { pad: "B2", file: wav });
+    const client = session.requireClient();
+    const real = client.readFile.bind(client);
+    let reads = 0;
+    client.readFile = async (path: string, max?: number) => { if (path.endsWith(".SMP")) reads++; return real(path, max); };
+    // Count only the reads the tool itself makes (undo history reads samples too).
+    const readsBy = async (name: string, args: Record<string, unknown>) => { const n = reads; await call(name, args); return reads - n; };
+    expect(await readsBy("analyze_sample", { pad: "B2" })).toBe(1);
+    expect(await readsBy("analyze_sample", { pad: "B2" })).toBe(0);
+    await call("chop_pad", { pad: "B2", slices: 4 });
+    expect(await readsBy("export_sample", { pad: "B2" })).toBe(0);
+    // A change to the audio through the server reads it again.
+    await call("pad_action", { pad: "B2", action: "emphasis" });
+    expect(await readsBy("analyze_sample", { pad: "B2" })).toBe(1);
+    // So does a hand edit on the unit that keeps the size.
+    const fake = session.fake!;
+    const key = [...fake.files.keys()].find((k) => k.endsWith("BANK2-02.SMP"))!;
+    const edited = fake.files.get(key)!.slice();
+    for (let i = 600; i < 800; i++) edited[i] = 0;
+    fake.files.set(key, edited);
+    expect(await readsBy("analyze_sample", { pad: "B2" })).toBe(1);
+    expect(await readsBy("analyze_sample", { pad: "B2" })).toBe(0);
+  });
+
   test("practice drill: compare live playing with a target pattern", async () => {
     const { session, call } = await connect();
     session.fake!.startPlayer(120);
