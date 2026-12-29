@@ -1,6 +1,6 @@
 /** End-to-end: run the CLI against the simulated unit (--fake), including the MCP server over real stdio. */
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
@@ -66,6 +66,8 @@ describe("cli --fake", () => {
     expect(r.code).toBe(0);
     expect(JSON.parse(r.out.split("\n")[0]!)).toMatchObject({ seconds: 2, countInSeconds: 1 });
     expect(Date.now() - t0).toBeGreaterThanOrEqual(2000);
+    const j = run(["call", "play_pattern", JSON.stringify({ notes: [{ step: 0, pad: "A1" }], bars: 1, bpm: 240, loops: 1 }), "--fake", "--json"], h);
+    expect(JSON.parse(j.out).content[0].text).toContain('"seconds":1');
   });
 
   test("--fake keeps the simulated unit between runs, so undo across calls is exact", () => {
@@ -165,6 +167,11 @@ describe("cli --fake", () => {
     }
     const level = (pad: string) => JSON.parse(run(["call", "read_pad", JSON.stringify({ pad }), "--fake"], h).out).level;
     expect([level("A1"), level("A2"), level("A3")]).toEqual([40, 41, 42]);
+    // A call that changes nothing doesn't re-save the simulated unit.
+    const saved = () => statSync(join(h, "sim-unit", "unit.json")).mtimeMs;
+    const before = saved();
+    run(["call", "status", "--fake"], h);
+    expect(saved()).toBe(before);
     // Undo across both processes walks back in order.
     expect(run(["undo", "--fake"], h).out).toContain("undid #3");
     expect(level("A3")).not.toBe(42);

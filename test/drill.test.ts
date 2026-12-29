@@ -91,6 +91,25 @@ describe("drill comparison", () => {
     expect(early.offBySteps).toBe(-2);
   });
 
+  test("against a click, a tap in the count-in is one extra, not a bar of misses", () => {
+    const p16 = sixteenthMs(90);
+    const take = play({ bpm: 90, steps: 32 });
+    const tap: PadHit = { t: 1_000_000 - 16 * p16, pad: KICK, velocity: 90, source: "midi" };
+    const r = compareToTarget([tap, ...take], { notes: target, steps: 16 }, 90, { reference: { bpm: 90, startMs: 1_000_000, against: "the click" } });
+    expect(r.score).toMatchObject({ expected: 24, hit: 24, missed: 0, extra: 1 });
+    expect(r.startedAtStep).toBe(0);
+  });
+
+  test("against a click, a short take a beat late is read as late, not as misses", () => {
+    // Four on the floor, off-beat hats, one snare on beat 2.
+    const t: TargetNote[] = [0, 4, 8, 12].map((step) => ({ step, pad: KICK })).concat([2, 6, 10, 14].map((step) => ({ step, pad: HAT })), [{ step: 4, pad: SNARE }]);
+    const p16 = sixteenthMs(90);
+    const hits: PadHit[] = t.map((n) => ({ t: 1_000_000 + (n.step + 4) * p16, pad: n.pad, velocity: 100, source: "midi" as const })).sort((a, b) => a.t - b.t);
+    const r = compareToTarget(hits, { notes: t, steps: 16 }, 90, { reference: { bpm: 90, startMs: 1_000_000, against: "the click" } });
+    expect(r.offBySteps).toBe(4);
+    expect(r.perPad.find((p) => p.pad === "A2")).toMatchObject({ hit: 1, missed: 0, extra: 0 });
+  });
+
   test("against a click, the bar line beats a half-bar shift that fits as well", () => {
     // Kick and snare repeat every 8 steps: shifted by half a bar it matches just as many hits.
     const half: TargetNote[] = [{ step: 0, pad: KICK }, { step: 4, pad: SNARE }, { step: 8, pad: KICK }, { step: 12, pad: SNARE }];

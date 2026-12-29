@@ -431,6 +431,28 @@ describe("mcp server", () => {
     expect(later.data.timing.note).toContain("can't tell if the whole take was early or late");
   }, 20000);
 
+  test("a listen that starts partway into a click take still hears all of it", async () => {
+    const { session, call } = await connect();
+    const notes = [{ step: 0, pad: "A1" }, { step: 4, pad: "A2" }, { step: 8, pad: "A1" }, { step: 12, pad: "A2" }];
+    await call("play_pattern", { notes, bars: 1, bpm: 120, loops: 2, clickPad: "A4", muted: true });
+    const started = session.events.since(0, { types: ["agent"] }).findLast((e) => (e as { action: string }).action === "playback-started")!.t;
+    for (const loop of [0, 1]) for (const n of notes) setTimeout(() => session.fake!.hit(n.pad === "A1" ? 0 : 1), started + 2000 + (loop * 16 + n.step) * 125 - Date.now());
+    // The agent takes 3 s to ask, 1 s into the take, and asks for only 2 s.
+    await Bun.sleep(started + 3000 - Date.now());
+    const c = await call("compare_playing", { notes, bars: 1, listenSeconds: 2 });
+    expect(Date.now()).toBeGreaterThanOrEqual(started + 6000);
+    expect(c.data.score).toMatchObject({ expected: 8, hit: 8, missed: 0 });
+    expect(c.data.timing.against).toBe("the click");
+  }, 15000);
+
+  test("two plays at once leave one playback, and stop stops it", async () => {
+    const { call } = await connect();
+    const notes = [{ step: 0, pad: "A1" }];
+    await Promise.all([call("play_pattern", { notes, bars: 1, loops: 8 }), call("play_pattern", { notes, bars: 1, loops: 8 })]);
+    expect((await call("stop_playback")).data).toEqual({ stopped: true });
+    expect((await call("status")).data.playback).toBeNull();
+  });
+
   test("long listens report progress, and stop when the client cancels", async () => {
     const { client } = await connect();
     const seen: Array<{ progress: number; total?: number; message?: string }> = [];

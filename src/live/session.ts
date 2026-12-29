@@ -82,6 +82,8 @@ export class LiveSession {
   private playback: { abort: AbortController; done: Promise<void>; what: string; grid: PlayedGrid } | null = null;
   /** The beat grid of the last thing this server played (a demo or a click), for timing takes against it. */
   private played: PlayedGrid | null = null;
+  /** Changes (or undo/redo) under way. */
+  private changing = 0;
   project: ProjectContext | null = null;
   /** Effect values set through this server (the unit can't be asked for them). */
   fx: Record<string, FxState> = {};
@@ -372,7 +374,16 @@ export class LiveSession {
   }
 
   /** Start playing a pattern on the unit in the background. Replaces whatever is playing. */
-  async play(p: Pattern, bpm: number, loops: number, what: string, click: Omit<ClickOptions, "onStart"> = {}): Promise<{ countInMs: number; totalMs: number }> {
+  play(p: Pattern, bpm: number, loops: number, what: string, click: Omit<ClickOptions, "onStart"> = {}): Promise<{ countInMs: number; totalMs: number }> {
+    // One at a time: two plays at once could both stop the old one and leave one unstoppable.
+    const run = this.playQueue.then(() => this.startPlaying(p, bpm, loops, what, click));
+    this.playQueue = run.catch(() => {});
+    return run;
+  }
+
+  private playQueue: Promise<unknown> = Promise.resolve();
+
+  private async startPlaying(p: Pattern, bpm: number, loops: number, what: string, click: Omit<ClickOptions, "onStart">): Promise<{ countInMs: number; totalMs: number }> {
     await this.ensure();
     const port = this.requireMidi();
     await this.stop();
@@ -394,6 +405,12 @@ export class LiveSession {
     this.playback = { abort, done, what, grid };
     this.events.push({ type: "agent", action: "playback-started", detail: { what, bpm, loops, ...click } });
     return len;
+  }
+
+  /** A click take from play_pattern that is still going, if there is one. */
+  clickUnderWay(): { fromMs: number; toMs: number; bpm: number } | null {
+    const g = this.playback?.grid;
+    return g && g.click && Date.now() < g.toMs ? { fromMs: g.fromMs, toMs: g.toMs, bpm: g.bpm } : null;
   }
 
   /** Whether play_pattern is still playing. */
@@ -440,6 +457,8 @@ export class LiveSession {
 
   /** Pick up what another --fake process saved. Never fails a call. */
   private refreshSimulated() {
+    // Not in the middle of a change: it would apply to a unit it didn't read.
+    if (this.changing) return;
     try {
       this.device?.refresh();
     } catch (e) {
@@ -459,7 +478,8 @@ export class LiveSession {
   /** Run a change under version control and log it on the timeline. */
   private async change<R>(label: string, keys: string[], apply: () => Promise<R>): Promise<{ result: R; change: ChangeInfo }> {
     await this.ensure();
-    const r = await this.history.change(label, keys, apply).finally(() => this.persist());
+    this.changing++;
+    const r = await this.history.change(label, keys, apply).finally(() => { this.changing--; this.persist(); });
     this.events.push({ type: "agent", action: "change", detail: { id: r.change.id, label, commit: r.change.commit } });
     if (this.project && keys.some((k) => k.includes(`PROJECT_${String(this.project!.project).padStart(2, "0")}`))) await this.refreshProject(this.project.project);
     return r;
@@ -649,7 +669,8 @@ export class LiveSession {
 
   async undo(steps = 1) {
     await this.ensure();
-    const r = await this.history.undo(steps).finally(() => this.persist());
+    this.changing++;
+    const r = await this.history.undo(steps).finally(() => { this.changing--; this.persist(); });
     if (r.length) this.events.push({ type: "agent", action: "undo", detail: r.map((x) => ({ id: x.id, label: x.label })) });
     if (this.project) await this.refreshProject(this.project.project);
     return r;
@@ -657,7 +678,8 @@ export class LiveSession {
 
   async redo(steps = 1) {
     await this.ensure();
-    const r = await this.history.redo(steps).finally(() => this.persist());
+    this.changing++;
+    const r = await this.history.redo(steps).finally(() => { this.changing--; this.persist(); });
     if (r.length) this.events.push({ type: "agent", action: "redo", detail: r.map((x) => ({ id: x.id, label: x.label })) });
     if (this.project) await this.refreshProject(this.project.project);
     return r;

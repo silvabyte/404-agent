@@ -87,16 +87,22 @@ export async function openDevice(o: DeviceOptions, fake?: FakeSp404): Promise<De
   const dir = fake && o.fakeStateDir;
   const stamp = () => { try { const st = statSync(join(dir as string, "unit.json")); return `${st.mtimeMs}:${st.ino}`; } catch { return ""; } };
   let seen = dir ? stamp() : "";
-  const persist = () => { if (dir) { fake!.saveTo(dir); seen = stamp(); } };
+  // What was last loaded or saved: closing saves only if the unit changed since (a status call shouldn't).
+  let print = dir ? fake!.fingerprint() : "";
+  const persist = () => { if (dir) { fake!.saveTo(dir); seen = stamp(); print = fake!.fingerprint(); } };
   const refresh = () => {
-    if (!dir) return;
+    // Never swap the unit out from under a file read or write.
+    if (!dir || fake!.busy) return;
     const now = stamp();
     if (!now || now === seen) return;
     const saved = FakeSp404.loadFrom(dir, { doomos: o.firmware === "doomos", midiMap: o.midiMap });
-    if (saved) fake!.adopt(saved);
+    if (saved) { fake!.adopt(saved); print = fake!.fingerprint(); }
     seen = now;
   };
-  return { client, fake: fake ?? null, firmware, serialPath, persist, refresh, close: async () => { refresh(); persist(); await client?.close(); } };
+  return {
+    client, fake: fake ?? null, firmware, serialPath, persist, refresh,
+    close: async () => { if (dir && fake!.fingerprint() !== print) persist(); await client?.close(); },
+  };
 }
 
 /** Explicit setting wins. "auto" looks for non-stock data in the current project; it can't prove stock. */

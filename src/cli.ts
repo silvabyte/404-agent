@@ -386,21 +386,27 @@ async function cmdCall(name?: string, rawArgs?: string) {
   if (typeof args !== "object" || args === null || Array.isArray(args)) die("the arguments must be a JSON object");
   // Progress (e.g. listenSeconds) goes to stderr on a terminal, so stdout stays clean for scripts.
   const onProgress = process.stderr.isTTY ? (m: string) => process.stderr.write(`\r${m}   `) : undefined;
+  let shown = false;
   const r = await withTools(async (c, session) => {
     const res = await c.callTool(name, args, onProgress);
     if (onProgress) process.stderr.write("\r\x1b[K");
     // play_pattern plays in the background: let it finish before the process exits. Ctrl-C stops it.
     if (session.playing) {
-      for (const part of res.content) console.log(part.text ?? JSON.stringify(part));
+      // Show the result now, not after the music.
+      if (flags.json) console.log(JSON.stringify(res, null, 2));
+      else for (const part of res.content) console.log(part.text ?? JSON.stringify(part));
       res.content = [];
+      shown = true;
       if (process.stderr.isTTY) process.stderr.write("playing (Ctrl-C stops)\n");
       process.once("SIGINT", () => void session.stop());
       await session.finished();
     }
     return res;
   });
-  if (flags.json) console.log(JSON.stringify(r, null, 2));
-  else for (const part of r.content) console.log(part.text ?? JSON.stringify(part));
+  if (!shown) {
+    if (flags.json) console.log(JSON.stringify(r, null, 2));
+    else for (const part of r.content) console.log(part.text ?? JSON.stringify(part));
+  }
   process.exit(r.isError ? 1 : 0);
 }
 

@@ -80,6 +80,17 @@ export class FakeSp404 {
     renameSync(tmp, dir);
   }
 
+  /** Whether a file is open on the simulated unit (a read or write is under way). */
+  get busy(): boolean { return this.handles.size > 0; }
+
+  /** A hash of everything saveTo would save, to skip saving when nothing changed. */
+  fingerprint(): string {
+    this.saveLive();
+    let h = Bun.hash(JSON.stringify({ dirs: [...this.dirs].sort(), status: { ...this.status, position: null } }));
+    for (const k of [...this.files.keys()].sort()) h = Bun.hash(this.files.get(k)!, Bun.hash(k, h));
+    return String(h);
+  }
+
   /** Take over another simulated unit's storage and selection (what another process saved). */
   adopt(other: FakeSp404): void {
     this.files = other.files;

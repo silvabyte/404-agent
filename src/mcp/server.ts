@@ -131,6 +131,21 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     return (await session.requireClient().status()).project + 1;
   };
   const names = () => Object.fromEntries(session.padNames.map((n, i) => [i, n]));
+
+  /**
+   * Listen for a take; returns the window to measure, in seconds. While a click from play_pattern
+   * is still going, wait for it to end instead and measure from its start: this call may come a
+   * few seconds into the take.
+   */
+  const hear = async (listenSeconds: number | undefined, seconds: number | undefined, ctx: ServerContext): Promise<number> => {
+    const take = listenSeconds ? session.clickUnderWay() : null;
+    if (!take) {
+      await listen(listenSeconds, ctx);
+      return seconds ?? listenSeconds ?? 16;
+    }
+    await waitAWhile(Math.min(50000, take.toMs + 30000 / take.bpm - Date.now()), ctx, "listening to the take");
+    return Math.min(600, Math.max(seconds ?? 2, (Date.now() - take.fromMs) / 1000));
+  };
   const describe = (p: Pattern) => ({ ...patternToSteps(p), grid: renderGrid(p, names()) });
 
   const PatternSource = {
@@ -204,8 +219,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(session, async ({ seconds, bpm, listenSeconds }, ctx) => {
-    await listen(listenSeconds, ctx);
-    const r = session.analyze(seconds ?? listenSeconds ?? 16, bpm);
+    const r = session.analyze(await hear(listenSeconds, seconds, ctx), bpm);
     const { grid, ...rest } = r;
     return ok(rest, ...(grid ? [`Transcription (16th grid):\n${grid}`] : []));
   }));
@@ -222,8 +236,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(session, async ({ seconds, bpm, bars, name, listenSeconds }, ctx) => {
-    await listen(listenSeconds, ctx);
-    const c = session.capture(seconds ?? listenSeconds ?? 16, bpm, bars ?? 0, name);
+    const c = session.capture(await hear(listenSeconds, seconds, ctx), bpm, bars ?? 0, name);
     const d = describe(c.pattern);
     return ok({ bpm: c.bpm, files: c.files, bars: d.bars, notes: d.notes }, d.grid);
   }));
@@ -242,8 +255,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(session, async (a, ctx) => {
     const { p } = await resolvePattern(a);
-    await listen(a.listenSeconds, ctx);
-    const { grid, ...report } = session.compare(a.seconds ?? a.listenSeconds ?? 16, p, a.bpm);
+    const { grid, ...report } = session.compare(await hear(a.listenSeconds, a.seconds, ctx), p, a.bpm);
     return ok(report, grid);
   }));
 

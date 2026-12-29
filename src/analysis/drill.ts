@@ -79,12 +79,17 @@ export function compareToTarget(hits: PadHit[], target: Target, bpm: number, opt
     return { o, score, one, first: mod(placed[0]!.idx + o) };
   });
   const top = Math.max(...cands.map((c) => c.score));
-  const tol = Math.max(1, Math.floor(top * 0.05));
+  // With a reference, small takes need an exact tie before the bar line wins.
+  const tol = ref ? Math.floor(top * 0.05) : Math.max(1, Math.floor(top * 0.05));
   const best = cands.filter((c) => c.score >= top - tol).sort((a, b) => onBar(b.o) - onBar(a.o) || b.one - a.one || b.score - a.score || a.first - b.first)[0]!;
   // Offset o maps played step i to target step i + o; a take that started k 16ths late needs o = -k.
   const shift = ref ? -((((best.o % B) + B + B / 2) % B) - B / 2) : 0;
   const abs = placed.map((p) => ({ ...p, step: p.idx + best.o }));
-  const from = Math.min(...abs.map((a) => a.step));
+  // With a reference, hits more than an eighth before its step 0 (a tap in the count-in) don't
+  // stretch the take back a bar: they only count as extras.
+  const inTake = ref ? abs.filter((a) => a.idx >= -2) : abs;
+  const first = (inTake.length ? inTake : abs).reduce((a, b) => (b.step < a.step ? b : a));
+  const from = first.step;
   const to = Math.max(...abs.map((a) => a.step));
 
   // Expected notes over the steps the playing covers, matched to hits on the same pad and step.
@@ -131,7 +136,7 @@ export function compareToTarget(hits: PadHit[], target: Target, bpm: number, opt
   return {
     bpm,
     loops: r1((to - from + 1) / L),
-    startedAtStep: mod(abs[0]!.step),
+    startedAtStep: mod(first.step),
     ...(shift ? { offBySteps: shift } : {}),
     score: { percent: Math.round((100 * hit) / Math.max(1, expected + extraHits.length)), expected, hit, missed: expected - hit, extra: extraHits.length },
     timing: devs.length
