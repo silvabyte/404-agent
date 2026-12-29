@@ -79,6 +79,22 @@ describe("drill comparison", () => {
     expect(shaped.accents).toEqual({ loudTargetMeanVelocity: 120, softTargetMeanVelocity: 70 });
   });
 
+  test("when two alignments explain the playing equally, the one that lands on the one wins", () => {
+    // Kick and snare repeat every 8 steps, so shifting by half a bar matches as many hits.
+    const sparse: TargetNote[] = [{ step: 0, pad: KICK }, { step: 8, pad: KICK }, { step: 4, pad: SNARE }, { step: 12, pad: SNARE }, { step: 14, pad: HAT }];
+    // The player: kick on 0 and 10, snare on 4 and 12, hats on every 8th; listening starts mid-bar.
+    const groove: Array<[number, number]> = [[0, KICK], [10, KICK], [4, SNARE], [12, SNARE], ...[0, 2, 4, 6, 8, 10, 12, 14].map((st) => [st, HAT] as [number, number])];
+    const p16 = sixteenthMs(90);
+    for (const from of [0, 6, 9]) {
+      const hits: PadHit[] = [];
+      for (let s = from; s < from + 40; s++) for (const [st, pad] of groove) if (st === s % 16) hits.push({ t: 1_000_000 + s * p16, pad, velocity: 100, source: "midi" });
+      const r = compareToTarget(hits, { notes: sparse, steps: 16 }, 90);
+      expect(r.mostMissed[0]).toMatchObject({ step: 8, pad: "A1" });
+      expect(r.grid).toMatch(/A1 .*\|X--- ---- \.-\+- ----\|/);
+      expect(r.perPad.find((p) => p.pad === "A1")!.extra).toBeGreaterThanOrEqual(2);
+    }
+  });
+
   test("says why it can't compare", () => {
     expect(() => compareToTarget([], { notes: target, steps: 16 }, 90)).toThrow("not enough playing");
     expect(() => compareToTarget(play({ bpm: 90, steps: 4 }), { notes: [], steps: 16 }, 90)).toThrow("no notes");

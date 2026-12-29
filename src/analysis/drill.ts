@@ -56,14 +56,21 @@ export function compareToTarget(hits: PadHit[], target: Target, bpm: number, opt
   for (const n of target.notes) wanted.set(`${((n.step % L) + L) % L}:${n.pad}`, n);
   const mod = (s: number) => ((s % L) + L) % L;
 
-  // Line the loop up where it explains the most hits; on ties, where the first hit is nearest step 0.
-  let best = { o: 0, score: -1, first: Infinity };
-  for (let o = 0; o < L; o++) {
-    let score = 0;
-    for (const p of placed) if (wanted.has(`${mod(p.idx + o)}:${p.hit.pad}`)) score++;
-    const first = mod(placed[0]!.idx + o);
-    if (score > best.score || (score === best.score && first < best.first)) best = { o, score, first };
-  }
+  // Line the loop up where it explains the most hits. Alignments within ~5% of the best (a target
+  // that repeats within the loop, plus edge effects of a partial take) count as tied: then prefer
+  // more hits on the one (step 0), then more matches, then the first hit nearest step 0.
+  const cands = Array.from({ length: L }, (_, o) => {
+    let score = 0, one = 0;
+    for (const p of placed) {
+      if (!wanted.has(`${mod(p.idx + o)}:${p.hit.pad}`)) continue;
+      score++;
+      if (mod(p.idx + o) === 0) one++;
+    }
+    return { o, score, one, first: mod(placed[0]!.idx + o) };
+  });
+  const top = Math.max(...cands.map((c) => c.score));
+  const tol = Math.max(1, Math.floor(top * 0.05));
+  const best = cands.filter((c) => c.score >= top - tol).sort((a, b) => b.one - a.one || b.score - a.score || a.first - b.first)[0]!;
   const abs = placed.map((p) => ({ ...p, step: p.idx + best.o }));
   const from = Math.min(...abs.map((a) => a.step));
   const to = Math.max(...abs.map((a) => a.step));
