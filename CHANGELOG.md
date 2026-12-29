@@ -9,8 +9,19 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.4.2 (2026-12-29)
+
 ### Setup
 - The README goes straight to setting up your 404. The "try it without a 404" path is gone from the README and `404-agent help`.
+
+<details><summary>Commits</summary>
+
+### Setup
+- Go straight to a real 404, drop the simulator path ([a83bffa](https://github.com/silvabyte/404-agent/commit/a83bffab4289de27488527dbda74f651f34a45cf))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.4.1...v0.4.2
 
 ## 0.4.1 (2026-12-29)
 
