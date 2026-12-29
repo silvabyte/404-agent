@@ -11,7 +11,7 @@
 <meta property="og:url" content="https://404agent.dev/">
 <meta property="og:site_name" content="404-agent">
 <meta property="og:title" content="404-agent">
-<meta property="og:description" content="An AI production assistant for your SP-404MKII. You ask, the 404 does it. Every change is saved.">
+<meta property="og:description" content="An AI production assistant for your SP-404MKII. Prompt anything the 404 can do. Every change is saved.">
 <meta property="og:image" content="https://404agent.dev/og.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -63,7 +63,6 @@
     <div class="tabs" role="tablist" data-tabs="setup">
       <button class="tab" role="tab" aria-selected="true" data-tab="agent">ask your agent</button>
       <button class="tab" role="tab" aria-selected="false" data-tab="terminal">terminal</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="sim">no 404 yet</button>
     </div>
     <div data-panels="setup">
       <div class="copybox" data-panel="agent">
@@ -75,12 +74,6 @@
 <span class="p">$ </span>bun install
 <span class="p">$ </span>bun src/cli.ts doctor
 <span class="p">$ </span>bun src/cli.ts setup claude   <span class="c"># or: setup opencode, setup json</span></pre>
-        <button class="copy">copy</button>
-      </div>
-      <div class="copybox" data-panel="sim" hidden>
-        <pre><span class="p">$ </span>bun src/cli.ts setup claude --fake --fake-play
-<span class="c"># then ask your agent:</span>
-<span class="c"># "use sp404-sim: make a dusty 808 kick on A5, then undo it."</span></pre>
         <button class="copy">copy</button>
       </div>
     </div>
@@ -97,9 +90,8 @@
   <!-- ============================================================ prompt -->
   <section class="sec" id="prompt">
     <div class="side">
-      <h2>you ask.<br>the 404 does it.</h2>
-      <p>say it the way you'd say it to a friend at the unit. the assistant works out the steps and does them.</p>
-      <p class="small">sounds, chops, pad settings, patterns, chains, effects, whole kits.</p>
+      <h2>prompt anything<br>the 404 can do.</h2>
+      <p>and it does it.</p>
     </div>
     <div>
       <div class="tabs" role="tablist" data-tabs="prompt">
@@ -116,29 +108,6 @@
           <div class="lcd" id="lcd"><div class="l1"></div><div class="l2"></div><canvas id="wave" width="520" height="60"></canvas></div>
           <div class="pads" id="pads"></div>
           <div class="foot"><span id="bank">bank a</span><span id="saved"></span></div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ============================================================ what did I do -->
-  <section class="sec" id="what">
-    <div class="side">
-      <h2>what did<br>I just do?</h2>
-      <p>something on the 404 changed and you don't know what. ask.</p>
-      <p>the assistant reads what the unit just sent (pads, banks, effect buttons, knobs), tells you what happened, and puts it back if you want.</p>
-    </div>
-    <div>
-      <div class="top-r">
-        <p class="say">you hit something mid-beat.</p>
-        <div class="ctl"><button id="wreplay">replay</button></div>
-      </div>
-      <div class="dbg">
-        <div class="log" id="wlog" aria-live="polite"></div>
-        <div class="unit mini" aria-hidden="true">
-          <div class="lcd" id="wlcd"><div class="l1">bus 1  lo-fi</div><div class="l2">on</div></div>
-          <div class="pads" id="wpads"></div>
-          <div class="foot"><span>bank a</span><span id="wsaved"></span></div>
         </div>
       </div>
     </div>
@@ -164,6 +133,28 @@
       <div class="grid" id="ugrid"></div>
       <div class="tape" id="tape"></div>
       <div class="term" id="uterm"></div>
+    </div>
+  </section>
+
+  <!-- ============================================================ what did I do -->
+  <section class="sec" id="what">
+    <div class="side">
+      <h2>whoops. what<br>did I just do?</h2>
+      <p>hit something by accident? ask. it checks the pads, knobs and effect buttons you just touched and tells you what you did.</p>
+    </div>
+    <div>
+      <div class="top-r">
+        <p class="say">for example, the beat suddenly sounds crushed.</p>
+        <div class="ctl"><button id="wreplay">replay</button></div>
+      </div>
+      <div class="dbg">
+        <div class="log" id="wlog" aria-live="polite"></div>
+        <div class="unit mini" aria-hidden="true">
+          <div class="lcd" id="wlcd"><div class="l1">bus 1  lo-fi</div><div class="l2">on</div></div>
+          <div class="pads" id="wpads"></div>
+          <div class="foot"><span>bank a</span><span id="wsaved"></span></div>
+        </div>
+      </div>
     </div>
   </section>
 

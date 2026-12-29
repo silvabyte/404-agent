@@ -193,7 +193,6 @@ mark.ok::before { background: var(--ok); }
   letter-spacing: 0.12em; text-transform: uppercase;
 }
 .sec .side p { margin: 0 0 16px; color: #c9c6c1; }
-.sec .side p.small { color: var(--dim); font-size: 13.5px; }
 .sec .side mark { font-size: 13px; }
 .sec.big { padding-top: 120px; }
 .sec.big h2 { color: var(--fg); }
