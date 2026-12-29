@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>404-agent: an AI production assistant for your SP-404MKII</title>
+<meta name="description" content="An AI production assistant for your SP-404MKII. Ask Claude Code, Claude Desktop, OpenCode or another AI agent for a sound, a chop, a pattern or an effect, and it happens on the unit. Every change is saved, so you can undo anything.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="canonical" href="https://404agent.dev/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://404agent.dev/">
+<meta property="og:site_name" content="404-agent">
+<meta property="og:title" content="404-agent">
+<meta property="og:description" content="An AI production assistant for your SP-404MKII. You ask, the 404 does it. Every change is saved.">
+<meta property="og:image" content="https://404agent.dev/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="404-agent: an AI production assistant for your SP-404MKII">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://404agent.dev/og.jpg">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/anton-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <filter id="rough" x="-5%" y="-20%" width="110%" height="140%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.035 0.6" numOctaves="2" seed="4" result="n"/>
+    <feDisplacementMap in="SourceGraphic" in2="n" scale="4" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+</svg>
+
+<nav class="top" aria-label="Site">
+  <a href="https://github.com/silvabyte/404-agent">github</a>
+  <a href="https://github.com/silvabyte/404-agent#readme">readme</a>
+  <span class="sep"></span>
+  <button class="sound" id="sound" aria-pressed="false" title="Pad sounds">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2 6h3l4-3v10l-4-3H2z"/><path class="on" d="M11 5.5c1 .8 1 4.2 0 5M12.8 3.8c2 1.8 2 6.6 0 8.4"/><path class="off" d="M11 6l4 4M15 6l-4 4"/></svg>
+    <span class="off">sound</span><span class="on">sound on</span>
+  </button>
+</nav>
+
+<div class="glow" aria-hidden="true"></div>
+
+<main class="wrap">
+
+  <header class="hero">
+    <h1 class="wordmark" aria-label="404-agent">
+      <span class="glyph" id="glyph" aria-hidden="true"><svg class="scr" viewBox="0 0 44 12" preserveAspectRatio="none"></svg><span class="gp"></span></span>
+      <span aria-hidden="true">404<span class="dash">-</span>agent</span>
+    </h1>
+
+    <p class="claim">an AI production assistant for your <mark>SP-404MKII</mark>.</p>
+    <p class="lede">
+      ask for a sound, a chop, a pattern or an effect, and it happens on the unit.<br>
+      from claude code, claude desktop, opencode or any other AI agent.<br>
+      every change is saved, so you can <mark class="ok">undo anything</mark>.
+    </p>
+
+    <div class="tabs" role="tablist" data-tabs="setup">
+      <button class="tab" role="tab" aria-selected="true" data-tab="agent">ask your agent</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="terminal">terminal</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="sim">no 404 yet</button>
+    </div>
+    <div data-panels="setup">
+      <div class="copybox" data-panel="agent">
+        <pre>Set up 404-agent from <a href="https://github.com/silvabyte/404-agent">https://github.com/silvabyte/404-agent</a> for my SP-404MKII. Follow its README.</pre>
+        <button class="copy">copy</button>
+      </div>
+      <div class="copybox" data-panel="terminal" hidden>
+        <pre><span class="p">$ </span>git clone https://github.com/silvabyte/404-agent.git &amp;&amp; cd 404-agent
+<span class="p">$ </span>bun install
+<span class="p">$ </span>bun src/cli.ts doctor
+<span class="p">$ </span>bun src/cli.ts setup claude   <span class="c"># or: setup opencode, setup json</span></pre>
+        <button class="copy">copy</button>
+      </div>
+      <div class="copybox" data-panel="sim" hidden>
+        <pre><span class="p">$ </span>bun src/cli.ts setup claude --fake --fake-play
+<span class="c"># then ask your agent:</span>
+<span class="c"># "use sp404-sim: make a dusty 808 kick on A5, then undo it."</span></pre>
+        <button class="copy">copy</button>
+      </div>
+    </div>
+
+    <div class="actions">
+      <a class="gh" href="https://github.com/silvabyte/404-agent">
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .2a8 8 0 0 0-2.5 15.6c.4 0 .5-.2.5-.4v-1.5c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.3 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.7-3.6 3.9.3.3.5.8.5 1.5v2.2c0 .2.1.5.6.4A8 8 0 0 0 8 .2z"/></svg>
+        star on github<span class="n" id="stars"></span>
+      </a>
+      <a href="#undo">how undo works &darr;</a>
+    </div>
+  </header>
+
+  <!-- ============================================================ prompt -->
+  <section class="sec" id="prompt">
+    <div class="side">
+      <h2>you ask.<br>the 404 does it.</h2>
+      <p>say it the way you'd say it to a friend at the unit. the assistant works out the steps and does them.</p>
+      <p class="small">sounds, chops, pad settings, patterns, chains, effects, whole kits.</p>
+    </div>
+    <div>
+      <div class="tabs" role="tablist" data-tabs="prompt">
+        <button class="tab" role="tab" aria-selected="true" data-tab="chop">chop</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="sound">sound</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="pattern">pattern</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="fx">effects</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="kit">kit</button>
+      </div>
+      <p class="say">pick a tab. click a pad to hear it.</p>
+      <div class="stage">
+        <div class="log" id="log" aria-live="polite"></div>
+        <div class="unit" id="unit">
+          <div class="lcd" id="lcd"><div class="l1"></div><div class="l2"></div><canvas id="wave" width="520" height="60"></canvas></div>
+          <div class="pads" id="pads"></div>
+          <div class="foot"><span id="bank">bank a</span><span id="saved"></span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ what did I do -->
+  <section class="sec" id="what">
+    <div class="side">
+      <h2>what did<br>I just do?</h2>
+      <p>something on the 404 changed and you don't know what. ask.</p>
+      <p>the assistant reads what the unit just sent (pads, banks, effect buttons, knobs), tells you what happened, and puts it back if you want.</p>
+    </div>
+    <div>
+      <div class="top-r">
+        <p class="say">you hit something mid-beat.</p>
+        <div class="ctl"><button id="wreplay">replay</button></div>
+      </div>
+      <div class="dbg">
+        <div class="log" id="wlog" aria-live="polite"></div>
+        <div class="unit mini" aria-hidden="true">
+          <div class="lcd" id="wlcd"><div class="l1">bus 1  lo-fi</div><div class="l2">on</div></div>
+          <div class="pads" id="wpads"></div>
+          <div class="foot"><span>bank a</span><span id="wsaved"></span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ undo -->
+  <section class="sec big" id="undo">
+    <div class="side">
+      <h2>every change<br>is saved.</h2>
+      <p>every change the assistant makes to your 404 is saved, before and after. so <mark class="ok">try things</mark>.</p>
+      <p>undo is one sentence. it works days later, after a restart.</p>
+      <p>tweaked something by hand? that's saved too, before the assistant touches it again.</p>
+    </div>
+    <div>
+      <div class="undo-top">
+        <p class="say">pattern A1, four asks in. <q>that was worse. undo it.</q></p>
+        <div class="ctl">
+          <button class="play" id="uplay">play</button>
+          <button id="uundo">undo</button>
+          <button id="uredo">redo</button>
+        </div>
+      </div>
+      <div class="grid" id="ugrid"></div>
+      <div class="tape" id="tape"></div>
+      <div class="term" id="uterm"></div>
+    </div>
+  </section>
+
+  <!-- ============================================================ agents -->
+  <section class="sec" id="agents">
+    <div class="side">
+      <h2>use the AI<br>you already use.</h2>
+      <p>works with any AI app that supports MCP. one command sets it up.</p>
+    </div>
+    <div>
+      <table class="kv">
+        <tr><td>claude code</td><td><code>404-agent setup claude</code></td></tr>
+        <tr><td>opencode</td><td><code>404-agent setup opencode</code></td></tr>
+        <tr><td>claude desktop and other apps</td><td><code>404-agent setup json</code>, then paste</td></tr>
+        <tr><td>firmware</td><td>stock 5.52, or DOOM OS with <code>--firmware doomos</code></td></tr>
+        <tr><td>computer</td><td>linux, with the 404 plugged straight in over USB-C</td></tr>
+      </table>
+      <p class="say">or start from a ready-made first message:</p>
+      <div class="starters">
+        <div><code>produce</code><span>sounds, chops, patterns, chains.</span></div>
+        <div><code>jam</code><span>it listens and answers on the pads.</span></div>
+        <div><code>teach</code><span>it shows you, then checks your go.</span></div>
+        <div><code>practice</code><span>a pattern, a click, a score. go again.</span></div>
+        <div><code>coach</code><span>one short note at a time while you play.</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!--FILM-->
+
+</main>
+
+<footer class="wrap end">
+  <p class="big" aria-hidden="true">404<span class="dash">-</span>agent</p>
+  <div class="row">
+    <span>MIT. not affiliated with Roland or Klangfeld Labs. SP-404 is a trademark of Roland Corporation.</span>
+    <span><a href="https://github.com/silvabyte/404-agent">github</a> &middot; <a href="https://github.com/silvabyte">silvabyte</a></span>
+  </div>
+</footer>
+
+<script src="/app.js" type="module"></script>
+</body>
+</html>

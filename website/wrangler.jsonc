@@ -1,0 +1,15 @@
+// Cloudflare Workers, static assets only (no Worker code). Free plan is fine.
+// CI deploys this on every push to main that touches website/ (.github/workflows/site.yml).
+// The custom domain below is attached by `wrangler deploy`: Cloudflare creates the DNS record
+// and certificate. The 404agent.dev zone must be on this account first, with no CNAME on the apex.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "404-agent-site",
+  "account_id": "a5f863cb436feae4403fb29c9d674e22",
+  "compatibility_date": "2026-12-01",
+  "routes": [{ "pattern": "404agent.dev", "custom_domain": true }],
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  }
+}
