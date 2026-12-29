@@ -17,7 +17,9 @@ import { snapshotProject } from "../projects/snapshot";
 import { DeviceUnavailable, loadProject } from "../live/device";
 import type { LiveEventType } from "../live/events";
 import type { LiveSession, MidiOut } from "../live/session";
-import { guide, INSTRUCTIONS } from "./guide";
+import { guide, GUIDE, INSTRUCTIONS } from "./guide";
+import { anyFiles, type LocalFiles } from "./files";
+import { FOCUS, promptDescription, PROMPTS, promptText } from "./prompts";
 import { decodeAudio, encodeWav, ffmpegToWav, frames as pcmFrames, parseWav, peakDb, smpToPcm, type Pcm } from "../audio/pcm";
 import { renderSynth, type SynthSpec } from "../audio/synth";
 import { BUS_FX, CHROMATIC, GROOVES, HUMANIZE, PLAY_MODES, type PadEdit } from "../formats/padblock";
@@ -33,6 +35,8 @@ export interface ServerOptions {
   storeDir: () => string;
   /** Where sounds made or exported on the host go. */
   soundsDir?: () => string;
+  /** Which files on this computer the agent may use. Default: any. A hosted agent gets a narrower set (files.ts). */
+  files?: LocalFiles;
 }
 
 type Content = { type: "text"; text: string };
@@ -124,6 +128,7 @@ function toMidiOut(m: MidiIn): MidiOut {
 }
 
 export function createServer(session: LiveSession, opts: ServerOptions): McpServer {
+  const files = opts.files ?? anyFiles;
   const server = new McpServer({ name: "sp404", title: "SP-404MKII live", version: opts.version }, { instructions: INSTRUCTIONS });
 
   const currentProject = async (given?: number): Promise<number> => {
@@ -169,7 +174,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       if (!(await session.requireClient().stat(path))) throw new Error(`project ${proj} has no pattern ${a.slot.toUpperCase()}`);
       return { p: parsePattern(await session.requireClient().readFile(path)), what: `pattern ${a.slot.toUpperCase()} of project ${proj}`, dropped: 0 };
     }
-    if (a.file) return { p: parsePattern(readFileSync(a.file)), what: a.file, dropped: 0 };
+    if (a.file) return { p: parsePattern(readFileSync(files.read(a.file))), what: a.file, dropped: 0 };
     throw new Error("give notes+bars, slot, or file");
   };
 
@@ -499,6 +504,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   /** Audio from a local file, a synth spec, or a file run through ffmpeg filters. */
   const sourceAudio = (a: { file?: string; synth?: SynthSpec; filters?: string }): { pcm: Pcm; source: string } => {
+    if (a.filters) files.filters(a.filters);
     if (a.synth) {
       let pcm = renderSynth(a.synth);
       if (a.filters) {
@@ -509,9 +515,10 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       return { pcm, source: "a synthesised sound" };
     }
     if (a.file) {
-      if (!existsSync(a.file)) throw new Error(`no such local file: ${a.file}`);
-      const pcm = a.filters ? parseWav(ffmpegToWav(a.file, ["-af", a.filters, "-ar", "48000"])) : decodeAudio(a.file);
-      return { pcm: pcm.channels > 2 ? decodeAudio(a.file) : pcm, source: basename(a.file) };
+      const file = files.read(a.file);
+      if (!existsSync(file)) throw new Error(`no such local file: ${a.file}`);
+      const pcm = a.filters ? parseWav(ffmpegToWav(file, ["-af", a.filters, "-ar", "48000"])) : decodeAudio(file);
+      return { pcm: pcm.channels > 2 ? decodeAudio(file) : pcm, source: basename(a.file) };
     }
     throw new Error("give file or synth");
   };
@@ -619,12 +626,13 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     let list: Item[];
     if (a.pads?.length) list = a.pads as Item[];
     else if (a.folder) {
-      if (!existsSync(a.folder)) return fail(`no such folder: ${a.folder}`);
-      const files = readdirSync(a.folder).filter((f) => AUDIO_EXT.test(f)).sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
-      if (!files.length) return fail(`no audio files in ${a.folder}`);
+      const folder = files.read(a.folder);
+      if (!existsSync(folder)) return fail(`no such folder: ${a.folder}`);
+      const found = readdirSync(folder).filter((f) => AUDIO_EXT.test(f)).sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
+      if (!found.length) return fail(`no audio files in ${a.folder}`);
       const first = parsePadLabel(a.startPad ?? "A1");
-      if (first + files.length > 160) return fail(`${files.length} files from ${padLabel(first)} would run past J16`);
-      list = files.map((f, i) => ({ pad: padLabel(first + i), file: join(a.folder!, f) }));
+      if (first + found.length > 160) return fail(`${found.length} files from ${padLabel(first)} would run past J16`);
+      list = found.map((f, i) => ({ pad: padLabel(first + i), file: join(folder, f) }));
     } else return fail("give pads or folder");
     // Check pads before decoding any audio.
     const seen = new Set<number>();
@@ -863,7 +871,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     }),
     annotations: W,
   }, guarded(session, async ({ path, fromFile, text, base64 }) => {
-    const data = fromFile ? new Uint8Array(readFileSync(fromFile)) : text !== undefined ? new TextEncoder().encode(text) : base64 !== undefined ? new Uint8Array(Buffer.from(base64, "base64")) : null;
+    const data = fromFile ? new Uint8Array(readFileSync(files.read(fromFile))) : text !== undefined ? new TextEncoder().encode(text) : base64 !== undefined ? new Uint8Array(Buffer.from(base64, "base64")) : null;
     if (!data) return fail("give fromFile, text or base64");
     const r = await session.writeFile(path, data);
     return ok({ wrote: r.path, bytes: r.bytes, ...changed(r), ...(r.warnings.length ? { warnings: r.warnings } : {}) });
@@ -887,7 +895,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
   }, guarded(session, async ({ path, saveAs }) => {
     await session.ensure();
     const data = await session.requireClient().readFile(path, 1 << 30);
-    const out = saveAs ?? join(soundsDir(), "..", "downloads", basename(path.replace(/^SD:/, "")));
+    const out = saveAs ? files.write(saveAs) : join(soundsDir(), "..", "downloads", basename(path.replace(/^SD:/, "")));
     mkdirSync(join(out, ".."), { recursive: true });
     writeFileSync(out, data);
     const textual = data.length < 16384 && !data.some((b) => b === 0);
@@ -900,7 +908,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     inputSchema: z.object({ path: z.string().describe("Local file path"), name: z.string().max(64).optional().describe("File name on the card") }),
     annotations: W,
   }, guarded(session, async ({ path, name }) => {
-    const r = await session.importAudio(path, name);
+    const r = await session.importAudio(files.read(path), name ?? basename(path));
     return ok({ wrote: r.wrote, ...changed(r) });
   }));
 
@@ -942,26 +950,18 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   // ---------------------------------------------------------------- context
 
-  server.registerResource("guide", "sp404://guide", {
-    title: "SP-404MKII live connection guide",
-    description: "Pads, events, MIDI mapping, how changes work, DOOM OS notes and limits.",
-    mimeType: "text/markdown",
+  server.registerResource("guide", GUIDE.uri, {
+    title: GUIDE.title,
+    description: GUIDE.description,
+    mimeType: GUIDE.mimeType,
   }, async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: guide(session.firmware) }] }));
 
-  // Starting points, not modes: each is just a first message. The focus goes on its own last line,
-  // so the text reads the same whether a client fills it in, leaves it out, or (OpenCode) passes "$1".
-  const starter = (name: string, title: string, text: string) =>
-    server.registerPrompt(name, {
-      title,
-      description: `${title}, live on the connected SP-404MKII`,
-      argsSchema: z.object({ focus: z.string().optional().describe("Anything specific") }),
-    }, ({ focus }) => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text: focus?.trim() ? `${text}\n\nFocus: ${focus.trim()}` : text } }] }));
-
-  starter("jam", "Jam with me", "Let's jam on my SP-404MKII. Check status and the project's pads, then listen to what I play (events with waitMs) and answer musically with trigger_pads or play_pattern.");
-  starter("coach", "Coach my playing", "Watch me play my SP-404MKII and coach me in real time: long-poll events, use analyze_playing (listenSeconds lets a few bars go by first), and give one short, concrete note at a time.");
-  starter("practice", "Practice drill", "Give me a practice drill on my SP-404MKII. Pick or write a short pattern that suits my pads and level, and play it for me with play_pattern. Then count me in and let me play it to a click (play_pattern with clickPad, countIn and muted) while you listen and score it (compare_playing with listenSeconds). Tell me the one thing to fix, and go again.");
-  starter("teach", "Teach me something", "Teach me a technique on my SP-404MKII (the focus below, if there is one). Demonstrate it on the unit with trigger_pads or play_pattern, then have me try it and check what I played with events and analyze_playing.");
-  starter("produce", "Produce with me", "Help me build a track on my SP-404MKII. Look at the project (pads, patterns, settings), make or load sounds onto pads, shape them with set_pad, chop_pad and effects, write patterns and chains, and audition as we go. Everything can be undone, so try things.");
+  for (const p of PROMPTS)
+    server.registerPrompt(p.name, {
+      title: p.title,
+      description: promptDescription(p),
+      argsSchema: z.object({ focus: z.string().optional().describe(FOCUS) }),
+    }, ({ focus }) => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text: promptText(p, focus) } }] }));
 
   return server;
 }

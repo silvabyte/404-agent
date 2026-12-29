@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 /**
  * 404-agent: a live connection between your SP-404MKII and the agent you already use.
- * `404-agent mcp` serves it over MCP (stdio); the other commands are plumbing for humans.
+ * `404-agent link` serves it through a server (mcp.404agent.dev or your own), `404-agent mcp` straight over stdio.
+ * The other commands are plumbing for humans.
  */
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -23,6 +24,12 @@ import { DeviceUnavailable, loadProject, openDevice, openMidiPort, type Device, 
 import { LiveSession } from "./live/session";
 import { createServer } from "./mcp/server";
 import { localClient } from "./mcp/local";
+import { remoteFiles } from "./mcp/files";
+import { LocalAccount } from "./link/account";
+import { Link } from "./link/link";
+import { askRelease, listen } from "./link/release";
+import { canService, serviceInstalled, startService, stopService } from "./link/service";
+import { DEFAULT_SERVER } from "./server/protocol";
 
 const HELP = `404-agent ${pkg.version}: connect Claude Code (or any MCP client) to a Roland SP-404MKII
 
@@ -30,8 +37,19 @@ Usage: 404-agent <command> [options]
 
 Start here
   doctor                 Find the unit and check access
-  setup [claude|opencode|json]   Print the config that connects your agent
-  mcp                    Run the MCP server (your agent starts it)
+  setup [claude|opencode|app|json]   Connect an agent (app: Claude Desktop, claude.ai and others)
+  link [CODE]            Link this computer's 404, and keep it linked in the background
+  unlink                 Stop that
+  account                Show your account: its agents and computers
+  account code           Get a code to connect from somewhere else
+  account remove NAME    Disconnect an agent or computer
+  account delete         Delete the account
+
+Your own server
+  setup claude --local   No server: your agent starts 404-agent on this computer
+  serve                  Run the server yourself (--port 4404, --host 127.0.0.1, --url https://...)
+  config set server URL  Use it on this computer
+  stats                  Show the server's usage (--days 30, --key KEY)
 
 Scripts
   tools [NAME]           List the tools an agent gets, or show one tool's inputs
@@ -50,7 +68,8 @@ More
   snapshot               Back up the current project (--with-samples to include audio)
   history                List backups
   audition FILE.BIN      Play a pattern file on the unit (--bpm N, --loops N)
-  config set KEY VALUE   Save firmware, port, midi or midiMode (no args: show settings)
+  config set KEY VALUE   Save firmware, port, midi, midiMode or server (no args: show settings)
+  mcp                    The MCP server your agent starts with --local
 
 Options
   --firmware stock|doomos|auto   What the unit runs (default auto)
@@ -58,6 +77,7 @@ Options
   --port PATH            Serial port (default: auto-detect)
   --midi PATH            ALSA raw MIDI device (default: auto-detect)
   --midi-mode A|B        The unit's MIDI Mode setting (default A)
+  --server URL           The server to use (default ${DEFAULT_SERVER})
 
 Every change is saved to ${HOME}/history and can be undone. Firmware files are never written.
 `;
@@ -83,6 +103,14 @@ const { values: flags, positionals } = parseArgs({
     "hash-card": { type: "boolean" },
     json: { type: "boolean" },
     name: { type: "string" },
+    server: { type: "string" },
+    local: { type: "boolean" },
+    foreground: { type: "boolean" },
+    host: { type: "string" },
+    url: { type: "string" },
+    data: { type: "string" },
+    days: { type: "string" },
+    key: { type: "string" },
   },
 });
 
@@ -99,6 +127,22 @@ function die(msg: string): never {
 }
 
 const log = (m: string) => console.error(m);
+
+const server = serverUrl(flags.server ?? process.env.SP404_SERVER ?? config.server ?? DEFAULT_SERVER);
+function serverUrl(text: string): string {
+  try {
+    const u = new URL(text);
+    if (u.protocol === "https:" || u.protocol === "http:") return u.origin;
+  } catch {}
+  die(`"${text}" isn't a server address. It looks like ${DEFAULT_SERVER}`);
+}
+const account = () => new LocalAccount(server, join(HOME, "account.json"));
+
+/** The link holds the 404 while agents use it. Commands that need it take over; the next agent call takes it back. */
+const linkSocket = join(HOME, "link.sock");
+async function takeUnit() {
+  if (!flags.fake && (await askRelease(linkSocket)) === "busy") die("an agent is using the 404 right now. Try again when it's done.");
+}
 
 /** One simulated unit (and history) per firmware mode: a DOOM OS one carries DOOM OS data. */
 function simName(base: string): string {
@@ -118,6 +162,7 @@ const deviceOptions = (serial: DeviceOptions["serial"] = "required"): DeviceOpti
 });
 
 async function withDevice<T>(fn: (d: Device) => Promise<T>, serial: DeviceOptions["serial"] = "required"): Promise<T> {
+  await takeUnit();
   const d = await openDevice(deviceOptions(serial));
   try {
     return await fn(d);
@@ -147,6 +192,7 @@ function historyDir(): string {
 // ---------------------------------------------------------------- commands
 
 async function cmdMcp() {
+  await takeUnit();
   const session = newSession();
   const server = createServer(session, { version: pkg.version, storeDir: () => dir("projects") });
   const transport = new StdioServerTransport();
@@ -169,6 +215,7 @@ async function cmdMcp() {
 }
 
 async function cmdWatch() {
+  await takeUnit();
   const session = newSession();
   await session.start();
   const st = await session.status();
@@ -301,6 +348,7 @@ function cmdChanges() {
 async function cmdUndoRedo(which: "undo" | "redo", n?: string) {
   const steps = n ? Number(n) : 1;
   if (!Number.isInteger(steps) || steps < 1 || steps > 100) die(`${which} takes a count 1-100`);
+  await takeUnit();
   const session = newSession();
   await session.start();
   try {
@@ -332,20 +380,24 @@ function cmdConfig(args: string[]) {
     port: () => true,
     midi: () => true,
     midiMode: (v) => v === "A" || v === "B",
+    server: () => true,
   };
-  if (!allowed[key]?.(value)) die(`can't set ${key}=${value}. Keys: firmware (stock|doomos|auto), port, midi, midiMode (A|B)`);
-  saveConfig({ ...config, [key]: value });
-  console.log(`saved ${key}=${value}`);
+  if (!allowed[key]?.(value)) die(`can't set ${key}=${value}. Keys: firmware (stock|doomos|auto), port, midi, midiMode (A|B), server (URL)`);
+  const saved = key === "server" ? serverUrl(value) : value;
+  saveConfig({ ...config, [key]: saved });
+  console.log(`saved ${key}=${saved}`);
+  if (key === "server") console.log("Now connect your agents to it: 404-agent setup claude");
 }
 
 
 // ---------------------------------------------------------------- scripting and setup
 
 /** An in-process MCP client on a fresh session: what `call` and `tools` run against. */
-async function withTools<T>(fn: (c: Awaited<ReturnType<typeof localClient>>, session: LiveSession) => Promise<T>): Promise<T> {
+async function withTools<T>(fn: (c: Awaited<ReturnType<typeof localClient>>, session: LiveSession) => Promise<T>, needsUnit = true): Promise<T> {
+  if (needsUnit) await takeUnit();
   const session = newSession();
   const server = createServer(session, { version: pkg.version, storeDir: () => dir("projects") });
-  void session.start().catch(() => {});
+  if (needsUnit) void session.start().catch(() => {});
   const client = await localClient(server, pkg.version);
   try {
     return await fn(client, session);
@@ -369,7 +421,7 @@ async function cmdTools(name?: string) {
     const w = Math.max(...tools.map((t) => t.name.length));
     for (const t of tools) console.log(`${t.name.padEnd(w)}  ${t.title ?? ""}`);
     console.log(`\nInputs of one tool: 404-agent tools NAME. Run one: 404-agent call NAME '{...}'`);
-  });
+  }, false);
   process.exit(0);
 }
 
@@ -409,30 +461,161 @@ async function cmdCall(name?: string, rawArgs?: string) {
   process.exit(r.isError ? 1 : 0);
 }
 
-function cmdSetup(client = "claude") {
-  const name = flags.name ?? (flags.fake ? "sp404-sim" : "sp404");
-  const args = [join(import.meta.dir, "cli.ts"), "mcp"];
+/** The options that say which 404 this is, to pass on to a command that runs later. */
+function unitArgs(): string[] {
+  const args: string[] = [];
   if (flags.fake) args.push("--fake", ...(flags["fake-play"] ? ["--fake-play"] : []));
   if (flags.firmware) args.push("--firmware", flags.firmware);
   if (flags["midi-mode"]) args.push("--midi-mode", midiMode);
   for (const k of ["port", "midi"] as const) if (flags[k]) args.push(`--${k}`, flags[k]!);
-  const bun = process.execPath;
-  const q = (s: string) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`);
-  switch (client) {
-    case "claude":
-      console.log(`Run this once:\n\n  claude mcp add -s user ${name} -- ${[bun, ...args].map(q).join(" ")}\n\nThen start claude. Starter prompts: /mcp__${name}__jam, coach, teach, produce.`);
-      return;
-    case "opencode":
+  return args;
+}
+const cli = join(import.meta.dir, "cli.ts");
+const quoted = (args: string[]) => args.map((s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`)).join(" ");
+
+const APPS: Record<string, string> = { claude: "Claude Code", opencode: "OpenCode", json: "MCP app" };
+
+async function cmdSetup(client = "claude") {
+  if (!(client in APPS) && client !== "app") die("setup takes claude, opencode, app or json");
+  const name = flags.name ?? (flags.fake ? "sp404-sim" : "sp404");
+  const print = (o: { claude: string; opencode: unknown; json: unknown }) => {
+    if (client === "claude") console.log(`Run this once:\n\n  ${o.claude}\n\nThen start claude. Starter prompts: /mcp__${name}__produce, jam, teach, practice, coach.`);
+    if (client === "opencode") {
       console.log(`Add this to ~/.config/opencode/opencode.json (or opencode.json in a project):\n`);
-      console.log(JSON.stringify({ $schema: "https://opencode.ai/config.json", mcp: { [name]: { type: "local", command: [bun, ...args], enabled: true } } }, null, 2));
-      console.log(`\nThen start opencode. Starter prompts: /${name}:jam, coach, teach, produce.`);
-      return;
-    case "json":
-      console.log(JSON.stringify({ mcpServers: { [name]: { command: bun, args } } }, null, 2));
-      return;
-    default:
-      die("setup takes claude, opencode or json");
+      console.log(JSON.stringify({ $schema: "https://opencode.ai/config.json", mcp: { [name]: o.opencode } }, null, 2));
+      console.log(`\nThen start opencode. Starter prompts: /${name}:produce, jam, teach, practice, coach.`);
+    }
+    if (client === "json") console.log(JSON.stringify({ mcpServers: { [name]: o.json } }, null, 2));
+  };
+
+  if (flags.local) {
+    if (client === "app") die("for apps on this computer: 404-agent setup json --local");
+    const command = [process.execPath, cli, "mcp", ...unitArgs()];
+    return print({
+      claude: `claude mcp add -s user ${name} -- ${quoted(command)}`,
+      opencode: { type: "local", command, enabled: true },
+      json: { command: command[0], args: command.slice(1) },
+    });
   }
+
+  const a = account();
+  // The JSON is for pasting or piping, so everything else goes to stderr.
+  if ((await a.ensure()).created) log(`Made your account on ${server}.`);
+  keepLinked();
+  const url = `${server}/mcp`;
+  if (client === "app") {
+    console.log(`In your app's settings, add a custom connector with this address:\n\n  ${url}\n\nPress Connect. When it asks for a code, type:\n\n  ${await a.code()}\n\nThe code works once, for 15 minutes.`);
+    return;
+  }
+  const authorization = `Bearer ${await a.agentKey(APPS[client]!)}`;
+  print({
+    claude: `claude mcp add --transport http -s user ${name} ${url} --header "Authorization: ${authorization}"`,
+    opencode: { type: "remote", url, headers: { Authorization: authorization }, oauth: false, enabled: true },
+    json: { type: "http", url, headers: { Authorization: authorization } },
+  });
+}
+
+// ---------------------------------------------------------------- the server side: link, account, serve, stats
+
+/** Start (or restart) the background link, or say how to run it by hand. */
+function keepLinked() {
+  const command = [process.execPath, cli, "link", "--foreground", ...unitArgs(), "--server", server];
+  const byHand = `Keep this running so your agents can reach the 404:\n\n  ${quoted(command)}\n`;
+  if (flags.fake || !canService()) return log(byHand);
+  // systemd starts with a bare environment. The link runs git, ffmpeg and stty, so it needs this PATH.
+  startService(command, { PATH: process.env.PATH ?? "/usr/bin", ...(process.env.SP404_AGENT_HOME ? { SP404_AGENT_HOME: HOME } : {}) });
+  log("This computer is linked. It stays linked in the background.");
+}
+
+async function cmdLink(code?: string) {
+  const a = account();
+  if (flags.foreground) return runLink(a);
+  if (code) {
+    const agents = await a.join(code);
+    console.log(agents.length ? `Linked. ${[...new Set(agents)].join(", ")} can use this 404 now.` : "Linked.");
+  } else if ((await a.ensure()).created) console.log(`Made your account on ${server}. Next: 404-agent setup claude`);
+  keepLinked();
+}
+
+async function runLink(a: LocalAccount) {
+  await a.ensure();
+  if ((await askRelease(linkSocket)) !== "none") die("404-agent is already linked on this computer. To stop it: 404-agent unlink");
+  dir();
+  const session = newSession();
+  const tools = await localClient(createServer(session, { version: pkg.version, storeDir: () => dir("projects"), soundsDir: () => dir("sounds"), files: remoteFiles(HOME) }), pkg.version);
+  const link = new Link({ server, key: () => a.key, session, tools, version: pkg.version, plugged: () => !!flags.fake || findSerialPorts().length > 0, log });
+  const door = listen(linkSocket, () => link.release());
+  const shutdown = async () => {
+    door.stop();
+    await link.stop().catch(() => {});
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  const why = await link.run();
+  if (why) log(why);
+  await shutdown();
+}
+
+function cmdUnlink() {
+  console.log(stopService() ? "Unlinked. Your agents can't reach this 404 until you run 404-agent link." : "This computer wasn't linked in the background.");
+}
+
+async function cmdAccount(op?: string, name?: string) {
+  const a = account();
+  if (!a.key) die(`this computer has no account on ${server} yet. Run: 404-agent setup claude`);
+  if (op === "code") return console.log(`${await a.code()}\n\nWorks once, for 15 minutes. Type it when an app asks, or on another computer: 404-agent link CODE`);
+  if (op === "remove") {
+    if (!name) die("remove needs a name from 404-agent account");
+    for (const k of await a.remove(name)) console.log(`Removed ${k.name}. It can't use this account any more.`);
+    return;
+  }
+  if (op === "delete") {
+    await a.destroy();
+    if (!flags.fake && serviceInstalled()) stopService();
+    return console.log("Deleted your account and its usage counts. Your undo history is still on this computer.");
+  }
+  if (op) die("account takes code, remove NAME or delete");
+  const i = await a.info();
+  console.log(`Account ${i.id} on ${server}\n`);
+  const on = new Map(i.computers.map((c) => [c.keyId, c]));
+  for (const k of i.keys.filter((x) => x.kind === "computer")) {
+    const c = on.get(k.id);
+    console.log(`  computer  ${k.name.padEnd(24)} ${c ? (c.unit.connected ? "linked, 404 plugged in" : "linked, no 404 plugged in") : "offline"}${k.id === i.me ? " (this one)" : ""}`);
+  }
+  for (const k of i.keys.filter((x) => x.kind !== "computer")) console.log(`  ${k.kind.padEnd(8)}  ${k.name.padEnd(24)} last used ${k.lastUsedAt ? new Date(k.lastUsedAt).toISOString().slice(0, 10) : "never"}  ${k.id.slice(0, 6)}`);
+}
+
+async function cmdServe() {
+  const { serve } = await import("./server/host");
+  const port = Number(flags.port ?? 4404), data = flags.data ?? dir("server");
+  if (!Number.isInteger(port) || port < 0 || port > 65535) die("--port must be a number");
+  const publicUrl = flags.url ? serverUrl(flags.url) : undefined;
+  const s = serve({ port, hostname: flags.host ?? "127.0.0.1", dir: data, version: pkg.version, publicUrl, statsKey: process.env.STATS_KEY });
+  const url = publicUrl ?? s.url;
+  console.log(`404-agent server: ${url}\n\nOn the computer with the 404:\n\n  404-agent config set server ${url}\n  404-agent setup claude\n\nUsage: ${url}/stats (password in ${process.env.STATS_KEY ? "STATS_KEY" : join(data, "stats-key")})\nAccounts are kept in ${data}. Ctrl-C stops it.`);
+  const stop = async () => { await s.stop(); process.exit(0); };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+}
+
+async function cmdStats() {
+  const file = join(HOME, "stats-key");
+  const key = flags.key ?? process.env.STATS_KEY ?? (existsSync(file) ? readFileSync(file, "utf8").trim() : null);
+  if (!key) die(`stats need the server's stats key. Pass --key, or save it in ${file}`);
+  const r = await fetch(`${server}/stats.json?days=${encodeURIComponent(flags.days ?? "30")}`, { headers: { authorization: `Basic ${btoa(`stats:${key}`)}` } });
+  if (!r.ok) die(r.status === 401 ? "that stats key is wrong" : `${server} answered ${r.status}`);
+  const s = (await r.json()) as import("./server/directory").Report;
+  if (flags.json) return console.log(JSON.stringify(s, null, 2));
+  const t = s.totals;
+  console.log(`${server}, last ${s.daily.length} days\n`);
+  console.log(`  ${t.active7} accounts active this week, ${t.active30} in 30 days`);
+  console.log(`  ${t.accounts} accounts made, ${t.linked} linked a computer, ${t.used} used a tool`);
+  console.log(`  ${t.calls} tool calls, all time\n`);
+  for (const c of s.clients) console.log(`  ${c.client.padEnd(24)} ${c.accounts} accounts, ${c.connects} connections, ${c.calls} calls`);
+  if (s.tools.length) console.log("");
+  for (const x of s.tools.slice(0, 15)) console.log(`  ${x.tool.padEnd(24)} ${x.calls} calls, ${x.errors} errors`);
+  console.log(`\nCharts: ${server}/stats`);
 }
 
 const [cmd, ...rest] = positionals;
@@ -468,6 +651,11 @@ const commands: Record<string, () => Promise<void> | void> = {
   tools: () => cmdTools(rest[0]),
   call: () => cmdCall(rest[0], rest[1]),
   setup: () => cmdSetup(rest[0]),
+  link: () => cmdLink(rest[0]),
+  unlink: cmdUnlink,
+  account: () => cmdAccount(rest[0], rest[1]),
+  serve: cmdServe,
+  stats: cmdStats,
   "sim-reset": cmdSimReset,
 };
 
