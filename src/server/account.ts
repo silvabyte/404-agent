@@ -119,6 +119,7 @@ export class Account {
     const rows = this.sql.all<KeyRow>(`SELECT ${COLUMNS} FROM keys WHERE id = ? OR lower(name) = lower(?)`, idOrName, idOrName);
     for (const k of rows) {
       this.sql.all("DELETE FROM keys WHERE id = ?", k.id);
+      this.sql.all("DELETE FROM meta WHERE key = ?", `app:${k.id}`);
       for (const s of this.sockets()) if (s.state.keyId === k.id) s.close(CLOSED.revoked, "removed from the account");
     }
     return rows.map(info);
@@ -160,6 +161,12 @@ export class Account {
   }
 
   // ---------------------------------------------------------------- the relay
+
+  /** The app a key was last used from ("claude-code"), as it named itself when it connected. */
+  setApp(keyId: string, app: string): void {
+    this.sql.all("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", `app:${keyId}`, app);
+  }
+  app(keyId: string): string | null { return this.meta(`app:${keyId}`); }
 
   /** A computer dialled in. The same computer's older socket (a dropped connection) is closed. */
   opened(socket: LinkSocket): void {

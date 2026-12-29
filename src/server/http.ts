@@ -75,7 +75,9 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
 const problem = (status: number, error: string, headers?: Record<string, string>) => json(status, { error }, headers);
 const html = (status: number, body: string, headers: Record<string, string> = {}) =>
   new Response(body, { status, headers: {
-    "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-frame-options": "DENY", "x-content-type-options": "nosniff", "referrer-policy": "same-origin",
+    "content-type": "text/html; charset=utf-8",
+    // no-transform: Cloudflare shouldn't add its analytics script to these.
+    "cache-control": "no-store, no-transform", "x-frame-options": "DENY", "x-content-type-options": "nosniff", "referrer-policy": "same-origin",
     "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'", ...headers,
   } });
 
