@@ -4,6 +4,7 @@
  */
 import { DurableObject, type CfSocket, type DurableObjectState } from "cloudflare:workers";
 import pkg from "../../package.json" with { type: "json" };
+import { ownerOnly, type Gate } from "./access";
 import { Account, type Auth, type Grant, type KeyInfo, type KeyKind, type KeyRow } from "./account";
 import { Directory, type Call, type Code, type CodeMaker, type Report } from "./directory";
 import { handle, type AccountApi, type Who } from "./http";
@@ -23,6 +24,11 @@ interface Env {
   LIMIT_CALLS: RateLimit;
   STATS_KEY?: string;
   PUBLIC_URL?: string;
+  /** The owner's dashboard: its hostname, and who Cloudflare Access must say is asking. */
+  DASHBOARD_HOST?: string;
+  ACCESS_TEAM?: string;
+  ACCESS_AUD?: string;
+  OWNER_EMAIL?: string;
 }
 
 const sqlOf = (ctx: DurableObjectState): Sql => ({ all: <T>(q: string, ...p: SqlValue[]) => ctx.storage.sql.exec(q, ...p).toArray() as T[] });
@@ -111,6 +117,9 @@ export class DirectoryObject extends DurableObject<Env> implements RelayDirector
   report(days: number): Report { return this.directory.report(days); }
 }
 
+/** Kept between requests, so Access's public keys are fetched now and then instead of every time. */
+let gate: Gate | undefined;
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const origin = env.PUBLIC_URL?.replace(/\/$/, "") || new URL(request.url).origin;
@@ -135,6 +144,7 @@ export default {
         allow: async (rule, key) => (await (rule === "accounts" ? env.LIMIT_ACCOUNTS : env.LIMIT_CALLS).limit({ key })).success,
         version: pkg.version,
         statsKey: env.STATS_KEY,
+        dashboard: env.DASHBOARD_HOST ? { host: env.DASHBOARD_HOST, allowed: (gate ??= ownerOnly({ team: env.ACCESS_TEAM, audience: env.ACCESS_AUD, email: env.OWNER_EMAIL })) } : undefined,
         publicUrl: env.PUBLIC_URL,
         ip: request.headers.get("cf-connecting-ip") ?? "local",
       }))!;

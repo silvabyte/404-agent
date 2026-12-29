@@ -10,11 +10,14 @@
  *   POST /v1/link              use such a code from a computer
  *   GET /v1/computer           a computer's WebSocket
  *   /stats, /stats.json        usage (password: the server's STATS_KEY)
+ *
+ * The owner's dashboard has a hostname to itself (Backend.dashboard). None of the above is there, and it is nowhere else.
  */
+import type { Gate } from "./access";
 import type { Auth, Grant, KeyInfo, KeyKind, KeyRow } from "./account";
 import type { Code, CodeMaker, Report } from "./directory";
 import { pkceMatches, readAuthorize, redirectWith, register, resourceMetadata, serverMetadata } from "./oauth";
-import { connectPage, homePage, problemPage, statsPage } from "./pages";
+import { connectPage, dashboardPage, homePage, problemPage, statsPage } from "./pages";
 import { bearerAccount, newBearer, newCode, newId, PUBLIC_KEY, readCode, readSigned, sha256, type SignedRequest } from "./signing";
 import type { LinkState } from "./store";
 
@@ -59,6 +62,7 @@ export interface Backend {
   allow(rule: "accounts" | "calls", key: string): Later<boolean>;
   version: string;
   statsKey?: string;
+  dashboard?: { host: string; allowed: Gate };
   /** The public address, when the request doesn't show it (behind a proxy). */
   publicUrl?: string;
   ip: string;
@@ -157,6 +161,7 @@ export async function handle(request: Request, b: Backend): Promise<Response | u
   const origin = b.publicUrl?.replace(/\/$/, "") || url.origin;
   const path = url.pathname.replace(/(.)\/$/, "$1"), method = request.method;
 
+  if (b.dashboard && url.hostname === b.dashboard.host) return dashboard(request, b, path, b.dashboard.allowed);
   if (method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   if (path === "/") {
     if (method === "POST") return problem(404, `The MCP address is ${origin}/mcp`);
@@ -340,6 +345,16 @@ async function consent(request: Request, b: Backend, q: URLSearchParams, trouble
   if (ask.state !== null) hidden.state = ask.state;
   const goesTo = to.protocol === "http:" ? "the app on this computer" : to.host || to.protocol.replace(":", "");
   return html(trouble ? 400 : 200, connectPage({ app: ask.client.name, goesTo, hidden, known: !!(await browser(b, request)), problem: trouble }));
+}
+
+async function dashboard(request: Request, b: Backend, path: string, allowed: Gate): Promise<Response> {
+  const headers = { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" };
+  if (!(await allowed(request))) return new Response("This page is private.\n", { status: 403, headers });
+  if (path !== "/" || request.method !== "GET") return new Response("Nothing here.\n", { status: 404, headers });
+  const nonce = newId();
+  return html(200, dashboardPage(await b.directory.report(30), nonce), {
+    "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`,
+  });
 }
 
 async function stats(request: Request, b: Backend, url: URL, path: string): Promise<Response> {
