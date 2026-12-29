@@ -88,9 +88,9 @@ try {
   await agent.client.close();
   await app.client.close();
   if (process.env.STATS_KEY) {
-    // This account's own line: the totals move with everybody else.
-    const mine = (await stats()).accounts.find((a) => a.id === key.split("_")[1]);
-    ok("the stats count it", mine && mine.calls >= 6, mine ?? "not in the stats");
+    // This account's own line: the totals move with everybody else. The server counts a call after it answers, so the
+    // last ones can take a moment.
+    await until("the stats count every call", async () => (await stats()).accounts.find((a) => a.id === key.split("_")[1])?.calls === 6);
   }
 } finally {
   link?.kill();
