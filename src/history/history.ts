@@ -12,7 +12,6 @@
  * Undo writes the "before" contents back to the unit; redo writes the "after" contents.
  * Undo and redo are themselves committed, so `git log` is the complete record.
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Cause, Effect, Exit, Semaphore } from "effect";
@@ -54,8 +53,10 @@ export class History {
 
   constructor(readonly dir: string, private io: UnitIO) {}
 
-  private git(args: string[], input?: string) {
-    return spawnSync("git", ["-C", this.dir, "-c", "user.name=404-agent", "-c", "user.email=404-agent@localhost", "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "buffer", input, maxBuffer: 1 << 30 });
+  /** In a session of its own: Ctrl-C reaches every program in the terminal's, and this one has a change to record. */
+  private git(args: string[]) {
+    const r = Bun.spawnSync(["git", "-C", this.dir, "-c", "user.name=404-agent", "-c", "user.email=404-agent@localhost", "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
+    return { status: r.exitCode, stdout: r.stdout, stderr: r.stderr };
   }
 
   private gitText(args: string[]): string {
@@ -152,7 +153,8 @@ export class History {
   /**
    * Make a change to the unit under version control. `keys` must cover everything `apply`
    * can touch. If `apply` fails part-way, whatever it did change is still recorded (and can
-   * be undone) before the error is passed on.
+   * be undone) before the error is passed on. So is a change that can't be read back because
+   * the cable came out: the unit may have it, and undo must not skip to the change before.
    */
   change<R, E>(label: string, keys: string[], apply: Effect.Effect<R, E>): Effect.Effect<{ result: R; change: ChangeInfo }, E | UnitError> {
     return this.serial(Effect.gen({ self: this }, function* () {
@@ -172,15 +174,15 @@ export class History {
         return { drift, before: this.head() };
       });
       const applied = yield* Effect.exit(apply);
-      if (Exit.isFailure(applied)) {
-        yield* Effect.ignore(this.capture(uniq));
+      const readBack = yield* Effect.exit(this.capture(uniq));
+      if (Exit.isFailure(applied) || Exit.isFailure(readBack)) {
+        const cause: Cause.Cause<E | UnitError> = Exit.isFailure(applied) ? applied.cause : (readBack as Exit.Failure<void, UnitError>).cause;
         yield* attempt(() => {
-          const partial = this.commit(`partial: ${label} (failed: ${messageOf(Cause.squash(applied.cause))})`);
-          if (partial.changed.length) this.push({ label: `${label} (failed part-way)`, keys: uniq, before, after: partial.commit });
+          const partial = this.commit(`partial: ${label} (failed: ${messageOf(Cause.squash(cause))})`);
+          if (partial.changed.length || Exit.isFailure(readBack)) this.push({ label: `${label} (failed part-way)`, keys: uniq, before, after: partial.commit });
         });
-        return yield* Effect.failCause(applied.cause);
+        return yield* Effect.failCause(cause);
       }
-      yield* this.capture(uniq);
       return yield* attempt(() => {
         const id = this.loadStacks().nextId;
         const { commit, changed } = this.commit(`${label}\n\n404-agent change #${id}`, true);

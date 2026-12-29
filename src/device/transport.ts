@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { closeSync, createReadStream, existsSync, openSync, readdirSync, readFileSync, realpathSync, writeSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { Data, Effect, type Scope } from "effect";
 import { messageOf } from "../errors";
+import { openPort } from "./port";
 
 /** A byte pipe to the unit (or a simulated one). */
 export interface Transport {
@@ -37,29 +38,7 @@ export class SerialOpenError extends Data.TaggedError("SerialOpenError")<{ reado
 function serialPort(path: string): Transport {
   const r = spawnSync("stty", ["-F", path, "921600", "raw", "-echo", "cs8", "-cstopb", "-parenb", "-crtscts", "hupcl"], { encoding: "utf8" });
   if (r.status !== 0) throw new Error(`stty failed on ${path}: ${r.stderr || r.error?.message}`);
-  const fd = openSync(path, "r+");
-  const stream = createReadStream("", { fd, highWaterMark: 64 * 1024, autoClose: false });
-  const listeners: Array<(b: Uint8Array) => void> = [];
-  let lost: ((why: string) => void) | undefined;
-  stream.on("data", (chunk) => {
-    const b = typeof chunk === "string" ? new TextEncoder().encode(chunk) : new Uint8Array(chunk);
-    for (const l of listeners) l(b);
-  });
-  stream.on("error", (e) => lost?.(e.message));
-  stream.on("end", () => lost?.("the port closed"));
-  return {
-    write: (bytes) => {
-      let off = 0;
-      while (off < bytes.length) off += writeSync(fd, bytes, off, bytes.length - off);
-    },
-    onData: (cb) => { listeners.push(cb); },
-    onLost: (cb) => { lost = cb; },
-    close: async () => {
-      lost = undefined;
-      stream.destroy();
-      try { closeSync(fd); } catch {}
-    },
-  };
+  return openPort(path);
 }
 
 export interface FoundSerial { path: string; product: string }

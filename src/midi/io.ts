@@ -2,8 +2,9 @@
  * MIDI ports without native dependencies: Linux ALSA rawmidi character devices
  * (/dev/snd/midiC<card>D<dev>). The unit's class-compliant USB MIDI shows up as one.
  */
-import { closeSync, createReadStream, existsSync, openSync, readdirSync, readFileSync, writeSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { Data, Effect, type Scope } from "effect";
+import { openPort } from "../device/port";
 import { messageOf } from "../errors";
 
 export interface MidiPort {
@@ -51,23 +52,8 @@ export const openRawMidi = (path: string): Effect.Effect<MidiPort, MidiOpenError
   );
 
 function rawMidi(path: string): MidiPort {
-  const fd = openSync(path, "r+");
-  const listeners: Array<(b: Uint8Array) => void> = [];
-  let lost: ((why: string) => void) | undefined;
-  const stream = createReadStream("", { fd, autoClose: false, highWaterMark: 256 });
-  stream.on("data", (c) => {
-    const b = typeof c === "string" ? new TextEncoder().encode(c) : new Uint8Array(c);
-    for (const l of listeners) l(b);
-  });
-  stream.on("error", (e) => lost?.(e.message));
-  stream.on("end", () => lost?.("the port closed"));
-  return {
-    name: path,
-    onMessage: (cb) => { listeners.push(cb); },
-    onLost: (cb) => { lost = cb; },
-    send: (b) => { writeSync(fd, b); },
-    close: async () => { lost = undefined; stream.destroy(); try { closeSync(fd); } catch {} },
-  };
+  const port = openPort(path);
+  return { name: path, onMessage: port.onData, onLost: port.onLost, send: port.write, close: port.close };
 }
 
 /** What to do when opening the rawmidi device fails. */

@@ -89,6 +89,8 @@ export class LiveSession {
   private fakeUnit: FakeSp404 | null = null;
   private lastAttempt = 0;
   private connecting: Deferred.Deferred<void> | null = null;
+  /** Opening waits until closing is done (it takes seconds on a real unit): two links on one port steal each other's replies. */
+  private ports = Semaphore.makeUnsafe(1);
   private clockTicks: number[] = [];
   private clockStart: number | undefined;
   private lastSel: { project: number; bank: number } | null = null;
@@ -161,11 +163,11 @@ export class LiveSession {
   private readonly log = (m: string) => this.opts.log?.(m);
 
   private doConnect(): Effect.Effect<void> {
-    return Effect.gen({ self: this }, function* () {
+    return this.ports.withPermit(Effect.gen({ self: this }, function* () {
       this.lastAttempt = Date.now();
       if (!this.client) yield* this.connectSerial();
       if (!this.midi) yield* this.connectMidi();
-    });
+    }));
   }
 
   /** Open something in a scope of its own, which is closed again if that fails. */
@@ -748,12 +750,14 @@ export class LiveSession {
     return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
       if (this.connecting) yield* Deferred.await(this.connecting);
       yield* this.history.settled();
-      this.fake?.stopPlayer();
-      yield* this.stop();
-      yield* Effect.forEach([...this.releasing], Fiber.await, { discard: true });
-      const open = [this.midiPort, this.serial];
-      this.midiPort = this.serial = null;
-      for (const o of open) if (o) yield* Scope.close(o.scope, Exit.void);
+      yield* this.ports.withPermit(Effect.gen({ self: this }, function* () {
+        this.fake?.stopPlayer();
+        yield* this.stop();
+        yield* Effect.forEach([...this.releasing], Fiber.await, { discard: true });
+        const open = [this.midiPort, this.serial];
+        this.midiPort = this.serial = null;
+        for (const o of open) if (o) yield* Scope.close(o.scope, Exit.void);
+      }));
     }));
   }
 }

@@ -1,6 +1,6 @@
 /** End-to-end: run the CLI against the simulated unit (--fake), including the MCP server over real stdio. */
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
@@ -184,6 +184,19 @@ describe("cli --fake", () => {
     expect(run(["redo", "2", "--fake"], h).out).toContain("nothing to redo");
     expect(run(["undo", "0", "--fake"], h).code).toBe(1);
   }, 15000);
+
+  test("Ctrl-C while a change is being recorded: it's still on the undo stack", async () => {
+    // A terminal sends Ctrl-C to every program in it, git too. This git is slow, so there's time to press it.
+    const home = mkdtempSync(join(tmpdir(), "404-agent-")), bin = mkdtempSync(join(tmpdir(), "404-agent-bin-")), recording = join(home, "recording");
+    writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *"404-agent change #"*) touch "${recording}"; sleep 1;; esac\nexec "${Bun.which("git")}" "$@"\n`, { mode: 0o755 });
+    const p = Bun.spawn(["bun", CLI, "call", "set_pad", '{"pad":"A1","settings":{"level":50}}', "--fake"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SP404_AGENT_HOME: home }, stdout: "ignore", stderr: "ignore", detached: true });
+    for (let i = 0; i < 200 && !existsSync(recording); i++) await Bun.sleep(50);
+    process.kill(-p.pid, "SIGINT");
+    expect(await p.exited).toBe(130);
+    expect(run(["call", "read_pad", '{"pad":"A1"}', "--fake"], home).out).toContain('"level":50');
+    expect(run(["undo", "--fake"], home).out).toContain("undid #1: set level on pad A1");
+    expect(run(["call", "read_pad", '{"pad":"A1"}', "--fake"], home).out).toContain('"level":127');
+  }, 20000);
 
   test("the write flags are gone", () => {
     const r = run(["mcp", "--fake", "--allow-writes"], home);

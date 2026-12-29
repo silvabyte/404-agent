@@ -586,6 +586,28 @@ describe("mcp server", () => {
     expect((await call("read_pad", { pad: "A1" })).data.level).toBe(127);
   }, 15000);
 
+  test("the cable comes out in the middle of a change: undo takes back that change, not the one before", async () => {
+    const { call, session } = await connect();
+    const path = "SD:IMPORT/notes.txt", unit = session.fake!, writes = unit.writesSeen;
+    await call("write_file", { path, text: "first" });
+    // The unit has just emptied the file to write it again.
+    writes.push = (...w) => { unit.unplug(); return Array.prototype.push.apply(writes, w); };
+    expect((await call("write_file", { path, text: "second" })).isError).toBe(true);
+    writes.push = Array.prototype.push;
+    for (let i = 0; i < 50 && (await call("status")).data.connection.serial === null; i++) await Bun.sleep(100);
+    expect((await call("read_file", { path })).text).not.toContain("first");
+    await call("undo");
+    expect((await call("read_file", { path })).text).toContain("first");
+  }, 15000);
+
+  test("an agent that calls while the 404 is being let go of gets it back", async () => {
+    const { call, session } = await connect();
+    const closing = run(session.close()), opening = run(session.start());
+    expect((await call("status")).data.unit).toMatchObject({ project: 1, selectedPad: "A1" });
+    await Promise.all([closing, opening]);
+    expect((await call("read_pad", { pad: "A1" })).data.name).toBe("KICK DUSTY");
+  });
+
   test("without a unit the server still runs and says what's missing", async () => {
     const { call } = await connect({ fake: false });
     const st = (await call("status")).data;
