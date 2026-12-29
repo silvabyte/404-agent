@@ -61,7 +61,8 @@ jobs:
         working-directory: server
       - name: Run it locally and use it like a person would
         run: |
-          echo "STATS_KEY=ci" > server/.dev.vars
+          printf '%s\n' STATS_KEY=ci DASHBOARD_HOST=127.0.0.1 ACCESS_TEAM=http://127.0.0.1:8788 ACCESS_AUD=ci OWNER_EMAIL=owner@example.test > server/.dev.vars
           (cd server && bunx wrangler dev --port 8787 &)
           for i in $(seq 60); do curl -sf http://localhost:8787/health && break; sleep 1; done
           STATS_KEY=ci bun server/smoke.ts http://localhost:8787
+          bun server/dashboard.ts

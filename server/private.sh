@@ -16,10 +16,15 @@ for server in "$@"; do
     ask "made-up sign-in" "$server$path" 401 -H 'cf-access-jwt-assertion: a.b.c'
   done
 done
+signin() { # what, url, curl arguments. Access must send them to its sign-in page.
+  local what=$1 url=$2 got; shift 2
+  got=$(curl -s -m 20 -o /dev/null -w '%{http_code} %{redirect_url}' "$@" "$url")
+  if [[ $got =~ ^302\ https://[a-z0-9-]+\.cloudflareaccess\.com/cdn-cgi/access/login/ ]]; then echo "ok  302 $url goes to the sign-in page ($what)"; else echo "FAILED: $url gave ${got%%\?*}, not the sign-in page ($what)"; bad=1; fi
+}
 if [ -n "${DASHBOARD:-}" ]; then
   for path in / /stats /stats.json /health; do
-    ask "no sign-in" "$DASHBOARD$path" '302|403'
-    ask "made-up sign-in" "$DASHBOARD$path" '302|403' -H 'cf-access-jwt-assertion: a.b.c' -H 'cookie: CF_Authorization=a.b.c'
+    signin "no sign-in" "$DASHBOARD$path"
+    signin "made-up sign-in" "$DASHBOARD$path" -H 'cf-access-jwt-assertion: a.b.c' -H 'cookie: CF_Authorization=a.b.c'
   done
 fi
 exit $bad
