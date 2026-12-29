@@ -9,6 +9,8 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+- Connecting while the hosted server is being updated works the first time.
+
 ## 0.5.0 (2026-12-29)
 
 ### Hosted server

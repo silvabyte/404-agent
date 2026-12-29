@@ -8,6 +8,7 @@ import { Account, type Auth, type Grant, type KeyInfo, type KeyKind, type KeyRow
 import { Directory, type Call, type Code, type CodeMaker, type Report } from "./directory";
 import { handle, type AccountApi, type Who } from "./http";
 import { serveMcp, type RelayDirectory } from "./relay";
+import { retrying } from "./retry";
 import type { SignedRequest } from "./signing";
 import type { LinkSocket, LinkState, Sql, SqlValue } from "./store";
 
@@ -29,6 +30,8 @@ const directoryOf = (env: Env) => env.DIRECTORY.get(env.DIRECTORY.idFromName("di
 
 const WHO = "x-404-who", ORIGIN = "x-404-origin";
 const OPEN = 1;
+/** A signature is good once, so a second try would be refused as a replay. */
+const SIGNED = new Set(["authSigned"]);
 
 export class AccountObject extends DurableObject<Env> {
   private account: Account;
@@ -122,11 +125,13 @@ export default {
     try {
       return (await handle(request, {
         account: (id) => {
-          const stub = env.ACCOUNTS.get(env.ACCOUNTS.idFromName(id)) as Omit<AccountApi, "mcp" | "connect"> & { fetch(r: Request): Promise<Response> };
-          const forward = (r: Request, who: Who) => stub.fetch(pass(r, who));
-          return new Proxy(stub, { get: (t, k) => (k === "mcp" || k === "connect" ? forward : (...a: unknown[]) => (t as any)[k](...a)) }) as unknown as AccountApi;
+          type Stub = Omit<AccountApi, "mcp" | "connect"> & { fetch(r: Request): Promise<Response> };
+          const stub = () => env.ACCOUNTS.get(env.ACCOUNTS.idFromName(id)) as Stub;
+          const calls = retrying(stub, SIGNED);
+          const forward = (r: Request, who: Who) => stub().fetch(pass(r, who));
+          return new Proxy(calls, { get: (t, k) => (k === "mcp" || k === "connect" ? forward : (t as any)[k]) }) as unknown as AccountApi;
         },
-        directory: directoryOf(env),
+        directory: retrying(() => directoryOf(env)),
         allow: async (rule, key) => (await (rule === "accounts" ? env.LIMIT_ACCOUNTS : env.LIMIT_CALLS).limit({ key })).success,
         version: pkg.version,
         statsKey: env.STATS_KEY,
