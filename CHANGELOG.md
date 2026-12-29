@@ -9,6 +9,14 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.5.3 (2026-12-29)
+
+### Server
+- A private dashboard that says if anyone is using it ([82053f4](https://github.com/silvabyte/404-agent/commit/82053f4762bc4afb075187b5cef82d06c668170c))
+- Check the dashboard's sign-in for real ([e3955d1](https://github.com/silvabyte/404-agent/commit/e3955d1fe14730e7df392b8aefec425cf06aa3fc))
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.5.2...v0.5.3
+
 ## 0.5.2 (2026-12-29)
 
 - A new computer signs up correctly even if the hosted server is updated at that moment.
