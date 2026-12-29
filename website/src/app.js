@@ -96,13 +96,18 @@ soundBtn.addEventListener("click", () => {
   if (on) audio.play("rim");
 });
 
-// ------------------------------------------------------------------ the glyph: a boom bap on 16 pads
+// ------------------------------------------------------------------ the glyph: a tiny unit that plays a boom bap
 
 (() => {
   const g = $("#glyph");
-  const cells = Array.from({ length: 16 }, () => g.appendChild(document.createElement("i")));
-  if (still) { [12, 5, 2].forEach((i) => cells[i].classList.add("lit")); return; }
-  // pads 13 (kick), 14 (snare), 1-4 (hats) lit on the hit, like the unit's pads
+  // The screen: a fixed waveform, the same one as the favicon.
+  const bars = [1, 2.4, 1.4, 3.2, 1, 2, 3.4, 1.2, 2.6, 1, 1.8, 3, 1, 2.2, 1.4, 2.8, 1];
+  $(".scr", g).innerHTML = bars.map((b, i) => `<rect x="${1.2 + i * 2.5}" y="${6 - b * 1.4}" width="1.3" height="${b * 2.8}"/>`).join("");
+  const pads = $(".gp", g);
+  const cells = Array.from({ length: 16 }, () => pads.appendChild(document.createElement("i")));
+  cells[0].classList.add("sel");
+  if (still) return;
+  // pads 13 (kick), 14 (snare), 1-4 (hats) light on the hit, like the unit's pads
   const seq = [[12, 0], null, [3], null, [13, 1], null, [3], [12], [3], null, [12, 2], null, [13, 3], null, [3], [9]];
   let step = 0;
   setInterval(() => {
@@ -227,15 +232,17 @@ function paintSteps(cx, w, h, rows) {
 const P = (sound, label, extra = {}) => ({ sound, label, ...extra });
 const BANK_A = () => [P("hat", "hat"), P("hat", "open hat", { v: 0.7 }), P("perc", "perc"), P("rim", "rim"), {}, P("clap", "clap"), {}, {}, P("keys", "keys", { arg: 220 }), P("keys", "keys", { arg: 262 }), {}, {}, P("kick", "kick"), P("snare", "snare"), P("snare", "ghost", { v: 0.35 }), {}];
 
+// Each step is what the assistant does, in plain words, and what came back.
 const SCENES = {
   chop: {
+    agent: "claude desktop",
     bank: "B",
     pads: () => [P("slice", "dusty loop", { arg: 0, sel: true }), ...Array.from({ length: 15 }, () => ({}))],
     lcd: ["b1 dusty-loop-92", ""],
     you: "chop the loop on B1 at the hits into 8.",
     steps: [
-      { tool: "analyze_sample", args: "B1", res: "8 strong transients, loop tempo about 92 bpm", fx: () => { unit.lcdText("b1 dusty-loop-92", "92 bpm"); unit.drawWave((c, w, h) => paintWave(c, w, h)); } },
-      { tool: "chop_pad", args: "B1, 8 slices, at the hits", res: "change #12 saved", fx: async (live) => {
+      { did: "looked at the loop on B1", res: "8 hits, about 92 bpm", fx: () => { unit.lcdText("b1 dusty-loop-92", "92 bpm"); unit.drawWave((c, w, h) => paintWave(c, w, h)); } },
+      { did: "chopped B1 into 8 at the hits", saved: 12, fx: async (live) => {
         unit.lcdText("b1 chop 8", "cut at the hits");
         for (let n = 1; n <= 8; n++) { if (!live()) return; unit.drawWave((c, w, h) => paintWave(c, w, h, { chops: n })); audio.play("slice", { arg: n - 1, v: 0.7 }); unit.hit(0); await sleep(220); }
         unit.saved("#12 saved");
@@ -244,52 +251,56 @@ const SCENES = {
     reply: "B1 is cut into 8 at the hits. rather have even slices? say so, or undo.",
   },
   sound: {
+    agent: "claude code",
     bank: "A",
     pads: BANK_A,
     lcd: ["project 1", "92 bpm"],
     you: "make a dusty 808 kick on A5 and tune it down two semitones.",
     steps: [
-      { tool: "make_sound", args: "sine 150\u219246 Hz, noise click, saturate", res: "kick-dusty.wav, 0.8 s", fx: () => { unit.lcdText("make sound", "kick-dusty.wav"); unit.drawWave((c, w, h) => paintEnv(c, w, h)); } },
-      { tool: "load_sample", args: "A5 \u2190 kick-dusty.wav", res: "change #13 saved", fx: () => { unit.set(4, P("kick", "kick-dusty", { fresh: true, sel: true })); unit.lcdText("a5 kick-dusty", "loaded"); unit.hit(4); unit.saved("#13 saved"); } },
-      { tool: "set_pad", args: "A5, pitch -2", res: "change #14 saved", fx: () => { unit.set(4, { arg: -2 }); unit.lcdText("a5 kick-dusty", "pitch -2"); unit.drawWave((c, w, h) => paintEnv(c, w, h, 0.5)); unit.hit(4); unit.saved("#14 saved"); } },
+      { did: "made a kick", res: "a sine sweep, a click of noise, a little drive", fx: () => { unit.lcdText("make sound", "kick-dusty.wav"); unit.drawWave((c, w, h) => paintEnv(c, w, h)); } },
+      { did: "loaded it onto A5", saved: 13, fx: () => { unit.set(4, P("kick", "kick-dusty", { fresh: true, sel: true })); unit.lcdText("a5 kick-dusty", "loaded"); unit.hit(4); unit.saved("#13 saved"); } },
+      { did: "set A5's pitch to -2", saved: 14, fx: () => { unit.set(4, { arg: -2 }); unit.lcdText("a5 kick-dusty", "pitch -2"); unit.drawWave((c, w, h) => paintEnv(c, w, h, 0.5)); unit.hit(4); unit.saved("#14 saved"); } },
     ],
     reply: "A5 has a dusty 808, two semitones down. hit it.",
   },
   pattern: {
+    agent: "opencode",
     bank: "A",
     pads: BANK_A,
     lcd: ["pattern a1", "92 bpm"],
-    you: "write a half-time variation of pattern A1 and play it.",
+    you: "write a half-time version of pattern A1 and play it.",
     steps: [
-      { tool: "read_pattern", args: "A1", res: "1 bar: kick, snare, hats", fx: () => { unit.lcdText("pattern a1", ""); unit.drawWave((c, w, h) => paintSteps(c, w, h, PAT_A1)); } },
-      { tool: "write_pattern", args: "A2, half-time", res: "change #15 saved", fx: () => { unit.lcdText("pattern a2", "half-time"); unit.drawWave((c, w, h) => paintSteps(c, w, h, PAT_A2)); unit.saved("#15 saved"); } },
-      { tool: "play_pattern", args: "A2, 2 loops", res: "playing on the unit", fx: () => playOnUnit(PAT_A2, 2) },
+      { did: "read pattern A1", res: "1 bar: kick, snare, hats", fx: () => { unit.lcdText("pattern a1", ""); unit.drawWave((c, w, h) => paintSteps(c, w, h, PAT_A1)); } },
+      { did: "wrote the half-time version to A2", saved: 15, fx: () => { unit.lcdText("pattern a2", "half-time"); unit.drawWave((c, w, h) => paintSteps(c, w, h, PAT_A2)); unit.saved("#15 saved"); } },
+      { did: "playing A2 on the unit", res: "2 loops", fx: () => playOnUnit(PAT_A2, 2) },
     ],
     reply: "A2 is A1 at half time: snare on 3, kick spread out. want them chained?",
   },
   fx: {
+    agent: "claude code",
     bank: "A",
     pads: BANK_A,
     lcd: ["bus 3", "off"],
     you: "put SX Reverb on bus 3.",
     steps: [
-      { tool: "set_effect", args: "bus3, SX Reverb, on", res: "bus3: SX Reverb (37), on. change #16 saved", fx: () => {
+      { did: "turned on SX Reverb on bus 3", saved: 16, fx: () => {
         unit.lcdText("bus 3  sx reverb", "on");
         unit.drawWave((c, w, h) => paintEnv(c, w, h, 0.9));
         unit.set(13, { sound: "verb" }); unit.hit(13); unit.saved("#16 saved");
       } },
     ],
-    reply: "SX Reverb is on bus 3. the unit can't report effect settings, so undo puts back what I set.",
+    reply: "SX Reverb is on bus 3. hit the snare on A14.",
   },
   kit: {
+    agent: "opencode",
     bank: "C",
     pads: () => Array.from({ length: 16 }, () => ({})),
     lcd: ["bank c", "empty"],
-    you: "load every sample in ~/kits/dusty onto bank C.",
+    you: "load every sample in my dusty kit folder onto bank C.",
     steps: [
-      { tool: "load_kit", args: "~/kits/dusty \u2192 C1", res: "12 samples on C1..C12, one change (#17)", fx: async (live) => {
+      { did: "loaded 12 samples onto C1 to C12", saved: 17, one: true, fx: async (live) => {
         const kit = ["kick", "snare", "hat", "rim", "clap", "perc", "kick", "snare", "keys", "keys", "perc", "hat"];
-        unit.lcdText("load kit", "~/kits/dusty");
+        unit.lcdText("load kit", "dusty");
         for (let i = 0; i < 12; i++) { if (!live()) return; unit.set(i, P(kit[i], kit[i], { fresh: true, arg: kit[i] === "keys" ? 196 + i * 12 : kit[i] === "perc" ? 380 + i * 30 : undefined })); unit.hit(i); await sleep(110); }
         unit.lcdText("bank c", "12 pads"); unit.saved("#17 saved");
       } },
@@ -328,32 +339,87 @@ async function runScene(id) {
   const my = ++sceneToken; playToken++;
   const s = SCENES[id];
   unit.load(s.bank, s.pads()); unit.lcdText(...s.lcd); unit.clearWave(); unit.saved("");
-  log.innerHTML = `<div class="who"><b>you</b> &rarr; your agent</div><div class="you"><span class="txt"></span><span class="caret"></span></div>`;
-  const txt = $(".txt", log);
-  if (still) txt.textContent = s.you;
-  else for (const ch of s.you) { if (my !== sceneToken) return; txt.textContent += ch; await sleep(18 + Math.random() * 24); }
-  await sleep(still ? 0 : 380);
+  log.innerHTML = who(s.agent) + `<div class="you"><span class="txt"></span><span class="caret"></span></div>`;
+  if (!(await typeOut($(".txt", log), s.you, () => my === sceneToken))) return;
   $(".caret", log)?.remove();
   for (const st of s.steps) {
     if (my !== sceneToken) return;
-    const line = document.createElement("div");
-    line.className = "line call";
-    line.innerHTML = `<span class="t">${st.tool}</span> ${esc(st.args)} <span class="r">${esc(st.res)}</span>`;
-    log.appendChild(line); requestAnimationFrame(() => line.classList.add("in"));
+    addLine(log, "call", stepHtml(st));
     await st.fx?.(() => my === sceneToken);
     await sleep(still ? 0 : 700);
   }
   if (my !== sceneToken) return;
-  const r = document.createElement("div"); r.className = "line reply"; r.textContent = s.reply;
-  log.appendChild(r); requestAnimationFrame(() => r.classList.add("in"));
+  addLine(log, "reply", esc(s.reply));
+}
+const who = (agent) => `<div class="who"><b>you</b> &rarr; ${esc(agent)}</div>`;
+const stepHtml = (st) => `${esc(st.did)}` + (st.res ? ` <span class="r">${esc(st.res)}</span>` : "") +
+  (st.saved ? ` <span class="sv">&#9670; saved, change ${st.saved}${st.one ? " (one undo)" : ""}</span>` : "");
+function addLine(el, cls, html) {
+  const line = document.createElement("div");
+  line.className = `line ${cls}`; line.innerHTML = html;
+  el.appendChild(line); requestAnimationFrame(() => line.classList.add("in"));
+  return line;
+}
+async function typeOut(el, text, live) {
+  if (still) { el.textContent = text; return live(); }
+  for (const ch of text) { if (!live()) return false; el.textContent += ch; await sleep(18 + Math.random() * 24); }
+  await sleep(380);
+  return live();
 }
 function esc(s) { return String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]); }
 
 tabs("prompt", runScene);
 // Show the unit ready before the demo starts, then run it when it scrolls into view.
 unit.load(SCENES.chop.bank, SCENES.chop.pads()); unit.lcdText(...SCENES.chop.lcd);
-log.innerHTML = `<div class="who"><b>you</b> &rarr; your agent</div><div class="you"><span class="caret"></span></div>`;
+log.innerHTML = who(SCENES.chop.agent) + `<div class="you"><span class="caret"></span></div>`;
 onVisible($("#prompt"), () => runScene("chop"));
+
+// ------------------------------------------------------------------ "what did I just do?" demo
+
+const wlog = $("#wlog"), wlcd = $("#wlcd"), wsaved = $("#wsaved");
+const wpads = Array.from({ length: 16 }, (_, i) => {
+  const d = document.createElement("div"); d.className = "pad" + ([0, 2, 12, 13].includes(i) ? " has" : "");
+  d.innerHTML = `<span>A${i + 1}</span>`; return $("#wpads").appendChild(d);
+});
+const wflash = (i) => { wpads[i].classList.add("hit"); setTimeout(() => wpads[i].classList.remove("hit"), 140); };
+// What the unit sent, as the assistant reads it back. The two lines that matter are marked.
+const SENT = [
+  ["21:14:02", "pad A1"],
+  ["21:14:03", "pad A3"],
+  ["21:14:05", "bus 1: effect on, Lo-fi", true],
+  ["21:14:07", "bus 1: CTRL 2 turned to 112", true],
+  ["21:14:09", "pad A1"],
+];
+let whatToken = 0;
+async function runWhat() {
+  const my = ++whatToken, live = () => my === whatToken;
+  const wait = (ms) => sleep(still ? 0 : ms);
+  wlcd.classList.remove("ok"); $(".l1", wlcd).textContent = "bus 1  lo-fi"; $(".l2", wlcd).textContent = "on"; wsaved.innerHTML = "";
+  wlog.innerHTML = who("claude code") + `<div class="you"><span class="txt"></span><span class="caret"></span></div>`;
+  if (!(await typeOut($(".txt", wlog), "I think I turned on some automation by accident. what did I just do?", live))) return;
+  $(".caret", wlog)?.remove();
+  addLine(wlog, "call", `read what the unit sent in the last minute <span class="r">${SENT.length} events</span>`);
+  await wait(500); if (!live()) return;
+  const ev = addLine(wlog, "ev", SENT.map(([t, e, hot]) => `<div${hot ? ' class="hot"' : ""}><span class="ts">${t}</span>${esc(e)}</div>`).join(""));
+  for (const [, e] of SENT) { const m = /^pad A(\d+)/.exec(e); if (m) wflash(+m[1] - 1); await wait(160); if (!live()) return; }
+  await wait(400); if (!live()) return;
+  ev.classList.add("marked");
+  await wait(700); if (!live()) return;
+  addLine(wlog, "reply", "not automation. you switched on Lo-fi on bus 1, then turned up CTRL 2.");
+  await wait(1400); if (!live()) return;
+  const you2 = document.createElement("div"); you2.className = "you two"; you2.innerHTML = `<span class="txt"></span><span class="caret"></span>`;
+  wlog.appendChild(you2);
+  if (!(await typeOut($(".txt", you2), "turn it off.", live))) return;
+  $(".caret", you2)?.remove();
+  addLine(wlog, "call", stepHtml({ did: "turned off the effect on bus 1", saved: 18 }));
+  wlcd.classList.add("ok"); $(".l1", wlcd).textContent = "bus 1  fx"; $(".l2", wlcd).textContent = "off"; wsaved.innerHTML = "<b>&#9670;</b> #18 saved";
+  audio.play("rim", { v: 0.4 });
+  await wait(600); if (!live()) return;
+  addLine(wlog, "reply", "bus 1 is clean again. changed your mind? say undo.");
+}
+wlog.innerHTML = who("claude code") + `<div class="you"><span class="caret"></span></div>`;
+$("#wreplay").addEventListener("click", runWhat);
+onVisible($("#what"), runWhat);
 
 // ------------------------------------------------------------------ undo demo
 
@@ -387,13 +453,11 @@ function renderUndo(changed) {
   }));
   $$(".dot", tape).forEach((d, i) => { d.className = "dot" + (i < uAt ? " done" : " gone") + (i === uAt - 1 ? " cur" : ""); });
   $("#uundo").disabled = uAt === 0; $("#uredo").disabled = uAt === UNDO.length;
-  const undo = UNDO.slice(0, uAt).reverse(), redo = UNDO.slice(uAt);
-  const line = (c, cls) => `  <span class="${cls}">#${UNDO.indexOf(c) + 1}</span>  <span class="ts">2026-12-29 ${c.time}</span>  ${cls === "gone" ? `<span class="gone">write pattern A1 in project 1</span>` : "write pattern A1 in project 1"}`;
+  const kept = UNDO.slice(0, uAt).reverse(), undone = UNDO.slice(uAt).reverse();
+  const row = (c, gone) => `<div class="${gone ? "gone" : "id"}"><i>${gone ? "&#9671;" : "&#9670;"}</i><span class="n">#${UNDO.indexOf(c) + 1}</span><span class="ts">${c.time.slice(0, 5)}</span><span class="a">${esc(c.ask)}</span></div>`;
   uterm.innerHTML =
-    `<span class="p">$ 404-agent changes</span>\n` +
-    `<span class="h">Undo stack (${undo.length}, newest first):</span>\n` + undo.map((c) => line(c, "id")).join("\n") + (undo.length ? "\n" : "") +
-    `<span class="h">Redo stack (${redo.length}):</span>\n` + redo.map((c) => line(c, "gone")).join("\n") + (redo.length ? "\n" : "") +
-    `\n<span class="h">Full history: git -C ~/.404-agent/history log</span>`;
+    `<div class="h">saved changes, newest first</div>` + (kept.length ? kept.map((c) => row(c, false)).join("") : `<div class="gone">none. A1 is back to how it was.</div>`) +
+    (undone.length ? `<div class="h">undone. redo brings them back</div>` + undone.map((c) => row(c, true)).join("") : "");
 }
 renderUndo(false);
 
@@ -419,74 +483,6 @@ $("#uplay").addEventListener("click", async (e) => {
   cells.forEach((row) => row.forEach((c) => c.classList.remove("now")));
   if (uplaying === my) { uplaying = 0; btn.textContent = "play"; }
 });
-
-// ------------------------------------------------------------------ timing demo
-
-const tl = $("#tl");
-const BPM = 90, P16 = 60000 / BPM / 4, MAG = 4; // offsets drawn 4x so 18 ms is visible
-// The bar plus half a 16th of lead-in, so early hits on beat 1 have room.
-const X = (step) => ((step + 0.6) / 16.6) * 100;
-const LANES = [{ n: "hat", y: 0.2 }, { n: "snare", y: 0.5 }, { n: "kick", y: 0.8 }];
-// The demo groove: kick 1 and the "and" of 3, snare 2 and 4, eighth-note hats ~18 ms early.
-const GROOVE = (() => {
-  let s = 3; const j = () => (((s = (s * 48271) % 2147483647) / 2147483647) - 0.5) * 8;
-  const out = [];
-  [0, 10].forEach((st) => out.push({ lane: 2, st, off: j() }));
-  [4, 12].forEach((st) => out.push({ lane: 1, st, off: j() }));
-  [0, 2, 4, 6, 8, 10, 12, 14].forEach((st) => out.push({ lane: 0, st, off: -18 + j() }));
-  return out.sort((a, b) => a.st * P16 + a.off - (b.st * P16 + b.off));
-})();
-(() => {
-  let html = "";
-  LANES.forEach((l) => { html += `<div class="lane" style="top:${l.y * 100}%"></div><span class="lab" style="top:${l.y * 100}%">${l.n}</span>`; });
-  html += `<div class="ln">`;
-  for (let i = 0; i <= 16; i++) html += `<div class="gl${i % 4 ? "" : " beat"}" style="left:${X(i)}%"></div>`;
-  for (let b = 0; b < 4; b++) html += `<span class="bt" style="left:${X(b * 4)}%">${b + 1}</span>`;
-  GROOVE.forEach((h, k) => {
-    const x = X(h.st + (h.off * MAG) / P16);
-    html += `<div class="hit${h.lane === 0 ? " ahead" : ""}" data-k="${k}" style="left:${x}%;top:${LANES[h.lane].y * 100}%"></div>`;
-    if (h.lane === 0 && h.st % 4 === 0) html += `<span class="ms" style="left:${x}%;top:${LANES[0].y * 100}%">${Math.round(h.off)} ms</span>`;
-  });
-  html += `<div class="head" id="head"></div></div>`;
-  tl.innerHTML = html;
-})();
-const tlInner = $(".ln", tl), head = $("#head");
-let tplaying = 0;
-$("#tplay").addEventListener("click", async (e) => {
-  const btn = e.currentTarget;
-  if (tplaying) { tplaying = 0; btn.textContent = "play"; head.classList.remove("on"); return; }
-  if (!audio.on) soundBtn.click();
-  const my = tplaying = Date.now(); btn.textContent = "stop"; head.classList.add("on");
-  const bar = 16 * P16;
-  for (let loop = 0; loop < 4 && tplaying === my; loop++) {
-    const t0 = performance.now();
-    GROOVE.forEach((h, k) => {
-      const at = h.st * P16 + h.off + 30;
-      setTimeout(() => {
-        if (tplaying !== my) return;
-        audio.play(LANES[h.lane].n, { v: h.lane === 0 ? 0.8 : 1 });
-        const el = $(`.hit[data-k="${k}"]`, tlInner); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 90);
-      }, Math.max(0, at));
-    });
-    while (tplaying === my && performance.now() - t0 < bar) {
-      head.style.left = `${X(((performance.now() - t0 - 30) / bar) * 16)}%`;
-      await new Promise(requestAnimationFrame);
-    }
-  }
-  if (tplaying === my) { tplaying = 0; btn.textContent = "play"; head.classList.remove("on"); }
-});
-
-// ------------------------------------------------------------------ drill demo
-
-const TAKES = [
-  { score: 69, missed: 4, extra: 1, off: "+11 ms" },
-  { score: 81, missed: 2, extra: 1, off: "+7 ms" },
-  { score: 94, missed: 1, extra: 0, off: "+3 ms" },
-];
-$("#takes tbody").innerHTML = TAKES.map((t, i) =>
-  `<tr${i === TAKES.length - 1 ? ' class="best"' : ""}><td class="d">take ${i + 1}</td><td style="width:100%"><div class="bar"><b data-w="${t.score}"></b></div></td><td class="pc">${t.score}%</td><td class="n d hide-s">${t.missed}</td><td class="n d hide-s">${t.extra}</td><td class="n d">${t.off}</td></tr>`).join("");
-const fillBars = () => $$("#takes .bar b").forEach((b, i) => { b.style.width = "0"; setTimeout(() => { b.style.width = b.dataset.w + "%"; }, 80 + i * 260); });
-tabs("watch", (id) => { if (id === "drill") fillBars(); });
 
 // ------------------------------------------------------------------ utils
 
