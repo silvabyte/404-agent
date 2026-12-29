@@ -3,6 +3,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { Effect } from "effect";
+import { attempt, type Problem, type WriteRefused } from "../errors";
 
 export const SERVICE = "404-agent.service";
 const file = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "systemd", "user", SERVICE);
@@ -32,22 +34,23 @@ WantedBy=default.target
 `;
 }
 
-/** Install or update it, and (re)start it. Throws with systemd's own words if that fails. */
-export function startService(command: string[], env: Record<string, string>): void {
+/** Install or update it, and (re)start it. Fails with systemd's own words. */
+export const startService = (command: string[], env: Record<string, string>): Effect.Effect<void, Problem | WriteRefused> => attempt(() => {
   mkdirSync(join(file(), ".."), { recursive: true });
   writeFileSync(file(), unitFile(command, env));
   for (const args of [["daemon-reload"], ["enable", SERVICE], ["restart", SERVICE]]) {
     const r = systemctl(...args);
     if (r.status !== 0) throw new Error(`systemctl --user ${args.join(" ")} failed: ${(r.stderr ?? "").trim()}`);
   }
-}
+});
 
-export function stopService(): boolean {
+/** Stop it and take it out. False if it wasn't there. */
+export const stopService: Effect.Effect<boolean, Problem | WriteRefused> = attempt(() => {
   if (!existsSync(file())) return false;
   systemctl("disable", "--now", SERVICE);
   rmSync(file(), { force: true });
   systemctl("daemon-reload");
   return true;
-}
+});
 
 export const serviceInstalled = () => existsSync(file());

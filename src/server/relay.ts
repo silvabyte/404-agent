@@ -1,69 +1,83 @@
 /** One MCP request for one account: count it, run its tool on the linked computer, and say what to do if there isn't one. */
-import type { Account, CallFailure } from "./account";
-import type { Call } from "./directory";
-import { makeCode, type DirectoryApi, type Who } from "./http";
-import { connecting, mcpEndpoint } from "./mcp";
-import { newId } from "./signing";
-import { DEFAULT_SERVER, INSTALL, type ToolResult } from "./protocol";
+import { Deferred, Effect } from "effect";
+import { Dropped, type Account, type CallFailure, type Progress } from "./account";
 import catalogue from "./catalogue.json";
+import { connecting, mcpEndpoint } from "./mcp";
+import { DEFAULT_SERVER, INSTALL, type ToolResult } from "./protocol";
+import { fault, makeCode, type Asks, type DirectoryApi, type ServerFault, type UsageCalls, type Who } from "./services";
+import { newId } from "./signing";
 
-export interface RelayDirectory extends DirectoryApi {
-  connected(account: string, client: string): void | Promise<void>;
-  called(c: Call): void | Promise<void>;
-}
+/** Calls under way, so a cancel (which comes as its own request) finds its call. */
+export type Running = Map<string, Deferred.Deferred<never, Dropped>>;
 
 export interface RelayContext {
-  directory: RelayDirectory;
+  directory: Pick<DirectoryApi, "putCode"> & Asks<UsageCalls>;
   version: string;
   /** The server's public address. */
   origin: string;
-  /** Let this finish after the response is sent. */
-  later: (p: Promise<unknown>) => void;
-  /** Calls under way, so a cancel (which comes as its own request) finds its call. */
-  running: Map<string, AbortController>;
+  /** Count something without holding up the answer (or failing it). */
+  later: (e: Effect.Effect<void, ServerFault>) => Effect.Effect<void>;
+  running: Running;
 }
 
 const TOOLS = new Set(catalogue.map((t) => t.name));
 const say = (text: string): ToolResult => ({ content: [{ type: "text", text }], isError: true });
 
-async function explain(f: CallFailure, account: string, c: RelayContext): Promise<ToolResult> {
-  if (f.failed === "dropped") return say(f.message);
-  if (f.failed === "offline") return say(`The computer with the 404 (${f.computer}) is offline. Turn it on. If it's on, run this on it: 404-agent link`);
-  const where = `link ${await makeCode(c, account, "agent")}${c.origin === DEFAULT_SERVER ? "" : ` --server ${c.origin}`}`;
+const explain = Effect.fnUntraced(function* (f: CallFailure, account: string, c: RelayContext): Effect.fn.Return<ToolResult, ServerFault> {
+  if (f._tag === "Dropped") return say(f.message);
+  if (f._tag === "Offline") return say(`The computer with the 404 (${f.computer}) is offline. Turn it on. If it's on, run this on it: 404-agent link`);
+  const where = `link ${yield* makeCode(c.directory, account, "agent")}${c.origin === DEFAULT_SERVER ? "" : ` --server ${c.origin}`}`;
   return say(`No computer is linked yet. On the computer the 404 is plugged into (Linux), run:\n\n  ${INSTALL} ${where}\n\nIf 404-agent is already installed there: 404-agent ${where}\n\nThe code works once, for 15 minutes. Then try again.`);
-}
+});
 
-export async function serveMcp(account: Account, request: Request, who: Who, c: RelayContext): Promise<Response> {
-  let body: unknown;
-  if (request.method === "POST") try { body = await request.clone().json(); } catch {}
+export const serveMcp = Effect.fnUntraced(function* (account: Account, request: Request, who: Who, c: RelayContext): Effect.fn.Return<Response, ServerFault> {
+  const body: unknown = request.method === "POST" ? yield* Effect.orElseSucceed(Effect.tryPromise(() => request.clone().json()), () => undefined) : undefined;
   // Request ids repeat between connections, so a cancel only counts with the session id given out below.
   const session = request.headers.get("mcp-session-id"), msg = body as { id?: unknown; method?: string; params?: { requestId?: unknown } } | undefined;
   const slot = (id: unknown) => (session && id !== undefined ? `${who.key.id} ${session} ${JSON.stringify(id)}` : null);
-  if (msg?.method === "notifications/cancelled") c.running.get(slot(msg.params?.requestId) ?? "")?.abort();
+  const cancelled = Effect.fail(new Dropped({ message: "cancelled" }));
+  if (msg?.method === "notifications/cancelled") {
+    const call = c.running.get(slot(msg.params?.requestId) ?? "");
+    if (call) Deferred.doneUnsafe(call, cancelled);
+  }
   const app = connecting(body)?.slice(0, 60);
   if (app) {
     account.wake();
     account.setApp(who.key.id, app);
-    c.later(Promise.resolve(c.directory.connected(who.account, app)));
+    yield* c.later(c.directory.connected(who.account, app));
   }
   const client = account.app(who.key.id) ?? who.key.name;
+
+  /** Run a tool on the linked computer, until the client says to stop: by hanging up, or with a cancel. */
+  const run = (tool: string, args: Record<string, unknown>, signal: AbortSignal, onProgress?: (p: Progress) => void) => Effect.suspend(() => {
+    const stop = Deferred.makeUnsafe<never, Dropped>(), key = slot(msg?.id);
+    const hungUp = () => { Deferred.doneUnsafe(stop, cancelled); };
+    if (signal.aborted) hungUp();
+    signal.addEventListener("abort", hungUp, { once: true });
+    if (key) c.running.set(key, stop);
+    return Effect.raceFirst(account.call(tool, args, onProgress), Deferred.await(stop)).pipe(
+      Effect.ensuring(Effect.sync(() => {
+        signal.removeEventListener("abort", hungUp);
+        if (key && c.running.get(key) === stop) c.running.delete(key);
+      })),
+    );
+  });
+
+  const context = yield* Effect.context();
   const endpoint = mcpEndpoint({
     version: c.version,
     firmware: () => account.computer()?.state.unit.firmware ?? "unknown",
-    call: async (tool, args, o) => {
-      const t0 = Date.now(), stop = new AbortController(), key = slot(msg?.id);
-      if (o.signal?.aborted) stop.abort();
-      o.signal?.addEventListener("abort", () => stop.abort(), { once: true });
-      if (key) c.running.set(key, stop);
-      const r = await account.call(tool, args, { ...o, signal: stop.signal }).finally(() => { if (key) c.running.delete(key); });
-      const result = "failed" in r ? await explain(r, who.account, c) : r;
-      c.later(Promise.resolve(c.directory.called({ account: who.account, client, tool: TOOLS.has(tool) ? tool : "other", ok: !result.isError, ms: Date.now() - t0 })));
+    run: Effect.runPromiseWith(context),
+    call: Effect.fnUntraced(function* (tool, args, o) {
+      const t0 = Date.now();
+      const result = yield* run(tool, args, o.signal, o.onProgress).pipe(Effect.catch((f) => explain(f, who.account, c)));
+      yield* c.later(c.directory.called({ account: who.account, client, tool: TOOLS.has(tool) ? tool : "other", ok: !result.isError, ms: Date.now() - t0 }));
       return result;
-    },
+    }),
   });
-  const response = await endpoint(request, body);
+  const response = yield* Effect.tryPromise({ try: () => endpoint(request, body), catch: fault });
   if (msg?.method !== "initialize" || !response.ok) return response;
   const headers = new Headers(response.headers);
   headers.set("mcp-session-id", newId());
   return new Response(response.body, { status: response.status, headers });
-}
+});

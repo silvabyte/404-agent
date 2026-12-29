@@ -3,13 +3,15 @@
  * WebSocket), and one for the directory (link codes and usage). Deploy: server/README.md.
  */
 import { DurableObject, type CfSocket, type DurableObjectState } from "cloudflare:workers";
+import { Context, Effect, Scheduler } from "effect";
 import pkg from "../../package.json" with { type: "json" };
 import { ownerOnly, type Gate } from "./access";
 import { Account, type Auth, type Grant, type KeyInfo, type KeyKind, type KeyRow } from "./account";
 import { Directory, type Call, type Code, type CodeMaker, type Report } from "./directory";
-import { handle, type AccountApi, type Who } from "./http";
-import { serveMcp, type RelayDirectory } from "./relay";
+import { answer } from "./http";
+import { serveMcp, type Running } from "./relay";
 import { retrying } from "./retry";
+import { Accounts, Directories, fault, Limits, Settings, type AccountCalls, type DirectoryCalls, type UsageCalls, type Who } from "./services";
 import type { SignedRequest } from "./signing";
 import type { LinkSocket, LinkState, Sql, SqlValue } from "./store";
 
@@ -32,7 +34,14 @@ interface Env {
 }
 
 const sqlOf = (ctx: DurableObjectState): Sql => ({ all: <T>(q: string, ...p: SqlValue[]) => ctx.storage.sql.exec(q, ...p).toArray() as T[] });
-const directoryOf = (env: Env) => env.DIRECTORY.get(env.DIRECTORY.idFromName("directory")) as RelayDirectory & { linked(account: string, version: string): Promise<void> };
+const directoryOf = (env: Env) => env.DIRECTORY.get(env.DIRECTORY.idFromName("directory")) as DirectoryCalls & UsageCalls;
+
+/**
+ * Workers can drop a timer when the request that set it ends, and Effect's usual scheduler yields on timers. Yielding
+ * on microtasks instead keeps every request's work in that request.
+ */
+const runtime = Context.make(Scheduler.Scheduler, new Scheduler.MixedScheduler("sync"));
+const run = Effect.runPromiseWith(runtime);
 
 const WHO = "x-404-who", ORIGIN = "x-404-origin";
 const OPEN = 1;
@@ -41,7 +50,7 @@ const SIGNED = new Set(["authSigned"]);
 
 export class AccountObject extends DurableObject<Env> {
   private account: Account;
-  private running = new Map<string, AbortController>();
+  private running: Running = new Map();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -62,7 +71,7 @@ export class AccountObject extends DurableObject<Env> {
   create(id: string): void { this.account.create(id); }
   addKey(kind: KeyKind, name: string, secret: string): KeyInfo { return this.account.addKey(kind, name, secret); }
   authBearer(hash: string): Auth { return this.account.authBearer(hash); }
-  authSigned(r: SignedRequest): Promise<Auth> { return this.account.authSigned(r); }
+  authSigned(r: SignedRequest): Promise<Auth> { return run(this.account.authSigned(r)); }
   describe() { return this.account.describe(); }
   revoke(idOrName: string): KeyInfo[] { return this.account.revoke(idOrName); }
   allKeys(): KeyRow[] { return this.account.allKeys(); }
@@ -87,7 +96,12 @@ export class AccountObject extends DurableObject<Env> {
       this.account.opened(link);
       return new Response(null, { status: 101, webSocket: pair[0] } as ResponseInit);
     }
-    return serveMcp(this.account, request, who, { directory: directoryOf(this.env), version: pkg.version, origin: request.headers.get(ORIGIN)!, later: (p) => this.ctx.waitUntil(p), running: this.running });
+    return run(serveMcp(this.account, request, who, {
+      // Counting twice is worse than missing one, so these aren't asked again.
+      directory: retrying(() => directoryOf(this.env), { once: "all" }),
+      version: pkg.version, origin: request.headers.get(ORIGIN)!, running: this.running,
+      later: (e) => Effect.sync(() => this.ctx.waitUntil(run(e))),
+    }));
   }
 
   async webSocketMessage(ws: CfSocket, data: string | ArrayBuffer): Promise<void> {
@@ -100,7 +114,7 @@ export class AccountObject extends DurableObject<Env> {
   webSocketError(ws: CfSocket): void { this.account.closed(this.link(ws)); }
 }
 
-export class DirectoryObject extends DurableObject<Env> implements RelayDirectory {
+export class DirectoryObject extends DurableObject<Env> implements DirectoryCalls, UsageCalls {
   private directory: Directory;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -120,37 +134,35 @@ export class DirectoryObject extends DurableObject<Env> implements RelayDirector
 /** Kept between requests, so Access's public keys are fetched now and then instead of every time. */
 let gate: Gate | undefined;
 
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    const origin = env.PUBLIC_URL?.replace(/\/$/, "") || new URL(request.url).origin;
-    const pass = (r: Request, who: Who) => {
+const services = (env: Env) => {
+  const stub = (id: string) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName(id));
+  /** Hand a request to the account's object, with who it's from in place of the key it came with. */
+  const forward = (r: Request, who: Who) => Effect.tryPromise({
+    try: () => {
       const headers = new Headers(r.headers);
       headers.set(WHO, JSON.stringify(who).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
-      headers.set(ORIGIN, origin);
-      // The account has no use for the key itself.
+      headers.set(ORIGIN, env.PUBLIC_URL?.replace(/\/$/, "") || new URL(r.url).origin);
       headers.delete("authorization");
-      return new Request(r, { headers });
-    };
-    try {
-      return (await handle(request, {
-        account: (id) => {
-          type Stub = Omit<AccountApi, "mcp" | "connect"> & { fetch(r: Request): Promise<Response> };
-          const stub = () => env.ACCOUNTS.get(env.ACCOUNTS.idFromName(id)) as Stub;
-          const calls = retrying(stub, SIGNED);
-          const forward = (r: Request, who: Who) => stub().fetch(pass(r, who));
-          return new Proxy(calls, { get: (t, k) => (k === "mcp" || k === "connect" ? forward : (t as any)[k]) }) as unknown as AccountApi;
-        },
-        directory: retrying(() => directoryOf(env)),
-        allow: async (rule, key) => (await (rule === "accounts" ? env.LIMIT_ACCOUNTS : env.LIMIT_CALLS).limit({ key })).success,
-        version: pkg.version,
-        statsKey: env.STATS_KEY,
-        dashboard: env.DASHBOARD_HOST ? { host: env.DASHBOARD_HOST, allowed: (gate ??= ownerOnly({ team: env.ACCESS_TEAM, audience: env.ACCESS_AUD, email: env.OWNER_EMAIL })) } : undefined,
-        publicUrl: env.PUBLIC_URL,
-        ip: request.headers.get("cf-connecting-ip") ?? "local",
-      }))!;
-    } catch (e) {
-      console.error(e);
-      return new Response(JSON.stringify({ error: "Something broke on the server. Try again." }), { status: 500, headers: { "content-type": "application/json" } });
-    }
-  },
+      return (stub(who.account) as { fetch(r: Request): Promise<Response> }).fetch(new Request(r, { headers }));
+    },
+    catch: fault,
+  });
+  return runtime.pipe(
+    Context.add(Accounts, { get: (id) => retrying(() => stub(id) as AccountCalls, { once: SIGNED }), mcp: forward, connect: forward }),
+    Context.add(Directories, retrying(() => directoryOf(env) as DirectoryCalls)),
+    Context.add(Limits, {
+      allow: (rule, key) => Effect.tryPromise({ try: async () => (await (rule === "accounts" ? env.LIMIT_ACCOUNTS : env.LIMIT_CALLS).limit({ key })).success, catch: fault }),
+    }),
+    Context.add(Settings, {
+      version: pkg.version,
+      statsKey: env.STATS_KEY,
+      dashboard: env.DASHBOARD_HOST ? { host: env.DASHBOARD_HOST, allowed: (gate ??= ownerOnly({ team: env.ACCESS_TEAM, audience: env.ACCESS_AUD, email: env.OWNER_EMAIL })) } : undefined,
+      publicUrl: env.PUBLIC_URL,
+    }),
+  );
+};
+
+export default {
+  fetch: async (request: Request, env: Env): Promise<Response> =>
+    (await Effect.runPromiseWith(services(env))(answer(request, request.headers.get("cf-connecting-ip") ?? "local")))!,
 };

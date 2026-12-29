@@ -1,0 +1,61 @@
+/** Patterns and takes, as the tools read and show them. */
+import { readFileSync } from "node:fs";
+import type { ServerContext } from "@modelcontextprotocol/server";
+import { Effect } from "effect";
+import type { z } from "zod";
+import type { Sp404Client } from "../device/client";
+import { attempt, problem, type UnitError } from "../errors";
+import { renderGrid } from "../formats/grid";
+import { patternFileName, projectDir } from "../formats/pads";
+import { parsePattern, type Pattern } from "../formats/pattern";
+import { patternToSteps, stepsToPattern } from "../formats/steps";
+import type { LiveSession } from "../live/session";
+import { padIndex, type StepNote } from "./schemas";
+import { waitAWhile, type Kit } from "./tool";
+
+/** A pattern as a step grid, with the pads' names. */
+export const drawPattern = (session: LiveSession, p: Pattern) => renderGrid(p, Object.fromEntries(session.padNames.map((n, i) => [i, n])));
+export const describePattern = (session: LiveSession, p: Pattern) => ({ ...patternToSteps(p), grid: drawPattern(session, p) });
+
+export const readPattern = Effect.fnUntraced(function* (client: Sp404Client, project: number, slot: string): Effect.fn.Return<Pattern, UnitError> {
+  const index = yield* padIndex(slot);
+  const path = `${projectDir(project)}/PTN/${patternFileName(index)}`;
+  if (!(yield* client.stat(path))) return yield* problem(`project ${project} has no pattern ${slot.toUpperCase()}`);
+  const bytes = yield* client.readFile(path);
+  return yield* attempt(() => parsePattern(bytes));
+});
+
+/** A pattern from step notes, a slot on the unit, or a local .BIN file. */
+export const resolvePattern = Effect.fnUntraced(function* (kit: Kit, a: { notes?: z.infer<typeof StepNote>[]; bars?: number; slot?: string; project?: number; file?: string }): Effect.fn.Return<{ p: Pattern; what: string; dropped: number }, UnitError> {
+  const { notes, bars, file } = a;
+  if (notes) {
+    if (!bars) return yield* problem("bars is required with notes");
+    const { pattern, dropped } = yield* attempt(() => stepsToPattern(notes, bars));
+    return { p: pattern, what: `${notes.length} notes`, dropped };
+  }
+  if (a.slot) {
+    yield* kit.session.ensure();
+    const project = yield* kit.project(a.project);
+    return { p: yield* readPattern(yield* kit.session.requireClient(), project, a.slot), what: `pattern ${a.slot.toUpperCase()} of project ${project}`, dropped: 0 };
+  }
+  if (file) {
+    const path = yield* kit.computer.files.read(file);
+    return { p: yield* attempt(() => parsePattern(readFileSync(path))), what: file, dropped: 0 };
+  }
+  return yield* problem("give notes+bars, slot, or file");
+});
+
+/**
+ * Listen for a take; returns the window to measure, in seconds. While a click from play_pattern
+ * is still going, wait for it to end instead and measure from its start: this call may come a
+ * few seconds into the take.
+ */
+export const hear = Effect.fnUntraced(function* (session: LiveSession, listenSeconds: number | undefined, seconds: number | undefined, ctx: ServerContext): Effect.fn.Return<number> {
+  const take = listenSeconds ? session.clickUnderWay() : null;
+  if (!take) {
+    if (listenSeconds) yield* waitAWhile(listenSeconds * 1000, ctx);
+    return seconds ?? listenSeconds ?? 16;
+  }
+  yield* waitAWhile(Math.min(50000, take.toMs + 30000 / take.bpm - Date.now()), ctx, "listening to the take");
+  return Math.min(600, Math.max(seconds ?? 2, (Date.now() - take.fromMs) / 1000));
+});

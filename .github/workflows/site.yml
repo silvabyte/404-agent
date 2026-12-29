@@ -21,6 +21,8 @@ concurrency:
 
 jobs:
   deploy:
+    # Only main goes live, whoever starts this and from whichever branch.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
       name: production

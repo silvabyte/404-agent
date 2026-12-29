@@ -3,16 +3,21 @@
  * are answered here, so an agent can connect before any computer is linked. Tool calls go to the computer.
  */
 import { createMcpHandler, Server } from "@modelcontextprotocol/server";
+import type { Effect } from "effect";
 import { guide, GUIDE, REMOTE_INSTRUCTIONS } from "../mcp/guide";
 import { FOCUS, promptDescription, PROMPTS, promptText } from "../mcp/prompts";
-import type { CallOptions } from "./account";
+import type { Progress } from "./account";
 import catalogue from "./catalogue.json";
 import type { ToolResult, UnitState } from "./protocol";
+import type { ServerFault } from "./services";
 
 export interface McpBackend {
   version: string;
   firmware: () => UnitState["firmware"];
-  call: (tool: string, args: Record<string, unknown>, o: CallOptions) => Promise<ToolResult>;
+  /** Run a tool. `signal` says the client gave up on it. */
+  call: (tool: string, args: Record<string, unknown>, o: { signal: AbortSignal; onProgress?: (p: Progress) => void }) => Effect.Effect<ToolResult, ServerFault>;
+  /** The SDK's handlers are promises. This runs an Effect as one. */
+  run: <A, E>(e: Effect.Effect<A, E>) => Promise<A>;
 }
 
 /** The app that's connecting, if this message opens a connection (initialize, or server/discover for newer clients). */
@@ -32,10 +37,10 @@ export function mcpEndpoint(b: McpBackend) {
     server.setRequestHandler("tools/list", () => ({ tools: catalogue as never }));
     server.setRequestHandler("tools/call", async (req, ctx) => {
       const token = ctx.mcpReq._meta?.progressToken;
-      const r = await b.call(req.params.name, (req.params.arguments ?? {}) as Record<string, unknown>, {
+      const r = await b.run(b.call(req.params.name, (req.params.arguments ?? {}) as Record<string, unknown>, {
         signal: ctx.mcpReq.signal,
         onProgress: token === undefined ? undefined : (p) => void ctx.mcpReq.notify({ method: "notifications/progress", params: { progressToken: token, ...p } }).catch(() => {}),
-      });
+      }));
       return { ...r };
     });
     server.setRequestHandler("prompts/list", () => ({

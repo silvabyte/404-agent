@@ -5,6 +5,8 @@
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { Effect } from "effect";
+import { attempt, messageOf, Problem, type WriteRefused } from "../errors";
 import { buildSmpHeader, parseSmpHeader } from "../formats/smp";
 
 export const RATE = 48000;
@@ -85,28 +87,32 @@ const FORMATS = "wav,w64,aiff,flac,mp3,ogg,mov,mp4,m4a,aac,matroska,webm,caf,au,
 const FFMPEG_MS = 60_000;
 
 /** Run ffmpeg on a local file, returning WAV bytes. Stopped after a minute, or 20 minutes of sound. */
-export async function ffmpegToWav(input: string, args: string[] = [], timeoutMs = FFMPEG_MS): Promise<Uint8Array> {
-  let p;
-  try {
-    p = Bun.spawn(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-format_whitelist", FORMATS, "-i", `file:${input}`, ...args, "-t", "1200", "-c:a", "pcm_s16le", "-f", "wav", "-"],
-      { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs, killSignal: "SIGKILL" });
-  } catch (e) {
-    throw new Error(`ffmpeg is needed for this (Arch: sudo pacman -S ffmpeg): ${(e as Error).message}`);
-  }
-  const [out, err, code] = await Promise.all([new Response(p.stdout).arrayBuffer(), new Response(p.stderr).text(), p.exited]);
-  if (p.signalCode) throw new Error(`ffmpeg took too long on ${input}`);
-  if (code !== 0) throw new Error(`ffmpeg failed on ${input}: ${err.trim().slice(0, 400)}`);
+export const ffmpegToWav = Effect.fnUntraced(function* (input: string, args: string[] = [], timeoutMs = FFMPEG_MS): Effect.fn.Return<Uint8Array, Problem> {
+  const start = Effect.try({
+    try: () => Bun.spawn(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-format_whitelist", FORMATS, "-i", `file:${input}`, ...args, "-t", "1200", "-c:a", "pcm_s16le", "-f", "wav", "-"],
+      { stdin: "ignore", stdout: "pipe", stderr: "pipe" }),
+    catch: (e) => new Problem({ message: `ffmpeg is needed for this (Arch: sudo pacman -S ffmpeg): ${messageOf(e)}` }),
+  });
+  const [out, err, code] = yield* Effect.acquireUseRelease(
+    start,
+    (p) => Effect.tryPromise({
+      try: () => Promise.all([new Response(p.stdout).arrayBuffer(), new Response(p.stderr).text(), p.exited]),
+      catch: (e) => new Problem({ message: `ffmpeg failed on ${input}: ${messageOf(e)}` }),
+    }),
+    (p) => Effect.sync(() => p.kill("SIGKILL")),
+  ).pipe(Effect.timeoutOrElse({ duration: timeoutMs, orElse: () => Effect.fail(new Problem({ message: `ffmpeg took too long on ${input}` })) }));
+  if (code !== 0) return yield* new Problem({ message: `ffmpeg failed on ${input}: ${err.trim().slice(0, 400)}` });
   return new Uint8Array(out);
-}
+});
 
 /** Decode any local audio file to 48 kHz 16-bit mono/stereo PCM. */
-export async function decodeAudio(path: string): Promise<Pcm> {
-  const bytes = readFileSync(path);
-  let pcm: Pcm | null = null;
-  try { pcm = parseWav(bytes); } catch {}
-  if (pcm && pcm.rate === RATE) return fitChannels(pcm);
-  return fitChannels(parseWav(await ffmpegToWav(path, ["-ar", String(RATE)])));
-}
+export const decodeAudio = Effect.fnUntraced(function* (path: string): Effect.fn.Return<Pcm, Problem | WriteRefused> {
+  const bytes = yield* attempt(() => readFileSync(path));
+  const direct = yield* Effect.orElseSucceed(attempt(() => parseWav(bytes)), () => null);
+  if (direct?.rate === RATE) return fitChannels(direct);
+  const wav = yield* ffmpegToWav(path, ["-ar", String(RATE)]);
+  return fitChannels(yield* attempt(() => parseWav(wav)));
+});
 
 /** PCM -> `.SMP` bytes (RFWV header + big-endian PCM). */
 export function pcmToSmp(p: Pcm): Uint8Array {

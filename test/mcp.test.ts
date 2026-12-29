@@ -4,11 +4,12 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
-import { LiveSession, encodeMidi } from "../src/live/session";
-import type { ServerContext } from "@modelcontextprotocol/server";
-import { createServer, waitAWhile } from "../src/mcp/server";
+import { LiveSession, Session, encodeMidi } from "../src/live/session";
+import { Effect } from "effect";
+import { computerLayer, createServer } from "../src/mcp/server";
 import type { FirmwareMode } from "../src/device/safety";
 import { encodeWav } from "../src/audio/pcm";
+import { run } from "./run";
 
 const tmp = mkdtempSync(join(tmpdir(), "404-agent-mcp-"));
 const sessions: LiveSession[] = [];
@@ -27,8 +28,11 @@ async function connect(o: { firmware?: FirmwareMode | "auto"; fake?: boolean } =
     historyDir: () => join(home, "history"),
   });
   sessions.push(session);
-  await session.start();
-  const server = createServer(session, { version: "test", storeDir: () => join(home, "projects"), soundsDir: () => join(home, "sounds") });
+  await run(session.start());
+  const server = await run(createServer("test").pipe(
+    Effect.provideService(Session, session),
+    Effect.provide(computerLayer({ storeDir: () => join(home, "projects"), soundsDir: () => join(home, "sounds") })),
+  ));
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(b);
   const client = new Client({ name: "test", version: "0" });
@@ -43,7 +47,7 @@ async function connect(o: { firmware?: FirmwareMode | "auto"; fake?: boolean } =
   return { session, client, call, home };
 }
 
-afterAll(async () => { for (const s of sessions) await s.close(); });
+afterAll(async () => { for (const s of sessions) await run(s.close()); });
 
 describe("mcp server", () => {
   test("exposes primitives, a guide and starter prompts (no built-in coach)", async () => {
@@ -251,13 +255,13 @@ describe("mcp server", () => {
     const { call, session } = await connect();
     await call("set_pad", { pad: "A1", settings: { level: 50 } });
     // The human turns the pad's level on the unit itself.
-    await session.requireClient().setParams(0, [{ id: 0x69, value: 77 }]);
+    await run(session.client!.setParams(0, [{ id: 0x69, value: 77 }]));
     const u = await call("undo");
     expect(u.data.undone[0].warnings.join(" ")).toContain("changed on the unit since");
     expect((await call("read_pad", { pad: "A1" })).data.level).toBe(127);
     expect((await call("changes")).text).toContain("sync: unit state before undo #1");
     // A hand edit picked up before a new change is reported, and recorded as its own commit.
-    await session.requireClient().setParams(0, [{ id: 0x69, value: 60 }]);
+    await run(session.client!.setParams(0, [{ id: 0x69, value: 60 }]));
     const s = await call("set_pad", { pad: "A1", settings: { pitchFine: 10 } });
     expect(s.data.changedOnUnitBefore).toEqual(["pads/PROJECT_01/A1.json"]);
     expect((await call("changes")).text).toContain("sync: changed on the unit by hand");
@@ -330,12 +334,12 @@ describe("mcp server", () => {
     const wav = join(home, "long.wav");
     writeFileSync(wav, encodeWav({ rate: 48000, channels: 1, samples }));
     await call("load_sample", { pad: "B2", file: wav });
-    const client = session.requireClient();
-    const real = client.readFile.bind(client);
-    let reads = 0;
-    client.readFile = async (path: string, max?: number) => { if (path.endsWith(".SMP")) reads++; return real(path, max); };
-    // Count only the reads the tool itself makes (undo history reads samples too).
-    const readsBy = async (name: string, args: Record<string, unknown>) => { const n = reads; await call(name, args); return reads - n; };
+    // How much of the sample the unit sent. A whole read is what takes 20 s on the real one; a glance at its start is fine.
+    const readsBy = async (name: string, args: Record<string, unknown>) => {
+      const n = session.fake!.bytesRead;
+      await call(name, args);
+      return Math.floor((session.fake!.bytesRead - n) / (samples.length * 2));
+    };
     expect(await readsBy("analyze_sample", { pad: "B2" })).toBe(1);
     expect(await readsBy("analyze_sample", { pad: "B2" })).toBe(0);
     await call("chop_pad", { pad: "B2", slices: 4 });
@@ -453,22 +457,27 @@ describe("mcp server", () => {
     expect((await call("status")).data.playback).toBeNull();
   });
 
-  test("long listens report progress, and stop when the client cancels", async () => {
+  test("long listens report progress", async () => {
     const { client } = await connect();
     const seen: Array<{ progress: number; total?: number; message?: string }> = [];
     await client.callTool({ name: "events", arguments: { listenMs: 2500 } }, { onprogress: (p) => seen.push(p) });
     expect(seen.map((p) => p.progress)).toEqual([1, 2]);
     expect(seen[0]).toMatchObject({ total: 3, message: "listening: 2 s left" });
     expect(seen[1]).toMatchObject({ message: "listening: 1 s left" });
-    // The server side: a cancelled wait returns at once.
-    const abort = new AbortController();
-    const t0 = Date.now();
-    const notes: unknown[] = [];
-    const ctx = { mcpReq: { signal: abort.signal, _meta: { progressToken: 7 }, notify: async (n: unknown) => void notes.push(n) } } as unknown as ServerContext;
-    setTimeout(() => abort.abort(), 150);
-    await waitAWhile(5000, ctx);
-    expect(Date.now() - t0).toBeLessThan(600);
-    expect(notes).toEqual([]);
+  });
+
+  test("cancelling a change doesn't leave it half done: it lands, and undo takes it back", async () => {
+    const { client, call, session } = await connect();
+    const stop = new AbortController(), writes = session.fake!.writesSeen;
+    // Cancel at the worst moment: the unit has just started to write the sample.
+    writes.push = (...w) => { stop.abort(); return Array.prototype.push.apply(writes, w); };
+    const load = { pad: "B1", synth: { seconds: 1, layers: [{ wave: "sine", freq: 80 }] }, name: "LONG" };
+    await expect(client.callTool({ name: "load_sample", arguments: load }, { signal: stop.signal })).rejects.toThrow();
+    // The next call waits its turn, so it sees the unit after the change.
+    expect((await call("read_pad", { pad: "B1" })).data).toMatchObject({ empty: false, name: "LONG", lengthFrames: 48000 });
+    expect((await call("changes")).data.undo[0].label).toContain("pad B1");
+    await call("undo");
+    expect((await call("read_pad", { pad: "B1" })).data.empty).toBe(true);
   });
 
   test("load a kit from a folder or a list as one change, undone in one step", async () => {
@@ -562,6 +571,21 @@ describe("mcp server", () => {
     expect((await call("history")).text).toContain("PROJECT_01: snapshot");
   });
 
+  test("the cable comes out and goes back in: the agent is told, and carries on with its undo history", async () => {
+    const { call, session } = await connect();
+    await call("set_pad", { pad: "A1", settings: { level: 50 } });
+    session.fake!.unplug();
+    const lost = await call("read_pad", { pad: "A1" });
+    expect(lost.isError).toBe(true);
+    expect(lost.text).toContain("Unit unavailable");
+    expect((await call("events", { since: 0, types: ["connection"] })).text).toContain('"state":"serial-lost"');
+    // Any call opens it again, once it's been a moment since the last try.
+    for (let i = 0; i < 50 && (await call("status")).data.connection.serial === null; i++) await Bun.sleep(100);
+    expect((await call("read_pad", { pad: "A1" })).data.level).toBe(50);
+    await call("undo");
+    expect((await call("read_pad", { pad: "A1" })).data.level).toBe(127);
+  }, 15000);
+
   test("without a unit the server still runs and says what's missing", async () => {
     const { call } = await connect({ fake: false });
     const st = (await call("status")).data;
@@ -591,10 +615,10 @@ describe("what can't get out of the sampler", () => {
     const { ffmpegToWav } = await import("../src/audio/pcm");
     const list = join(tmp, "list.wav");
     writeFileSync(list, "ffconcat version 1.0\nfile other.wav\n");
-    await expect(ffmpegToWav(list)).rejects.toThrow("ffmpeg failed");
+    await expect(run(ffmpegToWav(list))).rejects.toThrow("ffmpeg failed");
     const wav = join(tmp, "one.wav");
     writeFileSync(wav, encodeWav({ rate: 48000, channels: 1, samples: new Int16Array(4800) }));
-    expect((await ffmpegToWav(wav)).length).toBeGreaterThan(9000);
-    await expect(ffmpegToWav(wav, ["-af", "aloop=-1:1000,atrim=start=1000000000"], 500)).rejects.toThrow("too long");
+    expect((await run(ffmpegToWav(wav))).length).toBeGreaterThan(9000);
+    await expect(run(ffmpegToWav(wav, ["-af", "aloop=-1:1000,atrim=start=1000000000"], 500))).rejects.toThrow("too long");
   });
 });

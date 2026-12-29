@@ -1,0 +1,98 @@
+/** See and measure: status, the live timeline, and what the person just played. */
+import { Effect } from "effect";
+import { z } from "zod";
+import type { LiveEventType } from "../../live/events";
+import { describePattern, hear, resolvePattern } from "../playing";
+import { Listen, PatternSource, READS } from "../schemas";
+import { ok, waitAWhile, type Kit } from "../tool";
+
+const EVENT_TYPES = ["pad", "midi", "transport", "selection", "agent", "device-error", "connection"] as const;
+
+export function listenTools(kit: Kit) {
+  const { session, tool } = kit;
+
+  tool("status", {
+    title: "Unit status",
+    description: "What's connected, firmware mode, current project/bank/pad, tempo, undo/redo depth, what's playing, and the event cursor.",
+    inputSchema: z.object({}),
+    annotations: READS,
+  }, function* () { return ok(yield* session.status()); });
+
+  tool("events", {
+    title: "Live events",
+    description:
+      "Live events: pad hits, MIDI from the unit, transport, project/bank changes, and actions taken through this server. " +
+      "Pass the returned cursor as `since` to get only new events. waitMs returns at the next event; listenMs collects everything for that long.",
+    inputSchema: z.object({
+      since: z.number().int().min(0).optional().describe("Return events with seq greater than this (the cursor from the last call)"),
+      waitMs: z.number().int().min(0).max(50000).optional().describe("Long-poll: wait up to this long for a new event (default 0)"),
+      listenMs: z.number().int().min(1).max(50000).optional().describe("Or: collect all events for this long, e.g. while the person plays a take"),
+      types: z.array(z.enum(EVENT_TYPES)).optional().describe("Only these event types"),
+      limit: z.number().int().min(1).max(2000).optional().describe("At most this many (the newest), default 200"),
+    }),
+    annotations: READS,
+  }, function* ({ since, waitMs, listenMs, types, limit }, ctx) {
+    // In the background: listening to what already happened needs no unit.
+    yield* Effect.forkDetach(session.ensure(), { startImmediately: true });
+    const t = types as LiveEventType[] | undefined;
+    // No cursor: when waiting or listening, return what happens next; otherwise, the recent past.
+    const base = since ?? (waitMs || listenMs ? session.events.cursor : Math.max(0, session.events.cursor - (limit ?? 200)));
+    if (listenMs) yield* waitAWhile(listenMs, ctx);
+    const got = waitMs && !listenMs ? yield* session.events.wait(base, waitMs, t) : session.events.since(base, { types: t });
+    const list = got.slice(-(limit ?? 200));
+    const cursor = list.length ? Math.max(session.events.cursor, list.at(-1)!.seq) : session.events.cursor;
+    const lines = list.map((e) => JSON.stringify(e));
+    return ok(`cursor: ${cursor}\nevents: ${list.length}${got.length > list.length ? ` (${got.length - list.length} older ones skipped)` : ""}\n${lines.join("\n")}`);
+  });
+
+  tool("analyze_playing", {
+    title: "Measure recent playing",
+    description:
+      "Measure the last N seconds of pad hits: tempo, timing against a 16th grid, swing, per-pad timing (and the pad most off), velocities, repeated phrases, and a step-grid transcription.",
+    inputSchema: z.object({
+      seconds: z.number().min(2).max(600).optional().describe("Window length, default 16"),
+      bpm: z.number().min(30).max(300).optional().describe("Grid tempo if you know it (otherwise MIDI clock or an estimate)"),
+      listenSeconds: Listen,
+    }),
+    annotations: READS,
+  }, function* ({ seconds, bpm, listenSeconds }, ctx) {
+    const r = session.analyze(yield* hear(session, listenSeconds, seconds, ctx), bpm);
+    const { grid, ...rest } = r;
+    return ok(rest, ...(grid ? [`Transcription (16th grid):\n${grid}`] : []));
+  });
+
+  tool("capture_playing", {
+    title: "Capture recent playing as a pattern",
+    description: "Turn the last N seconds of pad hits into a pattern. Saves it locally as .BIN and .mid and returns step notes you can edit, play or write to the unit.",
+    inputSchema: z.object({
+      seconds: z.number().min(2).max(600).optional().describe("Window, default 16"),
+      bpm: z.number().min(30).max(300).optional(),
+      bars: z.number().int().min(1).max(16).optional().describe("Force a length (default: fit 1/2/4/8/16 bars)"),
+      name: z.string().max(64).optional().describe("Local file name (no extension)"),
+      listenSeconds: Listen,
+    }),
+    annotations: READS,
+  }, function* ({ seconds, bpm, bars, name, listenSeconds }, ctx) {
+    const c = yield* session.capture(yield* hear(session, listenSeconds, seconds, ctx), bpm, bars ?? 0, name);
+    const d = describePattern(session, c.pattern);
+    return ok({ bpm: c.bpm, files: c.files, bars: d.bars, notes: d.notes }, d.grid);
+  });
+
+  tool("compare_playing", {
+    title: "Compare playing with a pattern",
+    description:
+      "Practice drills: compare the last N seconds of pad hits with a target pattern (step notes, a slot or a .BIN file). Returns a score, hits, misses and extra notes per pad, timing, accents, the most-missed steps and a grid. " +
+      "If the take was played along with play_pattern (best with a click), timing is against that: early or late, and offBySteps if they came in off the beat.",
+    inputSchema: z.object({
+      ...PatternSource,
+      seconds: z.number().min(2).max(600).optional().describe("Window, default 16"),
+      bpm: z.number().min(30).max(300).optional().describe("Tempo the person played at (default: what play_pattern played, MIDI clock, then the project tempo)"),
+      listenSeconds: Listen,
+    }),
+    annotations: READS,
+  }, function* (a, ctx) {
+    const { p } = yield* resolvePattern(kit, a);
+    const { grid, ...report } = yield* session.compare(yield* hear(session, a.listenSeconds, a.seconds, ctx), p, a.bpm);
+    return ok(report, grid);
+  });
+}

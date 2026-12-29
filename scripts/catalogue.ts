@@ -4,23 +4,22 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { LiveSession } from "../src/live/session";
+import { Effect, Layer } from "effect";
+import { Session } from "../src/live/session";
 import { localClient } from "../src/mcp/local";
-import { createServer } from "../src/mcp/server";
+import { computerLayer, createServer } from "../src/mcp/server";
 
 export const CATALOGUE = resolve(import.meta.dir, "../src/server/catalogue.json");
 
-export async function catalogue(): Promise<string> {
-  const home = mkdtempSync(join(tmpdir(), "404-agent-catalogue-"));
-  const session = new LiveSession({ fake: true, firmware: "stock", midiMap: { mode: "A" }, patternsDir: () => home, historyDir: () => join(home, "history") });
-  const client = await localClient(createServer(session, { version: "0", storeDir: () => home }), "0");
-  try {
-    return JSON.stringify(await client.listTools(), null, 1) + "\n";
-  } finally {
-    await client.close();
-    await session.close();
-    rmSync(home, { recursive: true, force: true });
-  }
-}
+export const catalogue: Effect.Effect<string> = Effect.scoped(Effect.gen(function* () {
+  const home = yield* Effect.acquireRelease(
+    Effect.sync(() => mkdtempSync(join(tmpdir(), "404-agent-catalogue-"))),
+    (dir) => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
+  );
+  const session = Session.layer({ fake: true, firmware: "stock", midiMap: { mode: "A" }, patternsDir: () => home, historyDir: () => join(home, "history") });
+  const server = yield* createServer("0").pipe(Effect.provide(Layer.mergeAll(session, computerLayer({ storeDir: () => home }))));
+  const client = yield* localClient(server, "0");
+  return JSON.stringify(yield* Effect.orDie(client.listTools), null, 1) + "\n";
+}));
 
-if (import.meta.main) writeFileSync(CATALOGUE, await catalogue());
+if (import.meta.main) writeFileSync(CATALOGUE, await Effect.runPromise(catalogue));

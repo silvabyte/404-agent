@@ -7,6 +7,8 @@ import { hasGitName } from "../history/history";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { Effect } from "effect";
+import { attempt, type UnitError } from "../errors";
 import type { Sp404Client } from "../device/client";
 import { unknownProjectEntries } from "../device/firmware";
 import { parseChain } from "../formats/chain";
@@ -14,34 +16,33 @@ import { renderGrid } from "../formats/grid";
 import { padLabel, projectDir, slotFromPatternFileName } from "../formats/pads";
 import { parsePadconf, type ProjectConf } from "../formats/padconf";
 import { info, notes, parsePattern } from "../formats/pattern";
-import { parseSmpHeader } from "../formats/smp";
 
 export interface SnapshotResult { dir: string; files: number; unknown: string[]; commit: string | null; conf: ProjectConf | null }
 
-async function walk(client: Sp404Client, path: string, out: Array<{ path: string; isDir: boolean }>) {
-  for (const e of await client.listDir(path)) {
+const walk = Effect.fnUntraced(function* (client: Sp404Client, path: string): Effect.fn.Return<Array<{ path: string; isDir: boolean }>, UnitError> {
+  const out: Array<{ path: string; isDir: boolean }> = [];
+  for (const e of yield* client.listDir(path)) {
     const p = `${path}/${e.name}`;
     out.push({ path: p, isDir: e.isDir });
-    if (e.isDir) await walk(client, p, out);
+    if (e.isDir) out.push(...(yield* walk(client, p)));
   }
-}
+  return out;
+});
 
-export async function snapshotProject(client: Sp404Client, project1: number, store: string, opts: { withSamples?: boolean; message?: string; log?: (s: string) => void } = {}): Promise<SnapshotResult> {
+export const snapshotProject = Effect.fnUntraced(function* (client: Sp404Client, project1: number, store: string, opts: { withSamples?: boolean; message?: string; log?: (s: string) => void } = {}): Effect.fn.Return<SnapshotResult, UnitError> {
   const log = opts.log ?? (() => {});
-  const remote = projectDir(project1);
+  const remote = yield* attempt(() => projectDir(project1));
   const name = `PROJECT_${String(project1).padStart(2, "0")}`;
-  const root = join(store, name);
-  const raw = join(root, "raw");
-  rmSync(root, { recursive: true, force: true });
-  mkdirSync(raw, { recursive: true });
+  const root = join(store, name), raw = join(root, "raw");
+  yield* attempt(() => {
+    rmSync(root, { recursive: true, force: true });
+    mkdirSync(raw, { recursive: true });
+  });
 
-  const top = await client.listDir(remote);
-  const unknown = unknownProjectEntries(top.map((e) => e.name));
-  const entries: Array<{ path: string; isDir: boolean }> = [];
-  await walk(client, remote, entries);
+  const unknown = unknownProjectEntries((yield* client.listDir(remote)).map((e) => e.name));
   const samples: string[] = [];
   let files = 0;
-  for (const e of entries) {
+  for (const e of yield* walk(client, remote)) {
     if (e.isDir) continue;
     const rel = e.path.slice(remote.length + 1);
     if (/^SMPL\/.*\.SMP$/i.test(rel) && !opts.withSamples) {
@@ -53,17 +54,21 @@ export async function snapshotProject(client: Sp404Client, project1: number, sto
       continue;
     }
     log(`  pull ${rel}`);
-    const data = await client.readFile(e.path, 256 << 20);
-    mkdirSync(dirname(join(raw, rel)), { recursive: true });
-    writeFileSync(join(raw, rel), data);
+    const data = yield* client.readFile(e.path, 256 << 20);
+    yield* attempt(() => {
+      mkdirSync(dirname(join(raw, rel)), { recursive: true });
+      writeFileSync(join(raw, rel), data);
+    });
     files++;
   }
-  const conf = existsSync(join(raw, "PADCONF.BIN")) ? parsePadconf(readFileSync(join(raw, "PADCONF.BIN"))) : null;
-  writeFileSync(join(root, "README.md"), renderProject(name, root, conf, samples, unknown));
-  writeFileSync(join(root, "samples.txt"), samples.sort().join("\n") + (samples.length ? "\n" : ""));
-  const commit = gitCommit(store, opts.message ?? `${name}: snapshot ${new Date().toISOString()}`);
-  return { dir: root, files, unknown, commit, conf };
-}
+  return yield* attempt(() => {
+    const conf = existsSync(join(raw, "PADCONF.BIN")) ? parsePadconf(readFileSync(join(raw, "PADCONF.BIN"))) : null;
+    writeFileSync(join(root, "README.md"), renderProject(name, root, conf, samples, unknown));
+    writeFileSync(join(root, "samples.txt"), samples.sort().join("\n") + (samples.length ? "\n" : ""));
+    const commit = gitCommit(store, opts.message ?? `${name}: snapshot ${new Date().toISOString()}`);
+    return { dir: root, files, unknown, commit, conf };
+  });
+});
 
 export function renderProject(name: string, root: string, conf: ProjectConf | null, samples: string[], unknown: string[]): string {
   const raw = join(root, "raw");
@@ -109,9 +114,4 @@ function gitCommit(store: string, message: string): string | null {
   const r = git("-c", "user.name=404-agent", "-c", "user.email=404-agent@localhost", "commit", "-q", "-m", message);
   if (r.status !== 0) return null; // nothing changed
   return git("rev-parse", "--short", "HEAD").stdout.trim();
-}
-
-export function smpSummary(bytes: Uint8Array): string {
-  const i = parseSmpHeader(bytes);
-  return `${i.channels === 1 ? "mono" : "stereo"} ${i.seconds.toFixed(2)} s${i.hashOk ? "" : " (header hash mismatch)"}`;
 }

@@ -8,6 +8,8 @@
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Scope, Semaphore } from "effect";
+import { attempt, DeviceUnavailable, Problem, type DeviceError, type UnitError } from "../errors";
 import type { PadHit, Sp404Client } from "../device/client";
 import type { FakeSp404 } from "../device/fake";
 import { grooveReport, timing, transcribe, type GrooveReport, type Reference } from "../analysis/groove";
@@ -25,12 +27,12 @@ import { History, type ChangeInfo } from "../history/history";
 import { fileKey, fxKey, padKey, projectKey, smpPath } from "../history/keys";
 import { FX_CC, FX_TARGETS, UnitStore, smpChannels, type FxState, type FxTarget } from "../history/unit";
 import { buildChain, type Chain } from "../formats/chain";
-import { blockName, describeBlock, isEmpty, newSampleBlock, planEdit, type PadEdit } from "../formats/padblock";
+import { blockName, describeBlock, isEmpty, newSampleBlock, planEdit, type PadBlock, type PadEdit } from "../formats/padblock";
 import { planSettings, type SettingsEdit } from "../formats/project";
 import { GLOBAL_TARGET } from "../protocol/control";
 import { assertWritable, normalizeToolPath } from "../device/safety";
 import { frames as pcmFrames, pcmToSmp, type Pcm } from "../audio/pcm";
-import { DeviceUnavailable, loadProject, openDevice, openMidiPort, type Device, type DeviceOptions, type ProjectContext } from "./device";
+import { loadProject, openDevice, openMidiPort, type Device, type DeviceOptions, type ProjectContext } from "./device";
 
 export interface SessionOptions extends DeviceOptions {
   /** Where local files (captures, exported patterns) go. */
@@ -69,17 +71,32 @@ export function encodeMidi(m: MidiOut): Uint8Array {
 /** When this server played something, and at what tempo. Times are ms epoch. */
 interface PlayedGrid { bpm: number; fromMs: number; stepZeroMs: number; toMs: number; click: boolean; against: "the click" | "the demo" }
 
+interface Playback { fiber: Fiber.Fiber<void>; what: string; grid: PlayedGrid }
+
+/** The open unit and everything running on it. Closing `scope` closes both ports. */
+interface Open<T> { value: T; scope: Scope.Closeable }
+
+/** The session the tools work on. */
+export class Session extends Context.Service<Session, LiveSession>()("404-agent/live/Session") {
+  /** A session that closes with its layer. It connects when someone calls start(). */
+  static readonly layer = (opts: SessionOptions) => Layer.effect(Session, LiveSession.make(opts));
+}
+
 export class LiveSession {
   readonly events = new EventLog();
-  private device: Device | null = null;
-  private midi: MidiPort | null = null;
+  private serial: Open<Device> | null = null;
+  private midiPort: Open<MidiPort> | null = null;
   private fakeUnit: FakeSp404 | null = null;
   private lastAttempt = 0;
-  private connecting: Promise<void> | null = null;
+  private connecting: Deferred.Deferred<void> | null = null;
   private clockTicks: number[] = [];
   private clockStart: number | undefined;
   private lastSel: { project: number; bank: number } | null = null;
-  private playback: { abort: AbortController; done: Promise<void>; what: string; grid: PlayedGrid } | null = null;
+  private playback: Playback | null = null;
+  /** Starting one playback at a time: two at once could both stop the old one and leave one unstoppable. */
+  private starting = Semaphore.makeUnsafe(1);
+  /** Notes still to be let go of, a moment after trigger. */
+  private releasing = new Set<Fiber.Fiber<void>>();
   /** The beat grid of the last thing this server played (a demo or a click), for timing takes against it. */
   private played: PlayedGrid | null = null;
   /** Changes (or undo/redo) under way. */
@@ -90,14 +107,22 @@ export class LiveSession {
   readonly history: History;
   private store: UnitStore;
 
+  /** A session that closes with its scope. */
+  static make(opts: SessionOptions): Effect.Effect<LiveSession, never, Scope.Scope> {
+    return Effect.acquireRelease(Effect.sync(() => new LiveSession(opts)), (s) => s.close());
+  }
+
+  /** Opens nothing: reading the change history needs no unit. */
   constructor(readonly opts: SessionOptions) {
-    this.store = new UnitStore({ requireClient: () => this.requireClient(), fx: this.fx, sendCc: (ch, cc, v) => this.sendCc(ch, cc, v), onPad: (p, b) => this.notePad(p, b.pad, blockName(b)) });
+    this.store = new UnitStore({ client: this.requireClient(), fx: this.fx, sendCc: (ch, cc, v) => this.sendCc(ch, cc, v), onPad: (p, b) => this.notePad(p, b.pad, blockName(b)) });
     this.history = new History(opts.historyDir(), this.store);
     // Remember effect values from earlier sessions, so undo can still put them back.
     const fxDir = join(this.history.dir, "fx");
     if (existsSync(fxDir)) for (const f of readdirSync(fxDir)) if (f.endsWith(".json")) try { this.fx[f.slice(0, -5)] = JSON.parse(readFileSync(join(fxDir, f), "utf8")); } catch {}
   }
 
+  private get device(): Device | null { return this.serial?.value ?? null; }
+  private get midi(): MidiPort | null { return this.midiPort?.value ?? null; }
   get client(): Sp404Client | null { return this.device?.client ?? null; }
   get fake(): FakeSp404 | null { return this.device?.fake ?? null; }
   get firmware() { return this.device?.firmware ?? (this.opts.firmware === "auto" ? "unknown" : this.opts.firmware); }
@@ -105,65 +130,108 @@ export class LiveSession {
 
   padName(pad: number): string { return this.padNames[pad]?.trim() ?? ""; }
 
-  /** Settles once the first connection attempt (from start) is over. Tools wait for it. */
-  ready: Promise<void> = Promise.resolve();
+  private started = Deferred.makeUnsafe<void>();
 
-  /** Connect to whatever is there. Never throws for a missing unit: the session stays up and retries on use. */
-  start(): Promise<void> {
-    this.ready = (async () => {
-      await this.connect();
-      if (this.fake && this.opts.fakePlay) this.fake.startPlayer();
-    })();
-    return this.ready;
+  /** Done once the first connection attempt (from start) is over. Tools wait for it. */
+  ready: Effect.Effect<void> = Effect.void;
+
+  /** Connect to whatever is there. A missing unit is fine: the session stays up and retries on use. */
+  start(): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      const started = (this.started = Deferred.makeUnsafe<void>());
+      this.ready = Deferred.await(started);
+      return this.connect().pipe(
+        Effect.andThen(Effect.sync(() => { if (this.fake && this.opts.fakePlay) this.fake.startPlayer(); })),
+        Effect.ensuring(Deferred.succeed(started, undefined)),
+      );
+    });
   }
 
-  private connect(): Promise<void> {
-    this.connecting ??= this.doConnect().finally(() => { this.connecting = null; });
-    return this.connecting;
+  /** Callers that come while it's connecting share the attempt, so one of them going away doesn't stop it. */
+  private connect(): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      if (this.connecting) return Deferred.await(this.connecting);
+      const done = (this.connecting = Deferred.makeUnsafe<void>());
+      return Effect.uninterruptible(this.doConnect().pipe(
+        Effect.ensuring(Effect.suspend(() => { this.connecting = null; return Deferred.succeed(done, undefined); })),
+      ));
+    });
   }
 
-  private async doConnect(): Promise<void> {
-    this.lastAttempt = Date.now();
-    const log = this.opts.log ?? (() => {});
-    if (!this.client) {
-      const old = this.device;
-      try {
-        this.device = await openDevice({ ...this.opts, serial: "optional", log }, this.fakeUnit ?? undefined);
-        this.fakeUnit = this.device.fake;
-        await old?.close();
-      } catch (e) {
-        log(`(${(e as Error).message})`);
-      }
-      const c: Sp404Client | null = this.device?.client ?? null;
-      if (c) {
-        c.onStatus((s) => {
-          if (!this.lastSel || s.project !== this.lastSel.project || s.bank !== this.lastSel.bank) {
-            const projectChanged = this.lastSel?.project !== s.project;
-            this.lastSel = { project: s.project, bank: s.bank };
-            const pad = s.bank * 16 + s.pad;
-            this.events.push({ type: "selection", project: s.project + 1, bank: BANKS[s.bank] ?? "?", pad: padLabel(pad), name: this.padName(pad) });
-            if (projectChanged) void this.refreshProject(s.project + 1);
-          }
-        });
-        c.onHit((h) => { if (!this.midi) this.pushHit(h); });
-        c.onDeviceError((code) => this.events.push({ type: "device-error", code }));
-        c.setPollInterval(this.midi ? 500 : 100);
-        c.start();
-        this.events.push({ type: "connection", state: "serial-connected", detail: this.device!.serialPath ?? undefined });
-      }
-    }
-    if (!this.midi) {
-      this.midi = openMidiPort({ midi: this.opts.midi, log }, this.fake);
-      if (this.midi) {
-        const parser = new MidiParser();
-        this.midi.onMessage((b) => {
-          const now = Date.now();
-          for (const ev of parser.push(b)) this.onMidi(ev, now);
-        });
-        this.client?.setPollInterval(500);
-        this.events.push({ type: "connection", state: "midi-connected", detail: this.midi.name });
-      }
-    }
+  private readonly log = (m: string) => this.opts.log?.(m);
+
+  private doConnect(): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      this.lastAttempt = Date.now();
+      if (!this.client) yield* this.connectSerial();
+      if (!this.midi) yield* this.connectMidi();
+    });
+  }
+
+  /** Open something in a scope of its own, which is closed again if that fails. */
+  private open<T, E>(open: Effect.Effect<T, E, Scope.Scope>): Effect.Effect<Open<T>, E> {
+    return Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const value = yield* open.pipe(Scope.provide(scope), Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))));
+      return { value, scope };
+    });
+  }
+
+  private connectSerial(): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      const old = this.serial;
+      const opened = yield* this.open(openDevice({ ...this.opts, serial: "optional", log: this.log }, this.fakeUnit ?? undefined)).pipe(
+        Effect.catch((e) => Effect.sync(() => { this.log(`(${e.message})`); return null; })),
+      );
+      if (!opened) return;
+      this.serial = opened;
+      this.fakeUnit = opened.value.fake;
+      if (old) yield* Scope.close(old.scope, Exit.void);
+      const c = opened.value.client;
+      if (!c) return;
+      c.onStatus((s) => {
+        if (this.lastSel && s.project === this.lastSel.project && s.bank === this.lastSel.bank) return;
+        const projectChanged = this.lastSel?.project !== s.project;
+        this.lastSel = { project: s.project, bank: s.bank };
+        const pad = s.bank * 16 + s.pad;
+        this.events.push({ type: "selection", project: s.project + 1, bank: BANKS[s.bank] ?? "?", pad: padLabel(pad), name: this.padName(pad) });
+        if (projectChanged) Effect.runFork(Effect.forkIn(this.refreshProject(s.project + 1), opened.scope, { startImmediately: true }));
+      });
+      c.onHit((h) => { if (!this.midi) this.pushHit(h); });
+      c.onDeviceError((code) => this.events.push({ type: "device-error", code }));
+      c.onLost((why) => this.lose("serial", why));
+      yield* c.setPollInterval(this.midi ? 500 : 100);
+      yield* c.start();
+      this.events.push({ type: "connection", state: "serial-connected", detail: opened.value.serialPath ?? undefined });
+    });
+  }
+
+  private connectMidi(): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      const opened = yield* this.open(openMidiPort({ midi: this.opts.midi, log: this.log }, this.fake));
+      const port = opened.value;
+      if (!port) return;
+      this.midiPort = { value: port, scope: opened.scope };
+      const parser = new MidiParser();
+      port.onMessage((b) => {
+        const now = Date.now();
+        for (const ev of parser.push(b)) this.onMidi(ev, now);
+      });
+      port.onLost?.((why) => this.lose("midi", why));
+      if (this.client) yield* this.client.setPollInterval(500);
+      this.events.push({ type: "connection", state: "midi-connected", detail: port.name });
+    });
+  }
+
+  /** The cable came out or the unit went off. Let go of the dead port, so the next call opens a new one. */
+  private lose(which: "serial" | "midi", why: string) {
+    const was = which === "serial" ? this.serial : this.midiPort;
+    if (!was) return;
+    if (which === "serial") this.serial = null;
+    else this.midiPort = null;
+    this.log(`(lost the ${which === "serial" ? "serial" : "MIDI"} connection: ${why})`);
+    this.events.push({ type: "connection", state: `${which}-lost`, detail: why });
+    Effect.runFork(Scope.close(was.scope, Exit.void));
   }
 
   private onMidi(ev: ReturnType<MidiParser["push"]>[number], now: number) {
@@ -204,38 +272,43 @@ export class LiveSession {
     return fromFile.map((n, pad) => this.livePadNames.get(`${project1}:${pad}`) ?? n);
   }
 
-  private async refreshProject(project1: number) {
-    if (!this.client) return;
-    try {
-      const p = await loadProject(this.client, project1, 0);
+  private refreshProject(project1: number): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      const client = this.client;
+      if (!client) return;
+      const p = yield* loadProject(client, project1, 0);
       p.padNames = this.livePadNamesFor(project1, p.padNames);
       // Tempo and name live: the settings reply is current, PADCONF.BIN can lag.
-      const s = await this.client.projectSettings(project1).catch(() => null);
+      const s = yield* Effect.orElseSucceed(client.projectSettings(project1), () => null);
       if (s) Object.assign(p, { tempo: s.tempo, name: s.name || p.name });
       this.project = p;
-    } catch (e) {
-      this.opts.log?.(`(could not read project ${project1}: ${(e as Error).message})`);
-    }
+    }).pipe(Effect.catch((e) => Effect.sync(() => this.log(`(could not read project ${project1}: ${e.message})`))));
+  }
+
+  /** Read the current project again, after something that may have changed it. */
+  private refreshCurrent(): Effect.Effect<void> {
+    return Effect.suspend(() => (this.project ? this.refreshProject(this.project.project) : Effect.void));
   }
 
   /** Reconnect if something is missing (unit plugged in later), at most every 2 s. */
-  async ensure(): Promise<void> {
-    this.refreshSimulated();
-    if (this.client && this.midi) return;
-    if (Date.now() - this.lastAttempt < 2000) return this.connecting ?? undefined;
-    await this.connect();
+  ensure(): Effect.Effect<void> {
+    return Effect.andThen(this.refreshSimulated(), Effect.suspend(() => {
+      if (this.client && this.midi) return Effect.void;
+      if (Date.now() - this.lastAttempt < 2000) return this.connecting ? Deferred.await(this.connecting) : Effect.void;
+      return this.connect();
+    }));
   }
 
-  requireClient(): Sp404Client {
-    if (this.client) return this.client;
-    throw new DeviceUnavailable(
-      this.opts.fake ? "simulated unit not connected" : "the SP-404MKII isn't connected. Ask the person to plug it in with USB-C (no hub), power it on, and run `404-agent doctor`.",
-    );
+  requireClient(): Effect.Effect<Sp404Client, DeviceUnavailable> {
+    return Effect.suspend(() => this.client ? Effect.succeed(this.client) : Effect.fail(new DeviceUnavailable({
+      message: this.opts.fake ? "simulated unit not connected" : "the SP-404MKII isn't connected. Ask the person to plug it in with USB-C (no hub), power it on, and run `404-agent doctor`.",
+    })));
   }
 
-  requireMidi(): MidiPort {
-    if (this.midi) return this.midi;
-    throw new DeviceUnavailable("the unit's USB MIDI port isn't open. Check that `amidi -l` lists the SP-404MKII and no other program is using it.");
+  requireMidi(): Effect.Effect<MidiPort, DeviceUnavailable> {
+    return Effect.suspend(() => this.midi ? Effect.succeed(this.midi) : Effect.fail(new DeviceUnavailable({
+      message: "the unit's USB MIDI port isn't open. Check that `amidi -l` lists the SP-404MKII and no other program is using it.",
+    })));
   }
 
   /** Tempo from MIDI clock, if the unit has sent clock in the last second. */
@@ -246,38 +319,40 @@ export class LiveSession {
     return bpm > 30 && bpm < 300 ? bpm : undefined;
   }
 
-  async status() {
-    await this.ensure();
-    let unit: unknown = null;
-    if (this.client) {
-      try {
-        const s = await this.client.status();
-        const pad = s.bank * 16 + s.pad;
-        unit = { project: s.project + 1, bank: BANKS[s.bank], selectedPad: padLabel(pad), selectedPadName: this.padName(pad), sounding: s.position !== null, onMenuScreen: s.workingMode !== 0 };
-        if (!this.project || this.project.project !== s.project + 1) await this.refreshProject(s.project + 1);
-      } catch (e) {
-        unit = { error: (e as Error).message };
-      }
-    }
-    return {
-      connection: {
-        serial: this.device?.serialPath ?? null,
-        midi: this.midi?.name ?? null,
-        simulated: !!this.opts.fake,
-      },
-      firmware: this.firmware,
-      unit,
-      project: this.project && { number: this.project.project, name: this.project.name, tempo: this.project.tempo, nonStockData: this.project.nonStock },
-      tempoFromClock: this.clockBpm() ?? null,
-      history: {
-        ...(({ undoDepth, redoDepth }) => ({ undoDepth, redoDepth }))(this.history.stacks(0)),
-        lastChange: this.history.stacks(1).undo[0]?.label ?? null,
-        dir: this.history.dir,
-        note: "Every change to the unit is committed to this git history; undo/redo put it back. Firmware and bootloader files are never written.",
-      },
-      playback: this.playback?.what ?? null,
-      eventCursor: this.events.cursor,
-    };
+  status() {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.ensure();
+      const unit = this.client ? yield* this.selection(this.client).pipe(Effect.catch((e) => Effect.succeed({ error: e.message }))) : null;
+      return {
+        connection: {
+          serial: this.device?.serialPath ?? null,
+          midi: this.midi?.name ?? null,
+          simulated: !!this.opts.fake,
+        },
+        firmware: this.firmware,
+        unit,
+        project: this.project && { number: this.project.project, name: this.project.name, tempo: this.project.tempo, nonStockData: this.project.nonStock },
+        tempoFromClock: this.clockBpm() ?? null,
+        history: {
+          ...(({ undoDepth, redoDepth }) => ({ undoDepth, redoDepth }))(this.history.stacks(0)),
+          lastChange: this.history.stacks(1).undo[0]?.label ?? null,
+          dir: this.history.dir,
+          note: "Every change to the unit is committed to this git history; undo/redo put it back. Firmware and bootloader files are never written.",
+        },
+        playback: this.playback?.what ?? null,
+        eventCursor: this.events.cursor,
+      };
+    });
+  }
+
+  private selection(client: Sp404Client) {
+    return Effect.gen({ self: this }, function* () {
+      const s = yield* client.status();
+      const pad = s.bank * 16 + s.pad;
+      const unit = { project: s.project + 1, bank: BANKS[s.bank], selectedPad: padLabel(pad), selectedPadName: this.padName(pad), sounding: s.position !== null, onMenuScreen: s.workingMode !== 0 };
+      if (this.project?.project !== s.project + 1) yield* this.refreshProject(s.project + 1);
+      return unit;
+    });
   }
 
   /** Pad hits from the last `seconds`, as analysis input. */
@@ -320,93 +395,96 @@ export class LiveSession {
    * Compare the last `seconds` of playing with a target pattern (a practice drill). Tempo: what
    * this server played along with it, else the one given, else MIDI clock, else the project's.
    */
-  compare(seconds: number, target: Pattern, bpm?: number): DrillReport & { tempoSource: string; hitsOutsideTheClick?: number } {
-    const { hits, ref, outside } = this.take(seconds, bpm);
-    const clock = bpm || ref ? undefined : this.clockBpm();
-    const tempo = ref?.bpm ?? bpm ?? clock ?? this.project?.tempo;
-    if (!tempo) throw new Error("tempo unknown: pass bpm");
-    const { notes, bars, beatsPerBar } = patternToSteps(target);
-    const report = compareToTarget(hits, { notes: notes.map((n) => ({ step: n.step, pad: parsePadLabel(n.pad), velocity: n.velocity })), steps: bars * beatsPerBar * 4, stepsPerBar: beatsPerBar * 4 }, tempo, {
-      reference: ref ?? undefined,
-      padNames: this.padNames,
+  compare(seconds: number, target: Pattern, bpm?: number): Effect.Effect<DrillReport & { tempoSource: string; hitsOutsideTheClick?: number }, UnitError> {
+    return attempt(() => {
+      const { hits, ref, outside } = this.take(seconds, bpm);
+      const clock = bpm || ref ? undefined : this.clockBpm();
+      const tempo = ref?.bpm ?? bpm ?? clock ?? this.project?.tempo;
+      if (!tempo) throw new Problem({ message: "tempo unknown: pass bpm" });
+      const { notes, bars, beatsPerBar } = patternToSteps(target);
+      const report = compareToTarget(hits, { notes: notes.map((n) => ({ step: n.step, pad: parsePadLabel(n.pad), velocity: n.velocity })), steps: bars * beatsPerBar * 4, stepsPerBar: beatsPerBar * 4 }, tempo, {
+        reference: ref ?? undefined,
+        padNames: this.padNames,
+      });
+      const source = ref ? (ref.against === "MIDI clock" ? "clock" : "playback") : bpm ? "given" : clock ? "clock" : "project";
+      return { tempoSource: source, ...(outside ? { hitsOutsideTheClick: outside } : {}), ...report };
     });
-    const source = ref ? (ref.against === "MIDI clock" ? "clock" : "playback") : bpm ? "given" : clock ? "clock" : "project";
-    return { tempoSource: source, ...(outside ? { hitsOutsideTheClick: outside } : {}), ...report };
   }
 
   /** Quantise the last `seconds` of playing into a pattern and save it locally as .BIN + .mid. */
-  capture(seconds = 16, bpm?: number, bars = 0, name?: string): { pattern: Pattern; bpm: number; files: { bin: string; mid: string } } {
-    const { hits, ref } = this.take(seconds, bpm);
-    const report = grooveReport(hits, { bpm, ...(ref ? { reference: ref } : { clockBpm: this.clockBpm() }) });
-    if (!report.tempo || hits.length < 6) throw new Error(`not enough to capture: ${hits.length} hit(s) in the last ${seconds} s${report.tempo ? "" : ". Pass bpm"}`);
-    // A reference's exact tempo, so its grid doesn't drift over a long take.
-    const bpmUsed = ref?.bpm ?? report.tempo.bpm;
-    const t = timing(hits, bpmUsed, ref?.startMs)!;
-    const pattern = transcribe(hits, bpmUsed, t.phase, bars, ref?.startMs ?? this.clockStart ?? hits[0]!.t);
-    const files = this.savePattern(pattern, report.tempo.bpm, name ?? `capture-${stamp()}`);
-    return { pattern, bpm: report.tempo.bpm, files };
+  capture(seconds = 16, bpm?: number, bars = 0, name?: string): Effect.Effect<{ pattern: Pattern; bpm: number; files: { bin: string; mid: string } }, UnitError> {
+    return Effect.gen({ self: this }, function* () {
+      const { pattern, bpm: played } = yield* attempt(() => {
+        const { hits, ref } = this.take(seconds, bpm);
+        const report = grooveReport(hits, { bpm, ...(ref ? { reference: ref } : { clockBpm: this.clockBpm() }) });
+        if (!report.tempo || hits.length < 6) throw new Problem({ message: `not enough to capture: ${hits.length} hit(s) in the last ${seconds} s${report.tempo ? "" : ". Pass bpm"}` });
+        // A reference's exact tempo, so its grid doesn't drift over a long take.
+        const bpmUsed = ref?.bpm ?? report.tempo.bpm;
+        const t = timing(hits, bpmUsed, ref?.startMs)!;
+        return { pattern: transcribe(hits, bpmUsed, t.phase, bars, ref?.startMs ?? this.clockStart ?? hits[0]!.t), bpm: report.tempo.bpm };
+      });
+      return { pattern, bpm: played, files: yield* this.savePattern(pattern, played, name ?? `capture-${stamp()}`) };
+    });
   }
 
-  savePattern(p: Pattern, bpm: number, name: string): { bin: string; mid: string } {
-    const safe = basename(name).replace(/[^\w.-]+/g, "_").replace(/\.(BIN|mid)$/i, "") || `pattern-${stamp()}`;
-    const dir = this.opts.patternsDir();
-    const bin = join(dir, `${safe}.BIN`), mid = join(dir, `${safe}.mid`);
-    writeFileSync(bin, serializePattern(p));
-    writeFileSync(mid, patternToSmf(p, bpm));
-    return { bin, mid };
+  savePattern(p: Pattern, bpm: number, name: string): Effect.Effect<{ bin: string; mid: string }, UnitError> {
+    return attempt(() => {
+      const safe = basename(name).replace(/[^\w.-]+/g, "_").replace(/\.(BIN|mid)$/i, "") || `pattern-${stamp()}`;
+      const dir = this.opts.patternsDir();
+      const bin = join(dir, `${safe}.BIN`), mid = join(dir, `${safe}.mid`);
+      writeFileSync(bin, serializePattern(p));
+      writeFileSync(mid, patternToSmf(p, bpm));
+      return { bin, mid };
+    });
   }
 
-  /** Play pads on the unit now (or `atMs` from now), over USB MIDI. */
-  async trigger(hits: Array<{ pad: string; velocity?: number; atMs?: number }>): Promise<number> {
-    await this.ensure();
-    const port = this.requireMidi();
-    const parsed = hits.map((h) => ({ pad: parsePadLabel(h.pad), velocity: Math.max(1, Math.min(127, Math.round(h.velocity ?? 100))), atMs: Math.max(0, h.atMs ?? 0) }));
-    this.events.push({ type: "agent", action: "trigger", detail: hits.map((h) => h.pad) });
-    const t0 = Date.now();
-    for (const h of parsed.sort((a, b) => a.atMs - b.atMs)) {
-      const wait = t0 + h.atMs - Date.now();
-      if (wait > 1) await Bun.sleep(wait);
-      const [ch, note] = padToNote(h.pad, this.opts.midiMap);
-      port.send(noteOn(ch, note, h.velocity));
-      setTimeout(() => port.send(noteOff(ch, note)), 80);
-    }
-    return parsed.length;
+  /** Play pads on the unit now (or `atMs` from now), over USB MIDI. Once started it plays all of them, even if the call is cancelled. */
+  trigger(hits: Array<{ pad: string; velocity?: number; atMs?: number }>): Effect.Effect<number, UnitError> {
+    return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
+      yield* this.ensure();
+      const port = yield* this.requireMidi();
+      const parsed = yield* attempt(() => hits.map((h) => ({ note: padToNote(parsePadLabel(h.pad), this.opts.midiMap), velocity: Math.max(1, Math.min(127, Math.round(h.velocity ?? 100))), atMs: Math.max(0, h.atMs ?? 0) })));
+      this.events.push({ type: "agent", action: "trigger", detail: hits.map((h) => h.pad) });
+      const t0 = Date.now();
+      for (const h of parsed.sort((a, b) => a.atMs - b.atMs)) {
+        const wait = t0 + h.atMs - Date.now();
+        if (wait > 1) yield* Effect.sleep(wait);
+        yield* attempt(() => port.send(noteOn(...h.note, h.velocity)));
+        const release = yield* Effect.forkDetach(Effect.andThen(Effect.sleep(80), Effect.ignore(attempt(() => port.send(noteOff(...h.note))))));
+        this.releasing.add(release);
+        release.addObserver(() => this.releasing.delete(release));
+      }
+      return parsed.length;
+    }));
   }
 
   /** Start playing a pattern on the unit in the background. Replaces whatever is playing. */
-  play(p: Pattern, bpm: number, loops: number, what: string, click: Omit<ClickOptions, "onStart"> = {}): Promise<{ countInMs: number; totalMs: number }> {
-    // One at a time: two plays at once could both stop the old one and leave one unstoppable.
-    const run = this.playQueue.then(() => this.startPlaying(p, bpm, loops, what, click));
-    this.playQueue = run.catch(() => {});
-    return run;
-  }
-
-  private playQueue: Promise<unknown> = Promise.resolve();
-
-  private async startPlaying(p: Pattern, bpm: number, loops: number, what: string, click: Omit<ClickOptions, "onStart">): Promise<{ countInMs: number; totalMs: number }> {
-    await this.ensure();
-    const port = this.requireMidi();
-    await this.stop();
-    const abort = new AbortController();
-    const len = auditionLength(p, bpm, loops, click.clickPad === undefined ? 0 : click.countIn);
-    const grid: PlayedGrid = { bpm, fromMs: Date.now(), stepZeroMs: Date.now() + len.countInMs, toMs: Date.now() + len.totalMs, click: click.clickPad !== undefined,
-      // What the person hears through the take: the click, or the pattern itself after a count-in.
-      against: click.clickPad !== undefined && (click.muted || click.click) ? "the click" : "the demo" };
-    this.played = grid;
-    const done = audition(port, p, bpm, loops, this.opts.midiMap, abort.signal, {
-      ...click,
-      onStart: (stepZeroMs) => { grid.stepZeroMs = stepZeroMs; grid.fromMs = stepZeroMs - len.countInMs; grid.toMs = grid.fromMs + len.totalMs; },
-    })
-      .catch((e) => this.opts.log?.(`(playback failed: ${(e as Error).message})`))
-      .finally(() => {
-        if (this.playback?.abort === abort) {
+  play(p: Pattern, bpm: number, loops: number, what: string, click: Omit<ClickOptions, "onStart"> = {}): Effect.Effect<{ countInMs: number; totalMs: number }, UnitError> {
+    return this.starting.withPermit(Effect.gen({ self: this }, function* () {
+      yield* this.ensure();
+      const port = yield* this.requireMidi();
+      yield* this.stop();
+      const len = auditionLength(p, bpm, loops, click.clickPad === undefined ? 0 : click.countIn);
+      const grid: PlayedGrid = { bpm, fromMs: Date.now(), stepZeroMs: Date.now() + len.countInMs, toMs: Date.now() + len.totalMs, click: click.clickPad !== undefined,
+        // What the person hears through the take: the click, or the pattern itself after a count-in.
+        against: click.clickPad !== undefined && (click.muted || click.click) ? "the click" : "the demo" };
+      this.played = grid;
+      const run = audition(port, p, bpm, loops, this.opts.midiMap, {
+        ...click,
+        onStart: (stepZeroMs) => { grid.stepZeroMs = stepZeroMs; grid.fromMs = stepZeroMs - len.countInMs; grid.toMs = grid.fromMs + len.totalMs; },
+      }).pipe(
+        Effect.catch((e) => Effect.sync(() => this.log(`(playback failed: ${e.message})`))),
+        // Unless stop() already took it down.
+        Effect.ensuring(Effect.sync(() => {
+          if (this.playback?.grid !== grid) return;
           this.playback = null;
           this.events.push({ type: "agent", action: "playback-ended", detail: what });
-        }
-      });
-    this.playback = { abort, done, what, grid };
-    this.events.push({ type: "agent", action: "playback-started", detail: { what, bpm, loops, ...click } });
-    return len;
+        })),
+      );
+      this.playback = { fiber: yield* Effect.forkDetach(run), what, grid };
+      this.events.push({ type: "agent", action: "playback-started", detail: { what, bpm, loops, ...click } });
+      return len;
+    }));
   }
 
   /** A click take from play_pattern that is still going, if there is one. */
@@ -418,73 +496,90 @@ export class LiveSession {
   /** Whether play_pattern is still playing. */
   get playing(): boolean { return this.playback !== null; }
 
-  /** Resolves when the current playback ends (or at once if nothing plays). */
-  async finished(): Promise<void> { await this.playback?.done; }
-
-  async stop(): Promise<boolean> {
-    const pb = this.playback;
-    if (!pb) return false;
-    this.playback = null;
-    pb.abort.abort();
-    await pb.done;
-    // Stopped early: the grid only holds up to here.
-    pb.grid.toMs = Math.min(pb.grid.toMs, Date.now());
-    this.events.push({ type: "agent", action: "playback-stopped", detail: pb.what });
-    return true;
+  /** Done when the current playback ends (or at once if nothing plays). */
+  finished(): Effect.Effect<void> {
+    return Effect.suspend(() => (this.playback ? Effect.asVoid(Fiber.await(this.playback.fiber)) : Effect.void));
   }
 
-  async sendMidi(msgs: MidiOut[]): Promise<number> {
-    await this.ensure();
-    const port = this.requireMidi();
-    const bytes = msgs.map(encodeMidi);
-    for (const b of bytes) port.send(b);
-    this.events.push({ type: "agent", action: "midi", detail: msgs });
-    return bytes.length;
+  stop(): Effect.Effect<boolean> {
+    return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
+      const pb = this.playback;
+      if (!pb) return false;
+      this.playback = null;
+      yield* Fiber.interrupt(pb.fiber);
+      // Stopped early: the grid only holds up to here.
+      pb.grid.toMs = Math.min(pb.grid.toMs, Date.now());
+      this.events.push({ type: "agent", action: "playback-stopped", detail: pb.what });
+      return true;
+    }));
   }
 
-  async selectProject(project1: number): Promise<void> {
-    await this.ensure();
-    projectDir(project1);
-    await this.requireClient().selectProject(project1);
-    this.events.push({ type: "agent", action: "select-project", detail: project1 });
-    await this.refreshProject(project1);
+  sendMidi(msgs: MidiOut[]): Effect.Effect<number, UnitError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.ensure();
+      const port = yield* this.requireMidi();
+      yield* attempt(() => { for (const b of msgs.map(encodeMidi)) port.send(b); });
+      this.events.push({ type: "agent", action: "midi", detail: msgs });
+      return msgs.length;
+    });
+  }
+
+  selectProject(project1: number): Effect.Effect<void, UnitError> {
+    return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
+      yield* this.ensure();
+      yield* attempt(() => projectDir(project1));
+      yield* (yield* this.requireClient()).selectProject(project1);
+      this.events.push({ type: "agent", action: "select-project", detail: project1 });
+      yield* this.refreshProject(project1);
+    }));
   }
 
   // ---------------------------------------------------------------- changes (all versioned)
 
-  private async sendCc(channel: number, controller: number, value: number): Promise<void> {
-    await this.ensure();
-    this.requireMidi().send(encodeMidi({ type: "cc", channel, controller, value }));
+  private sendCc(channel: number, controller: number, value: number): Effect.Effect<void, UnitError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.ensure();
+      const port = yield* this.requireMidi();
+      yield* attempt(() => port.send(encodeMidi({ type: "cc", channel, controller, value })));
+    });
   }
 
   /** Pick up what another --fake process saved. Never fails a call. */
-  private refreshSimulated() {
-    // Not in the middle of a change: it would apply to a unit it didn't read.
-    if (this.changing) return;
-    try {
-      this.device?.refresh();
-    } catch (e) {
-      this.opts.log?.(`(could not reload the simulated unit: ${(e as Error).message})`);
-    }
+  private refreshSimulated(): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      // Not in the middle of a change: it would apply to a unit it didn't read.
+      if (this.changing || !this.device) return Effect.void;
+      return this.device.refresh.pipe(Effect.catch((e) => Effect.sync(() => this.log(`(could not reload the simulated unit: ${e.message})`))));
+    });
   }
 
   /** Save the simulated unit if it's kept between runs. Never fails a change. */
-  private persist() {
-    try {
-      this.device?.persist();
-    } catch (e) {
-      this.opts.log?.(`(could not save the simulated unit: ${(e as Error).message})`);
-    }
+  private persist(): Effect.Effect<void> {
+    return Effect.suspend(() => this.device?.persist ?? Effect.void).pipe(Effect.catch((e) => Effect.sync(() => this.log(`(could not save the simulated unit: ${e.message})`))));
+  }
+
+  /** Everything that changes the unit goes through here: it runs to its end, and the simulated unit is saved after it. */
+  private changingUnit<A, E>(run: Effect.Effect<A, E>): Effect.Effect<A, E> {
+    return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
+      yield* this.ensure();
+      this.changing++;
+      return yield* run.pipe(Effect.ensuring(Effect.suspend(() => { this.changing--; return this.persist(); })));
+    }));
   }
 
   /** Run a change under version control and log it on the timeline. */
-  private async change<R>(label: string, keys: string[], apply: () => Promise<R>): Promise<{ result: R; change: ChangeInfo }> {
-    await this.ensure();
-    this.changing++;
-    const r = await this.history.change(label, keys, apply).finally(() => { this.changing--; this.persist(); });
-    this.events.push({ type: "agent", action: "change", detail: { id: r.change.id, label, commit: r.change.commit } });
-    if (this.project && keys.some((k) => k.includes(`PROJECT_${String(this.project!.project).padStart(2, "0")}`))) await this.refreshProject(this.project.project);
-    return r;
+  private change<R, E>(label: string, keys: string[], apply: Effect.Effect<R, E>): Effect.Effect<{ result: R; change: ChangeInfo }, E | UnitError> {
+    return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
+      const r = yield* this.changingUnit(this.history.change(label, keys, apply));
+      this.events.push({ type: "agent", action: "change", detail: { id: r.change.id, label, commit: r.change.commit } });
+      if (this.project && keys.some((k) => k.includes(`PROJECT_${String(this.project!.project).padStart(2, "0")}`))) yield* this.refreshCurrent();
+      return r;
+    }));
+  }
+
+  /** Do something with the unit in a project, then put the unit back in the one it was in. */
+  private inProject<A, E>(project1: number, use: (c: Sp404Client) => Effect.Effect<A, E>): Effect.Effect<A, E | DeviceError | DeviceUnavailable> {
+    return Effect.flatMap(this.requireClient(), (c) => c.inProject(project1, use(c)));
   }
 
   /** A note for the agent when DOOM OS might keep its own copy of what was changed. */
@@ -492,209 +587,201 @@ export class LiveSession {
     return this.firmware === "doomos" ? [`DOOM OS keeps its own data alongside ${what}, and writing them from outside hasn't been tested. Ask the person to check the unit; undo if it's wrong.`] : [];
   }
 
-  async writePattern(project1: number, slot: number, p: Pattern) {
-    const path = `${projectDir(project1)}/PTN/${patternFileName(slot)}`;
-    const data = serializePattern(p);
-    const r = await this.change(`write pattern ${padLabel(slot)} in project ${project1}`, [fileKey(path)], () => this.requireClient().writePatternLive(project1, path, data));
+  writePattern = Effect.fnUntraced(function* (this: LiveSession, project1: number, slot: number, p: Pattern) {
+    const { path, data } = yield* attempt(() => ({ path: patternPath(project1, slot), data: serializePattern(p) }));
+    const r = yield* this.change(`write pattern ${padLabel(slot)} in project ${project1}`, [fileKey(path)], Effect.flatMap(this.requireClient(), (c) => c.writePatternLive(project1, path, data)));
     return { path, change: r.change, notes: this.doomNote("patterns") };
-  }
+  });
 
-  async deletePattern(project1: number, slot: number) {
-    const path = `${projectDir(project1)}/PTN/${patternFileName(slot)}`;
-    const r = await this.change(`delete pattern ${padLabel(slot)} in project ${project1}`, [fileKey(path)], async () => {
-      const c = this.requireClient();
-      if (!(await c.stat(path))) throw new Error(`project ${project1} has no pattern ${padLabel(slot)}`);
-      await c.withReload(project1, () => c.deleteFile(path));
-    });
+  deletePattern = Effect.fnUntraced(function* (this: LiveSession, project1: number, slot: number) {
+    const path = yield* attempt(() => patternPath(project1, slot));
+    const remove = Effect.flatMap(this.requireClient(), (c) => Effect.gen(function* () {
+      if (!(yield* c.stat(path))) return yield* new Problem({ message: `project ${project1} has no pattern ${padLabel(slot)}` });
+      yield* c.withReload(project1, c.deleteFile(path));
+    }));
+    const r = yield* this.change(`delete pattern ${padLabel(slot)} in project ${project1}`, [fileKey(path)], remove);
     return { path, change: r.change };
-  }
+  });
 
-  async writeChain(project1: number, index: number, chain: Chain) {
-    if (!(index >= 0 && index <= 15)) throw new RangeError("chain must be 1-16");
-    const path = `${projectDir(project1)}/PTN/PATTERNCHAIN_${String(index).padStart(2, "0")}.CHN`;
-    const data = new TextEncoder().encode(buildChain(chain));
-    const r = await this.change(`write chain ${index + 1} in project ${project1}`, [fileKey(path)], () => this.requireClient().writePatternLive(project1, path, data));
+  writeChain = Effect.fnUntraced(function* (this: LiveSession, project1: number, index: number, chain: Chain) {
+    if (!(index >= 0 && index <= 15)) return yield* new Problem({ message: "chain must be 1-16" });
+    const { path, data } = yield* attempt(() => ({ path: `${projectDir(project1)}/PTN/PATTERNCHAIN_${String(index).padStart(2, "0")}.CHN`, data: new TextEncoder().encode(buildChain(chain)) }));
+    const r = yield* this.change(`write chain ${index + 1} in project ${project1}`, [fileKey(path)], Effect.flatMap(this.requireClient(), (c) => c.writePatternLive(project1, path, data)));
     return { path, change: r.change };
-  }
+  });
 
   /** Write any file on the unit (firmware/bootloader files excepted). */
-  async writeFile(path: string, data: Uint8Array) {
-    const p = normalizeToolPath(path);
-    assertWritable(p);
-    const r = await this.change(`write ${p}`, [fileKey(p)], () => this.store.write([{ key: fileKey(p), data }]));
+  writeFile = Effect.fnUntraced(function* (this: LiveSession, path: string, data: Uint8Array) {
+    const p = yield* attempt(() => normalizeToolPath(path));
+    yield* assertWritable(p);
+    const r = yield* this.change(`write ${p}`, [fileKey(p)], this.store.write([{ key: fileKey(p), data }]));
     return { path: p, bytes: data.length, change: r.change, warnings: r.result };
-  }
+  });
 
-  async deleteFile(path: string) {
-    const p = normalizeToolPath(path);
-    assertWritable(p);
-    const r = await this.change(`delete ${p}`, [fileKey(p)], async () => {
-      const st = await this.requireClient().stat(p);
-      if (!st) throw new Error(`no such file: ${p}`);
-      if (st.isDir) throw new Error(`${p} is a directory`);
-      return this.store.write([{ key: fileKey(p), data: null }]);
-    });
+  deleteFile = Effect.fnUntraced(function* (this: LiveSession, path: string) {
+    const p = yield* attempt(() => normalizeToolPath(path));
+    yield* assertWritable(p);
+    const remove = Effect.flatMap(this.requireClient(), (c) => Effect.gen({ self: this }, function* () {
+      const st = yield* c.stat(p);
+      if (!st) return yield* new Problem({ message: `no such file: ${p}` });
+      if (st.isDir) return yield* new Problem({ message: `${p} is a directory` });
+      yield* this.store.write([{ key: fileKey(p), data: null }]);
+    }));
+    const r = yield* this.change(`delete ${p}`, [fileKey(p)], remove);
     return { path: p, change: r.change };
-  }
+  });
 
   /** Copy a local audio file into SD:IMPORT, where the unit's own IMPORT browser finds it. */
-  async importAudio(localPath: string, name?: string) {
+  importAudio = Effect.fnUntraced(function* (this: LiveSession, localPath: string, name?: string) {
     const target = `SD:IMPORT/${basename(name ?? localPath)}`;
-    const r = await this.writeFile(target, readFileSync(localPath));
+    const r = yield* this.writeFile(target, yield* attempt(() => readFileSync(localPath)));
     return { wrote: target, change: r.change };
-  }
+  });
 
   /** Put audio onto a pad (in the given or current project), replacing what's there. */
-  async loadSample(project1: number, pad: number, pcm: Pcm, o: { name: string; bpm?: number; edit?: PadEdit; source: string }) {
-    const r = await this.loadSamples(project1, [{ pad, pcm, ...o }], `load ${o.source} onto pad ${padLabel(pad)} in project ${project1}`);
+  loadSample = Effect.fnUntraced(function* (this: LiveSession, project1: number, pad: number, pcm: Pcm, o: { name: string; bpm?: number; edit?: PadEdit; source: string }) {
+    const r = yield* this.loadSamples(project1, [{ pad, pcm, ...o }], `load ${o.source} onto pad ${padLabel(pad)} in project ${project1}`);
     return { ...r.pads[0]!, change: r.change };
-  }
+  });
 
   /** Put several sounds onto pads as one change (one undo puts them all back). */
-  async loadSamples(project1: number, items: Array<{ pad: number; pcm: Pcm; name: string; bpm?: number; edit?: PadEdit; source: string }>, label?: string) {
-    if (!items.length) throw new Error("nothing to load");
+  loadSamples = Effect.fnUntraced(function* (this: LiveSession, project1: number, items: SampleLoad[], label?: string) {
+    if (!items.length) return yield* new Problem({ message: "nothing to load" });
     const pads = items.map((i) => i.pad);
     const twice = pads.find((p, i) => pads.indexOf(p) !== i);
-    if (twice !== undefined) throw new Error(`pad ${padLabel(twice)} is listed twice`);
-    const keys = items.flatMap((i) => [fileKey(smpPath(project1, i.pad)), padKey(project1, i.pad)]);
-    const r = await this.change(label ?? `load ${items.length} sounds onto ${items.map((i) => padLabel(i.pad)).join(", ")} in project ${project1}`, keys, async () => {
-      const c = this.requireClient();
-      return c.inProject(project1, async () => {
-        const out = [];
-        for (const o of items) {
-          const path = smpPath(project1, o.pad);
-          const smp = pcmToSmp(o.pcm);
-          const before = await c.readPad(o.pad);
-          // Keep the pad's settings when replacing a sample; start fresh on an empty pad.
-          const block = newSampleBlock(o.pad, smp.length, o.name, { bpm: o.bpm, keep: isEmpty(before) ? undefined : before });
-          let after = await c.loadSample(o.pad, path, smp, block);
-          if (o.edit && Object.keys(o.edit).length) {
-            const plan = planEdit(after, o.edit, o.pcm.channels);
-            if (plan.params.length) await c.setParams(o.pad, plan.params);
-            if (plan.name !== undefined) await c.setPadName(o.pad, plan.name);
-            after = await c.readPad(o.pad);
-          }
-          out.push({ pad: padLabel(o.pad), project: project1, seconds: Math.round((pcmFrames(o.pcm) / 48000) * 1000) / 1000, channels: o.pcm.channels, settings: describeBlock(after, o.pcm.channels) });
-        }
-        return out;
-      });
-    });
+    if (twice !== undefined) return yield* new Problem({ message: `pad ${padLabel(twice)} is listed twice` });
+    const keys = yield* attempt(() => items.flatMap((i) => [fileKey(smpPath(project1, i.pad)), padKey(project1, i.pad)]));
+    const load = this.inProject(project1, (c) => Effect.forEach(items, (o) => loadOne(c, project1, o)));
+    const r = yield* this.change(label ?? `load ${items.length} sounds onto ${items.map((i) => padLabel(i.pad)).join(", ")} in project ${project1}`, keys, load);
     return { pads: r.result, change: r.change };
-  }
+  });
 
-  async readPad(project1: number, pad: number) {
-    await this.ensure();
-    const c = this.requireClient();
-    return c.inProject(project1, async () => {
-      const b = await c.readPad(pad);
-      return { pad: padLabel(pad), project: project1, ...describeBlock(b, isEmpty(b) ? null : await smpChannels(c, smpPath(project1, pad))) };
-    });
-  }
+  readPad = Effect.fnUntraced(function* (this: LiveSession, project1: number, pad: number) {
+    yield* this.ensure();
+    return yield* this.inProject(project1, (c) => Effect.gen(function* () {
+      const b = yield* c.readPad(pad);
+      return { pad: padLabel(pad), project: project1, ...(yield* describePad(c, project1, pad, b)) };
+    }));
+  });
 
-  async editPad(project1: number, pad: number, edit: PadEdit) {
-    if (!Object.keys(edit).length) throw new Error("nothing to change");
-    const r = await this.change(`set ${Object.keys(edit).join(", ")} on pad ${padLabel(pad)} in project ${project1}`, [padKey(project1, pad)], async () => {
-      const c = this.requireClient();
-      return c.inProject(project1, async () => {
-        const cur = await c.readPad(pad);
-        if (isEmpty(cur) && Object.keys(edit).some((k) => k !== "name")) throw new Error(`pad ${padLabel(pad)} is empty: load a sample onto it first`);
-        const ch = (await smpChannels(c, smpPath(project1, pad))) ?? 2;
-        const plan = planEdit(cur, edit, ch);
-        if (plan.params.length) await c.setParams(pad, plan.params);
-        if (plan.name !== undefined) await c.setPadName(pad, plan.name);
-        return describeBlock(await c.readPad(pad), ch);
-      });
-    });
+  editPad = Effect.fnUntraced(function* (this: LiveSession, project1: number, pad: number, edit: PadEdit) {
+    if (!Object.keys(edit).length) return yield* new Problem({ message: "nothing to change" });
+    const apply = this.inProject(project1, (c) => Effect.gen(function* () {
+      const cur = yield* c.readPad(pad);
+      if (isEmpty(cur) && Object.keys(edit).some((k) => k !== "name")) return yield* new Problem({ message: `pad ${padLabel(pad)} is empty: load a sample onto it first` });
+      const ch = (yield* smpChannels(c, smpPath(project1, pad))) ?? 2;
+      return describeBlock(yield* applyEdit(c, pad, cur, edit, ch), ch);
+    }));
+    const r = yield* this.change(`set ${Object.keys(edit).join(", ")} on pad ${padLabel(pad)} in project ${project1}`, [padKey(project1, pad)], apply);
     return { pad: padLabel(pad), project: project1, settings: r.result, change: r.change };
-  }
+  });
 
   /** Truncate / normalize / emphasis (the unit rewrites the sample) or delete the pad's sample. */
-  async padOperation(project1: number, pad: number, op: "truncate" | "normalize" | "emphasis" | "delete") {
-    const r = await this.change(`${op} pad ${padLabel(pad)} in project ${project1}`, [fileKey(smpPath(project1, pad)), padKey(project1, pad)], async () => {
-      const c = this.requireClient();
-      return c.inProject(project1, async () => {
-        if (op === "delete") await c.deletePadSample(pad);
-        else await c.padOperation(op, pad);
-        const b = await c.readPad(pad);
-        return describeBlock(b, isEmpty(b) ? null : await smpChannels(c, smpPath(project1, pad)));
-      });
-    });
+  padOperation = Effect.fnUntraced(function* (this: LiveSession, project1: number, pad: number, op: "truncate" | "normalize" | "emphasis" | "delete") {
+    const keys = yield* attempt(() => [fileKey(smpPath(project1, pad)), padKey(project1, pad)]);
+    const run = this.inProject(project1, (c) => Effect.gen(function* () {
+      yield* op === "delete" ? c.deletePadSample(pad) : c.padOperation(op, pad);
+      return yield* describePad(c, project1, pad, yield* c.readPad(pad));
+    }));
+    const r = yield* this.change(`${op} pad ${padLabel(pad)} in project ${project1}`, keys, run);
     return { pad: padLabel(pad), project: project1, op, settings: r.result, change: r.change };
-  }
+  });
 
-  async movePad(project1: number, src: number, dst: number, mode: "overwrite" | "exchange") {
-    const keys = [src, dst].flatMap((p) => [fileKey(smpPath(project1, p)), padKey(project1, p)]);
-    const r = await this.change(`${mode === "exchange" ? "swap" : "move"} pad ${padLabel(src)} ${mode === "exchange" ? "with" : "to"} ${padLabel(dst)} in project ${project1}`, keys, async () => {
-      const c = this.requireClient();
-      await c.inProject(project1, () => c.movePad(src, dst, mode));
-    });
+  movePad = Effect.fnUntraced(function* (this: LiveSession, project1: number, src: number, dst: number, mode: "overwrite" | "exchange") {
+    const keys = yield* attempt(() => [src, dst].flatMap((p) => [fileKey(smpPath(project1, p)), padKey(project1, p)]));
+    const swap = mode === "exchange";
+    const r = yield* this.change(`${swap ? "swap" : "move"} pad ${padLabel(src)} ${swap ? "with" : "to"} ${padLabel(dst)} in project ${project1}`, keys, this.inProject(project1, (c) => c.movePad(src, dst, mode)));
     return { project: project1, src: padLabel(src), dst: padLabel(dst), mode, change: r.change };
+  });
+
+  projectSettings(project1: number) {
+    return Effect.andThen(this.ensure(), Effect.flatMap(this.requireClient(), (c) => c.projectSettings(project1)));
   }
 
-  async projectSettings(project1: number) {
-    await this.ensure();
-    return this.requireClient().projectSettings(project1);
-  }
-
-  async editProject(project1: number, edit: SettingsEdit) {
-    const r = await this.change(`set ${Object.keys(edit).join(", ")} on project ${project1}`, [projectKey(project1)], async () => {
-      const c = this.requireClient();
-      return c.inProject(project1, async () => {
-        const plan = planSettings(await c.projectSettings(project1), edit);
-        if (plan.params.length) await c.setParams(GLOBAL_TARGET, plan.params);
-        if (plan.name !== undefined) await c.setProjectName(project1, plan.name);
-        return c.projectSettings(project1);
-      });
-    });
+  editProject = Effect.fnUntraced(function* (this: LiveSession, project1: number, edit: SettingsEdit) {
+    const apply = this.inProject(project1, (c) => Effect.gen(function* () {
+      const cur = yield* c.projectSettings(project1);
+      const plan = yield* attempt(() => planSettings(cur, edit));
+      if (plan.params.length) yield* c.setParams(GLOBAL_TARGET, plan.params);
+      if (plan.name !== undefined) yield* c.setProjectName(project1, plan.name);
+      return yield* c.projectSettings(project1);
+    }));
+    const r = yield* this.change(`set ${Object.keys(edit).join(", ")} on project ${project1}`, [projectKey(project1)], apply);
     return { settings: r.result, change: r.change };
-  }
+  });
 
   /** Change an effect over MIDI CC (BUS 1-4 or INPUT). Versioned with the values we set. */
-  async setEffect(target: FxTarget, e: { effect?: number; on?: boolean; ctrl?: Record<string, number> }) {
+  setEffect = Effect.fnUntraced(function* (this: LiveSession, target: FxTarget, e: { effect?: number; on?: boolean; ctrl?: Record<string, number> }) {
     const ch = FX_TARGETS[target];
-    const r = await this.change(`set ${target} effect ${JSON.stringify(e)}`, [fxKey(target)], async () => {
-      this.requireMidi();
+    const apply = Effect.gen({ self: this }, function* () {
+      yield* this.requireMidi();
       const next: FxState = { ...this.fx[target], ctrl: { ...this.fx[target]?.ctrl } };
-      if (e.effect !== undefined) { await this.sendCc(ch, FX_CC.effect, e.effect); next.effect = e.effect; }
-      if (e.on !== undefined) { await this.sendCc(ch, FX_CC.switch, e.on ? 127 : 0); next.on = e.on; }
+      if (e.effect !== undefined) { yield* this.sendCc(ch, FX_CC.effect, e.effect); next.effect = e.effect; }
+      if (e.on !== undefined) { yield* this.sendCc(ch, FX_CC.switch, e.on ? 127 : 0); next.on = e.on; }
       for (const [k, v] of Object.entries(e.ctrl ?? {})) {
-        if (!FX_CC.ctrl[k]) throw new RangeError(`ctrl must be 1-6, got ${k}`);
-        await this.sendCc(ch, FX_CC.ctrl[k]!, v);
+        if (!FX_CC.ctrl[k]) return yield* new Problem({ message: `ctrl must be 1-6, got ${k}` });
+        yield* this.sendCc(ch, FX_CC.ctrl[k]!, v);
         next.ctrl![k] = v;
       }
       if (!Object.keys(next.ctrl!).length) delete next.ctrl;
       this.fx[target] = next;
       return next;
     });
+    const r = yield* this.change(`set ${target} effect ${JSON.stringify(e)}`, [fxKey(target)], apply);
     return { target, midiChannel: ch, known: r.result, change: r.change };
+  });
+
+  undo(steps = 1) { return this.walk("undo", steps); }
+  redo(steps = 1) { return this.walk("redo", steps); }
+
+  private walk(which: "undo" | "redo", steps: number) {
+    return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
+      const r = yield* this.changingUnit(this.history[which](steps));
+      if (r.length) this.events.push({ type: "agent", action: which, detail: r.map((x) => ({ id: x.id, label: x.label })) });
+      yield* this.refreshCurrent();
+      return r;
+    }));
   }
 
-  async undo(steps = 1) {
-    await this.ensure();
-    this.changing++;
-    const r = await this.history.undo(steps).finally(() => { this.changing--; this.persist(); });
-    if (r.length) this.events.push({ type: "agent", action: "undo", detail: r.map((x) => ({ id: x.id, label: x.label })) });
-    if (this.project) await this.refreshProject(this.project.project);
-    return r;
-  }
-
-  async redo(steps = 1) {
-    await this.ensure();
-    this.changing++;
-    const r = await this.history.redo(steps).finally(() => { this.changing--; this.persist(); });
-    if (r.length) this.events.push({ type: "agent", action: "redo", detail: r.map((x) => ({ id: x.id, label: x.label })) });
-    if (this.project) await this.refreshProject(this.project.project);
-    return r;
-  }
-
-  async close(): Promise<void> {
-    this.fake?.stopPlayer();
-    await this.stop();
-    await this.midi?.close();
-    this.midi = null;
-    await this.device?.close();
-    this.device = null;
+  /** Let go of the unit, once a change under way is finished. start() opens it again. */
+  close(): Effect.Effect<void> {
+    return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
+      if (this.connecting) yield* Deferred.await(this.connecting);
+      yield* this.history.settled();
+      this.fake?.stopPlayer();
+      yield* this.stop();
+      yield* Effect.forEach([...this.releasing], Fiber.await, { discard: true });
+      const open = [this.midiPort, this.serial];
+      this.midiPort = this.serial = null;
+      for (const o of open) if (o) yield* Scope.close(o.scope, Exit.void);
+    }));
   }
 }
+
+export interface SampleLoad { pad: number; pcm: Pcm; name: string; bpm?: number; edit?: PadEdit; source: string }
+
+const patternPath = (project1: number, slot: number) => `${projectDir(project1)}/PTN/${patternFileName(slot)}`;
+
+const describePad = (c: Sp404Client, project1: number, pad: number, b: PadBlock) =>
+  isEmpty(b) ? Effect.succeed(describeBlock(b, null)) : Effect.map(smpChannels(c, smpPath(project1, pad)), (ch) => describeBlock(b, ch));
+
+/** Apply an edit to a pad, returning it as the unit then reports it. */
+const applyEdit = Effect.fnUntraced(function* (c: Sp404Client, pad: number, cur: PadBlock, edit: PadEdit, channels: number): Effect.fn.Return<PadBlock, UnitError> {
+  const plan = yield* attempt(() => planEdit(cur, edit, channels));
+  if (plan.params.length) yield* c.setParams(pad, plan.params);
+  if (plan.name !== undefined) yield* c.setPadName(pad, plan.name);
+  return yield* c.readPad(pad);
+});
+
+const loadOne = Effect.fnUntraced(function* (c: Sp404Client, project1: number, o: SampleLoad) {
+  const path = smpPath(project1, o.pad);
+  const smp = yield* attempt(() => pcmToSmp(o.pcm));
+  const before = yield* c.readPad(o.pad);
+  // Keep the pad's settings when replacing a sample; start fresh on an empty pad.
+  const block = yield* attempt(() => newSampleBlock(o.pad, smp.length, o.name, { bpm: o.bpm, keep: isEmpty(before) ? undefined : before }));
+  const loaded = yield* c.loadSample(o.pad, path, smp, block);
+  const after = o.edit && Object.keys(o.edit).length ? yield* applyEdit(c, o.pad, loaded, o.edit, o.pcm.channels) : loaded;
+  return { pad: padLabel(o.pad), project: project1, seconds: Math.round((pcmFrames(o.pcm) / 48000) * 1000) / 1000, channels: o.pcm.channels, settings: describeBlock(after, o.pcm.channels) };
+});
 
 export const stamp = () => new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);

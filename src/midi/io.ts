@@ -2,12 +2,17 @@
  * MIDI ports without native dependencies: Linux ALSA rawmidi character devices
  * (/dev/snd/midiC<card>D<dev>). The unit's class-compliant USB MIDI shows up as one.
  */
-import { closeSync, createReadStream, existsSync, openSync, readdirSync, readFileSync, writeSync, type ReadStream } from "node:fs";
+import { closeSync, createReadStream, existsSync, openSync, readdirSync, readFileSync, writeSync } from "node:fs";
+import { Data, Effect, type Scope } from "effect";
+import { messageOf } from "../errors";
 
 export interface MidiPort {
   name: string;
   onMessage(cb: (bytes: Uint8Array) => void): void;
+  /** Throws if the port is gone. */
   send(bytes: Uint8Array): void;
+  /** Called if the port goes away on its own. */
+  onLost?(cb: (why: string) => void): void;
   close(): Promise<void>;
 }
 
@@ -35,19 +40,33 @@ export function findSp404Midi(): FoundMidi | undefined {
   return all.find((d) => /SP-?404/i.test(d.name)) ?? all.find((d) => /DM-404/i.test(d.name));
 }
 
-export function openRawMidi(path: string, name = path): MidiPort {
+/** Keeps the original error, so midiOpenHint can read its code. */
+export class MidiOpenError extends Data.TaggedError("MidiOpenError")<{ readonly message: string; readonly cause: unknown }> {}
+
+/** Open a raw MIDI device, and close it with the scope. */
+export const openRawMidi = (path: string): Effect.Effect<MidiPort, MidiOpenError, Scope.Scope> =>
+  Effect.acquireRelease(
+    Effect.try({ try: () => rawMidi(path), catch: (cause) => new MidiOpenError({ message: messageOf(cause), cause }) }),
+    (port) => Effect.promise(() => port.close()),
+  );
+
+function rawMidi(path: string): MidiPort {
   const fd = openSync(path, "r+");
   const listeners: Array<(b: Uint8Array) => void> = [];
-  const stream: ReadStream = createReadStream("", { fd, autoClose: false, highWaterMark: 256 });
+  let lost: ((why: string) => void) | undefined;
+  const stream = createReadStream("", { fd, autoClose: false, highWaterMark: 256 });
   stream.on("data", (c) => {
     const b = typeof c === "string" ? new TextEncoder().encode(c) : new Uint8Array(c);
     for (const l of listeners) l(b);
   });
+  stream.on("error", (e) => lost?.(e.message));
+  stream.on("end", () => lost?.("the port closed"));
   return {
-    name,
+    name: path,
     onMessage: (cb) => { listeners.push(cb); },
+    onLost: (cb) => { lost = cb; },
     send: (b) => { writeSync(fd, b); },
-    close: async () => { stream.destroy(); try { closeSync(fd); } catch {} },
+    close: async () => { lost = undefined; stream.destroy(); try { closeSync(fd); } catch {} },
   };
 }
 

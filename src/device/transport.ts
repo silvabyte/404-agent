@@ -1,11 +1,16 @@
 import { spawnSync } from "node:child_process";
-import { closeSync, createReadStream, existsSync, openSync, readdirSync, readFileSync, realpathSync, writeSync, type ReadStream } from "node:fs";
+import { closeSync, createReadStream, existsSync, openSync, readdirSync, readFileSync, realpathSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { Data, Effect, type Scope } from "effect";
+import { messageOf } from "../errors";
 
-/** A byte pipe to the unit (or a fake/emulated one). */
+/** A byte pipe to the unit (or a simulated one). */
 export interface Transport {
+  /** Throws if the pipe is broken. */
   write(bytes: Uint8Array): void;
   onData(cb: (bytes: Uint8Array) => void): void;
+  /** Called if the pipe breaks on its own: the cable came out, or the unit was turned off. */
+  onLost?(cb: (why: string) => void): void;
   close(): Promise<void>;
 }
 
@@ -14,45 +19,47 @@ export const SERIAL_PID = "02e7";
 export const AUDIO_MIDI_PID = "0281";
 
 /**
- * Linux CDC-ACM serial port. Configured raw at 921600 8N1 with stty; DTR/RTS are raised by
- * the kernel on open. Zero native dependencies.
+ * Open a Linux CDC-ACM serial port, and close it with the scope. Configured raw at 921600 8N1 with stty; DTR/RTS are
+ * raised by the kernel on open. Zero native dependencies.
  */
-export class SerialTransport implements Transport {
-  private fd: number;
-  private stream: ReadStream;
-  private listeners: Array<(b: Uint8Array) => void> = [];
+export const openSerial = (path: string): Effect.Effect<Transport, SerialOpenError, Scope.Scope> =>
+  Effect.acquireRelease(
+    Effect.try({ try: () => serialPort(path), catch: (cause) => new SerialOpenError({ message: messageOf(cause), cause }) }),
+    (t) => Effect.promise(() => t.close()),
+  ).pipe(
+    // The official app waits this long before its first message.
+    Effect.tap(() => Effect.sleep(350)),
+  );
 
-  private constructor(readonly path: string) {
-    const r = spawnSync("stty", ["-F", path, "921600", "raw", "-echo", "cs8", "-cstopb", "-parenb", "-crtscts", "hupcl"], { encoding: "utf8" });
-    if (r.status !== 0) throw new Error(`stty failed on ${path}: ${r.stderr || r.error?.message}`);
-    this.fd = openSync(path, "r+");
-    this.stream = createReadStream("", { fd: this.fd, highWaterMark: 64 * 1024, autoClose: false });
-    this.stream.on("data", (chunk) => {
-      const b = typeof chunk === "string" ? new TextEncoder().encode(chunk) : new Uint8Array(chunk);
-      for (const l of this.listeners) l(b);
-    });
-  }
+/** Keeps the original error, so serialOpenHint can read its code. */
+export class SerialOpenError extends Data.TaggedError("SerialOpenError")<{ readonly message: string; readonly cause: unknown }> {}
 
-  /** Opens the port and waits the ~350 ms the official app waits before its first message. */
-  static async open(path: string): Promise<SerialTransport> {
-    const t = new SerialTransport(path);
-    await Bun.sleep(350);
-    return t;
-  }
-
-  write(bytes: Uint8Array): void {
-    let off = 0;
-    while (off < bytes.length) off += writeSync(this.fd, bytes, off, bytes.length - off);
-  }
-
-  onData(cb: (b: Uint8Array) => void): void {
-    this.listeners.push(cb);
-  }
-
-  async close(): Promise<void> {
-    this.stream.destroy();
-    try { closeSync(this.fd); } catch {}
-  }
+function serialPort(path: string): Transport {
+  const r = spawnSync("stty", ["-F", path, "921600", "raw", "-echo", "cs8", "-cstopb", "-parenb", "-crtscts", "hupcl"], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`stty failed on ${path}: ${r.stderr || r.error?.message}`);
+  const fd = openSync(path, "r+");
+  const stream = createReadStream("", { fd, highWaterMark: 64 * 1024, autoClose: false });
+  const listeners: Array<(b: Uint8Array) => void> = [];
+  let lost: ((why: string) => void) | undefined;
+  stream.on("data", (chunk) => {
+    const b = typeof chunk === "string" ? new TextEncoder().encode(chunk) : new Uint8Array(chunk);
+    for (const l of listeners) l(b);
+  });
+  stream.on("error", (e) => lost?.(e.message));
+  stream.on("end", () => lost?.("the port closed"));
+  return {
+    write: (bytes) => {
+      let off = 0;
+      while (off < bytes.length) off += writeSync(fd, bytes, off, bytes.length - off);
+    },
+    onData: (cb) => { listeners.push(cb); },
+    onLost: (cb) => { lost = cb; },
+    close: async () => {
+      lost = undefined;
+      stream.destroy();
+      try { closeSync(fd); } catch {}
+    },
+  };
 }
 
 export interface FoundSerial { path: string; product: string }

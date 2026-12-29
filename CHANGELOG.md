@@ -9,6 +9,10 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+- The tool and the server are rewritten with Effect. Tools, commands and addresses work as before.
+- Unplug the 404 and plug it back in: 404-agent notices and reconnects on the next call. Before, it needed a restart.
+- Ctrl-C during a change to the 404 finishes the change first, so undo always has the whole of it. A second Ctrl-C stops at once.
+
 ## 0.5.3 (2026-12-29)
 
 ### Server

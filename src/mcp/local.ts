@@ -1,8 +1,10 @@
 /**
- * Call the MCP tools in-process, without an AI client: powers `404-agent call` and `404-agent tools`,
+ * Call the MCP tools in-process, without an AI client: powers `404-agent call`, `404-agent tools` and the link,
  * so scripts, cron jobs and tests can use exactly what a connected agent uses.
  */
 import { InMemoryTransport, LATEST_PROTOCOL_VERSION, type McpServer } from "@modelcontextprotocol/server";
+import { Effect, type Scope } from "effect";
+import { messageOf, Problem } from "../errors";
 
 export interface ToolInfo { name: string; title?: string; description?: string; inputSchema: Record<string, unknown> }
 export interface ToolResult { content: Array<{ type: string; text?: string }>; isError?: boolean }
@@ -10,52 +12,47 @@ export interface ToolResult { content: Array<{ type: string; text?: string }>; i
 export interface Progress { progress: number; total?: number; message?: string }
 
 export interface LocalClient {
-  listTools(): Promise<ToolInfo[]>;
-  /** `onProgress` hears progress messages during long calls (e.g. listenSeconds). */
-  callTool(name: string, args: Record<string, unknown>, onProgress?: (message: string, p: Progress) => void, signal?: AbortSignal): Promise<ToolResult>;
-  close(): Promise<void>;
+  listTools: Effect.Effect<ToolInfo[], Problem>;
+  /** `onProgress` hears progress messages during long calls (e.g. listenSeconds). Interrupting it cancels the call. */
+  callTool(name: string, args: Record<string, unknown>, onProgress?: (message: string, p: Progress) => void): Effect.Effect<ToolResult, Problem>;
 }
 
-type Pending = { resolve: (v: any) => void; reject: (e: Error) => void };
+interface Pending { answer: (r: Effect.Effect<any, Problem>) => void; onProgress?: (message: string, p: Progress) => void }
 
-export async function localClient(server: McpServer, version: string): Promise<LocalClient> {
+/** A client connected to `server` for as long as the scope lasts. */
+export const localClient = Effect.fnUntraced(function* (server: McpServer, version: string): Effect.fn.Return<LocalClient, never, Scope.Scope> {
   const [mine, theirs] = InMemoryTransport.createLinkedPair();
   const pending = new Map<number, Pending>();
-  const progress = new Map<number, (message: string, p: Progress) => void>();
   let nextId = 0;
   mine.onmessage = (m: any) => {
     if (m.method === "notifications/progress") {
-      const on = progress.get(m.params?.progressToken);
-      if (on && typeof m.params?.message === "string") on(m.params.message, m.params);
+      if (typeof m.params?.message === "string") pending.get(m.params.progressToken)?.onProgress?.(m.params.message, m.params);
       return;
     }
-    const p = typeof m.id === "number" ? pending.get(m.id) : undefined;
-    if (!p || !("result" in m || "error" in m)) return;
+    if (!("result" in m || "error" in m)) return;
+    const p = pending.get(m.id);
     pending.delete(m.id);
-    progress.delete(m.id);
-    if (m.error) p.reject(new Error(m.error.message ?? "MCP error"));
-    else p.resolve(m.result);
+    p?.answer(m.error ? Effect.fail(new Problem({ message: m.error.message ?? "MCP error" })) : Effect.succeed(m.result));
   };
-  await server.connect(theirs);
-  await mine.start();
-  const request = (method: string, params: Record<string, unknown>, onProgress?: (message: string, p: Progress) => void, signal?: AbortSignal) =>
-    new Promise<any>((resolve, reject) => {
-      const id = ++nextId;
-      signal?.addEventListener("abort", () => {
-        if (!pending.delete(id)) return;
-        progress.delete(id);
-        void mine.send({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } }).catch(() => {});
-        reject(new Error("cancelled"));
-      }, { once: true });
-      pending.set(id, { resolve, reject });
-      if (onProgress) progress.set(id, onProgress);
-      mine.send({ jsonrpc: "2.0", id, method, params: onProgress ? { ...params, _meta: { progressToken: id } } : params }).catch(reject);
-    });
-  await request("initialize", { protocolVersion: LATEST_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "404-agent-cli", version } });
-  await mine.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+  const send = (m: Record<string, unknown>) => Effect.tryPromise({ try: () => mine.send({ jsonrpc: "2.0", ...m } as never), catch: (e) => new Problem({ message: messageOf(e) }) });
+  const request = <A>(method: string, params: Record<string, unknown>, onProgress?: Pending["onProgress"]) => Effect.callback<A, Problem>((answer) => {
+    const id = ++nextId;
+    pending.set(id, { answer, onProgress });
+    Effect.runFork(Effect.catch(send({ id, method, params: onProgress ? { ...params, _meta: { progressToken: id } } : params }), (e) => Effect.sync(() => {
+      pending.delete(id);
+      answer(Effect.fail(e));
+    })));
+    return Effect.suspend(() => pending.delete(id) ? Effect.ignore(send({ method: "notifications/cancelled", params: { requestId: id } })) : Effect.void);
+  });
+  yield* Effect.acquireRelease(Effect.promise(() => server.connect(theirs)), () => Effect.promise(() => mine.close().catch(() => {})));
+  // The two ends are in the same process: this can't fail unless the server is broken.
+  yield* Effect.orDie(Effect.gen(function* () {
+    yield* Effect.promise(() => mine.start());
+    yield* request("initialize", { protocolVersion: LATEST_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "404-agent-cli", version } });
+    yield* send({ method: "notifications/initialized" });
+  }));
   return {
-    listTools: async () => (await request("tools/list", {})).tools,
-    callTool: (name, args, onProgress, signal) => request("tools/call", { name, arguments: args }, onProgress, signal),
-    close: () => mine.close(),
+    listTools: Effect.map(request<{ tools: ToolInfo[] }>("tools/list", {}), (r) => r.tools),
+    callTool: (name, args, onProgress) => request("tools/call", { name, arguments: args }, onProgress),
   };
-}
+});

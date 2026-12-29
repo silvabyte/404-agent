@@ -3,11 +3,13 @@
  */
 import { statSync } from "node:fs";
 import { join } from "node:path";
+import { Effect, type Scope } from "effect";
+import { attempt, DeviceUnavailable, type Problem, type UnitError, type WriteRefused } from "../errors";
 import { Sp404Client } from "../device/client";
 import { FakeSp404 } from "../device/fake";
 import { unknownProjectEntries } from "../device/firmware";
 import type { FirmwareMode } from "../device/safety";
-import { findSerialPorts, SerialTransport, serialOpenHint, type Transport } from "../device/transport";
+import { findSerialPorts, openSerial, serialOpenHint, type Transport } from "../device/transport";
 import { parsePadconf } from "../formats/padconf";
 import { projectDir, slotFromPatternFileName } from "../formats/pads";
 import { parsePattern, type Pattern } from "../formats/pattern";
@@ -28,21 +30,18 @@ export interface DeviceOptions {
   fakeStateDir?: string;
 }
 
-export class DeviceUnavailable extends Error {}
-
 export interface Device {
   client: Sp404Client | null;
   fake: FakeSp404 | null;
   firmware: FirmwareMode;
   serialPath: string | null;
   /** Save the simulated unit, if it's kept between runs (no-op for a real unit). */
-  persist(): void;
+  persist: Effect.Effect<void, Problem | WriteRefused>;
   /**
    * Pick up the simulated unit as another process last saved it (an MCP server and a `call` side
    * by side), like a real unit, which has one state whoever talks to it. No-op for a real unit.
    */
-  refresh(): void;
-  close(): Promise<void>;
+  refresh: Effect.Effect<void, Problem | WriteRefused>;
 }
 
 /** The USB paths (sysfs, /dev/ttyACM*, ALSA rawmidi, stty -F) are Linux-only; fake works anywhere. */
@@ -50,85 +49,85 @@ export function hardwareSupported(): boolean {
   return process.platform === "linux";
 }
 
-export async function openDevice(o: DeviceOptions, fake?: FakeSp404): Promise<Device> {
+/** Open the unit for as long as the scope lasts. */
+export const openDevice = Effect.fnUntraced(function* (o: DeviceOptions, simulated?: FakeSp404): Effect.fn.Return<Device, UnitError, Scope.Scope> {
   const mode = o.serial ?? "required";
   const log = o.log ?? (() => {});
-  let transport: Transport | undefined;
-  let serialPath: string | null = null;
-  if (o.fake) {
-    const fo = { doomos: o.firmware === "doomos", midiMap: o.midiMap };
-    fake ??= (o.fakeStateDir ? FakeSp404.loadFrom(o.fakeStateDir, fo) : null) ?? new FakeSp404(fo);
-    if (mode !== "off") { transport = fake.connect(); serialPath = "(simulated)"; }
-  } else if (mode !== "off") {
-    if (!hardwareSupported()) {
-      const msg = "404-agent needs Linux to reach the 404.";
-      if (mode === "required") throw new DeviceUnavailable(msg);
-      log(msg);
-    } else {
-      const port = o.port ?? findSerialPorts()[0]?.path;
-      if (!port) {
-        const msg = "no SP-404MKII found. Plug it in with USB-C (no hub), power it on, and run `404-agent doctor`.";
-        if (mode === "required") throw new DeviceUnavailable(msg);
-        log(`(${msg})`);
-      } else {
-        try {
-          transport = await SerialTransport.open(port);
-          serialPath = port;
-        } catch (e) {
-          const msg = `could not open ${port}: ${(e as Error).message}. ${serialOpenHint(e)}`;
-          if (mode === "required") throw new DeviceUnavailable(msg);
-          log(`(${msg})`);
-        }
-      }
-    }
-  }
-  const client = transport ? new Sp404Client(transport, { closeDelayMs: o.fake ? 0 : 3000, settleMs: o.fake ? 0 : 150 }) : null;
-  const firmware = await resolveFirmware(o.firmware, client);
-  const dir = fake && o.fakeStateDir;
-  const stamp = () => { try { const st = statSync(join(dir as string, "unit.json")); return `${st.mtimeMs}:${st.ino}`; } catch { return ""; } };
-  let seen = dir ? stamp() : "";
+  const fake = o.fake ? simulated ?? (yield* attempt(() => openSimulated(o))) : null;
+  const link = mode === "off" ? null : fake ? yield* connectSimulated(fake) : yield* connectSerial(o).pipe(
+    // Without a unit, "optional" says why and carries on.
+    Effect.catchTag("DeviceUnavailable", (e) => (mode === "required" ? Effect.fail(e) : Effect.sync(() => { log(hardwareSupported() ? `(${e.message})` : e.message); return null; }))),
+  );
+  const kept = fake && o.fakeStateDir ? keepSimulated(fake, o.fakeStateDir, o) : null;
+  if (kept) yield* Effect.addFinalizer(() => kept.saveIfChanged.pipe(Effect.catch((e) => Effect.sync(() => log(`(could not save the simulated unit: ${e.message})`)))));
+  const client = link ? yield* Sp404Client.make(link.transport, { closeDelayMs: o.fake ? 0 : 3000, settleMs: o.fake ? 0 : 150 }) : null;
+  return {
+    client, fake, serialPath: link?.path ?? null,
+    firmware: yield* resolveFirmware(o.firmware, client),
+    persist: kept?.save ?? Effect.void,
+    refresh: kept?.refresh ?? Effect.void,
+  };
+});
+
+interface SerialLink { transport: Transport; path: string }
+
+const connectSerial = Effect.fnUntraced(function* (o: DeviceOptions): Effect.fn.Return<SerialLink, DeviceUnavailable, Scope.Scope> {
+  if (!hardwareSupported()) return yield* new DeviceUnavailable({ message: "404-agent needs Linux to reach the 404." });
+  const path = o.port ?? findSerialPorts()[0]?.path;
+  if (!path) return yield* new DeviceUnavailable({ message: "no SP-404MKII found. Plug it in with USB-C (no hub), power it on, and run `404-agent doctor`." });
+  const transport = yield* openSerial(path).pipe(
+    Effect.mapError((e) => new DeviceUnavailable({ message: `could not open ${path}: ${e.message}. ${serialOpenHint(e.cause)}` })),
+  );
+  return { transport, path };
+});
+
+const connectSimulated = (fake: FakeSp404): Effect.Effect<SerialLink, never, Scope.Scope> =>
+  Effect.acquireRelease(Effect.sync(() => ({ transport: fake.connect(), path: "(simulated)" })), (l) => Effect.promise(() => l.transport.close()));
+
+const fakeOptions = (o: DeviceOptions) => ({ doomos: o.firmware === "doomos", midiMap: o.midiMap });
+
+function openSimulated(o: DeviceOptions): FakeSp404 {
+  return (o.fakeStateDir ? FakeSp404.loadFrom(o.fakeStateDir, fakeOptions(o)) : null) ?? new FakeSp404(fakeOptions(o));
+}
+
+/** The simulated unit's folder, shared with other 404-agent processes. */
+function keepSimulated(fake: FakeSp404, dir: string, o: DeviceOptions) {
+  const stamp = () => { try { const st = statSync(join(dir, "unit.json")); return `${st.mtimeMs}:${st.ino}`; } catch { return ""; } };
+  let seen = stamp();
   // What was last loaded or saved: closing saves only if the unit changed since (a status call shouldn't).
-  let print = dir ? fake!.fingerprint() : "";
-  const persist = () => { if (dir) { fake!.saveTo(dir); seen = stamp(); print = fake!.fingerprint(); } };
+  let print = fake.fingerprint();
+  const save = () => { fake.saveTo(dir); seen = stamp(); print = fake.fingerprint(); };
   const refresh = () => {
     // Never swap the unit out from under a file read or write.
-    if (!dir || fake!.busy) return;
+    if (fake.busy) return;
     const now = stamp();
     if (!now || now === seen) return;
-    const saved = FakeSp404.loadFrom(dir, { doomos: o.firmware === "doomos", midiMap: o.midiMap });
-    if (saved) { fake!.adopt(saved); print = fake!.fingerprint(); }
+    const saved = FakeSp404.loadFrom(dir, fakeOptions(o));
+    if (saved) { fake.adopt(saved); print = fake.fingerprint(); }
     seen = now;
   };
-  return {
-    client, fake: fake ?? null, firmware, serialPath, persist, refresh,
-    close: async () => { if (dir && fake!.fingerprint() !== print) persist(); await client?.close(); },
-  };
+  return { save: attempt(save), refresh: attempt(refresh), saveIfChanged: attempt(() => { if (fake.fingerprint() !== print) save(); }) };
 }
 
 /** Explicit setting wins. "auto" looks for non-stock data in the current project; it can't prove stock. */
-export async function resolveFirmware(setting: FirmwareMode | "auto", client: Sp404Client | null): Promise<FirmwareMode> {
-  if (setting !== "auto") return setting;
-  if (!client) return "unknown";
-  try {
-    const st = await client.status();
-    const names = (await client.listDir(projectDir(st.project + 1))).map((e) => e.name);
-    if (unknownProjectEntries(names).length) return "doomos";
-  } catch {}
-  return "unknown";
+export function resolveFirmware(setting: FirmwareMode | "auto", client: Sp404Client | null): Effect.Effect<FirmwareMode> {
+  if (setting !== "auto") return Effect.succeed(setting);
+  if (!client) return Effect.succeed("unknown");
+  return Effect.gen(function* () {
+    const st = yield* client.status();
+    const names = (yield* client.listDir(projectDir(st.project + 1))).map((e) => e.name);
+    return unknownProjectEntries(names).length ? ("doomos" as const) : ("unknown" as const);
+  }).pipe(Effect.orElseSucceed(() => "unknown" as const));
 }
 
-/** Open the unit's USB MIDI port (or the simulated one). Returns null, with a logged hint, if it can't. */
-export function openMidiPort(o: Pick<DeviceOptions, "midi" | "log">, fake: FakeSp404 | null): MidiPort | null {
-  if (fake) return fake.midiPort();
-  if (!hardwareSupported()) return null;
-  const path = o.midi ?? findSp404Midi()?.path;
-  if (!path) return null;
-  try {
-    return openRawMidi(path);
-  } catch (e) {
-    o.log?.(`(could not open MIDI ${path}: ${(e as Error).message}. ${midiOpenHint(e)})`);
-    return null;
-  }
+/** Open the unit's USB MIDI port (or the simulated one). Null, with a logged hint, if it can't. */
+export function openMidiPort(o: Pick<DeviceOptions, "midi" | "log">, fake: FakeSp404 | null): Effect.Effect<MidiPort | null, never, Scope.Scope> {
+  if (fake) return Effect.acquireRelease(Effect.sync(() => fake.midiPort()), (p) => Effect.promise(() => p.close()));
+  const path = hardwareSupported() ? o.midi ?? findSp404Midi()?.path : undefined;
+  if (!path) return Effect.succeed(null);
+  return openRawMidi(path).pipe(
+    Effect.catch((e) => Effect.sync(() => { o.log?.(`(could not open MIDI ${path}: ${e.message}. ${midiOpenHint(e.cause)})`); return null; })),
+  );
 }
 
 export interface ProjectContext {
@@ -143,25 +142,25 @@ export interface ProjectContext {
 }
 
 /** Read a project's settings, pad names and pattern list. `maxPatterns` limits how many are parsed. */
-export async function loadProject(client: Sp404Client, project1: number, maxPatterns = 16): Promise<ProjectContext> {
+export const loadProject = Effect.fnUntraced(function* (client: Sp404Client, project1: number, maxPatterns = 16): Effect.fn.Return<ProjectContext, UnitError> {
   const ctx: ProjectContext = { project: project1, name: null, tempo: 90, padNames: new Array(160).fill(""), patterns: [], nonStock: [] };
-  const base = projectDir(project1);
-  if (!(await client.stat(base))) return ctx;
-  ctx.nonStock = unknownProjectEntries((await client.listDir(base)).map((e) => e.name));
-  if (await client.stat(`${base}/PADCONF.BIN`)) {
-    const c = parsePadconf(await client.readFile(`${base}/PADCONF.BIN`));
+  const base = yield* attempt(() => projectDir(project1));
+  if (!(yield* client.stat(base))) return ctx;
+  ctx.nonStock = unknownProjectEntries((yield* client.listDir(base)).map((e) => e.name));
+  if (yield* client.stat(`${base}/PADCONF.BIN`)) {
+    const bytes = yield* client.readFile(`${base}/PADCONF.BIN`);
+    const c = yield* attempt(() => parsePadconf(bytes));
     Object.assign(ctx, { name: c.name, tempo: c.tempo, padNames: c.padNames });
   }
-  if (await client.stat(`${base}/PTN`)) {
-    for (const e of await client.listDir(`${base}/PTN`)) {
+  if (yield* client.stat(`${base}/PTN`)) {
+    for (const e of yield* client.listDir(`${base}/PTN`)) {
       const slot = slotFromPatternFileName(e.name);
       if (slot === undefined) continue;
-      let pattern: Pattern | null = null;
-      if (ctx.patterns.filter((p) => p.pattern).length < maxPatterns) {
-        try { pattern = parsePattern(await client.readFile(`${base}/PTN/${e.name}`)); } catch {}
-      }
-      ctx.patterns.push({ slot, file: `${base}/PTN/${e.name}`, pattern });
+      const file = `${base}/PTN/${e.name}`;
+      const wanted = ctx.patterns.filter((p) => p.pattern).length < maxPatterns;
+      const pattern = wanted ? yield* client.readFile(file).pipe(Effect.flatMap((b) => attempt(() => parsePattern(b))), Effect.orElseSucceed(() => null)) : null;
+      ctx.patterns.push({ slot, file, pattern });
     }
   }
   return ctx;
-}
+});

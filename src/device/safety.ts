@@ -4,16 +4,11 @@
  * for the connected agent, and every change goes through the history (git + undo/redo)
  * instead of a permission switch.
  */
+import { Effect } from "effect";
+import { attempt, WriteRefused, type Problem } from "../errors";
 import { CARD_PREFIX, DEVICE_ROOT } from "../protocol/fileapi";
 
 export type FirmwareMode = "stock" | "doomos" | "unknown";
-
-export class WriteRefused extends Error {
-  constructor(msg: string) {
-    super(msg);
-    this.name = "WriteRefused";
-  }
-}
 
 /** Never written, never deleted. Includes the names that make the loader flash "WHOLE" images. */
 const FORBIDDEN = [
@@ -34,7 +29,7 @@ export function normalizeToolPath(path: string): string {
   if (p.startsWith(CARD_PREFIX)) p = CARD_PREFIX + p.slice(CARD_PREFIX.length).replace(/^\/+/, "");
   else p = p.replace(/^\/+/, "");
   const rest = p.startsWith(CARD_PREFIX) ? p.slice(CARD_PREFIX.length) : p;
-  if (rest.split("/").some((s) => s === ".." || s === ".")) throw new WriteRefused(`"${path}" has . or .. in it. Use a full path.`);
+  if (rest.split("/").some((s) => s === ".." || s === ".")) throw new WriteRefused({ message: `"${path}" has . or .. in it. Use a full path.` });
   return p;
 }
 
@@ -43,8 +38,9 @@ export function isFirmwarePath(path: string): boolean {
   return FORBIDDEN.some((re) => re.test(p));
 }
 
-/** Throws WriteRefused for firmware/bootloader paths. Used for writes, deletes and renames. */
-export function assertWritable(path: string): void {
-  const p = normalizeToolPath(path);
-  if (FORBIDDEN.some((re) => re.test(p))) throw new WriteRefused(`"${p}" is a firmware or bootloader file. 404-agent never writes or deletes those.`);
-}
+/** Fails with WriteRefused for firmware/bootloader paths. Run before every write, delete and rename. */
+export const assertWritable = (path: string): Effect.Effect<void, Problem | WriteRefused> =>
+  attempt(() => {
+    const p = normalizeToolPath(path);
+    if (FORBIDDEN.some((re) => re.test(p))) throw new WriteRefused({ message: `"${p}" is a firmware or bootloader file. 404-agent never writes or deletes those.` });
+  });
