@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { LiveSession, encodeMidi } from "../src/live/session";
-import { createServer } from "../src/mcp/server";
+import type { ServerContext } from "@modelcontextprotocol/server";
+import { createServer, waitAWhile } from "../src/mcp/server";
 import type { FirmwareMode } from "../src/device/safety";
 import { encodeWav } from "../src/audio/pcm";
 
@@ -354,6 +355,62 @@ describe("mcp server", () => {
     // A slot on the unit works as the target too; a missing one is an error.
     expect((await call("compare_playing", { slot: "J16", seconds: 6 })).text).toContain("has no pattern J16");
   }, 15000);
+
+  test("play-along drill: count in with a click, then time the take against it", async () => {
+    const { session, call } = await connect();
+    const notes = [{ step: 0, pad: "A1" }, { step: 4, pad: "A2" }, { step: 8, pad: "A1" }, { step: 12, pad: "A2" }, ...[2, 6, 10, 14].map((step) => ({ step, pad: "A3" }))];
+    expect((await call("play_pattern", { notes, bars: 1, muted: true })).text).toContain("muted needs a click");
+    expect((await call("play_pattern", { notes, bars: 1, muted: true, clickPad: "A4", countIn: 0 })).isError).toBe(true);
+    expect((await call("play_pattern", { notes, bars: 1, countIn: 1 })).text).toContain("countIn need clickPad");
+    const host = session.fake!.padsPlayedByHost;
+    host.length = 0;
+    const r = await call("play_pattern", { notes, bars: 1, bpm: 120, loops: 2, clickPad: "A4", muted: true });
+    expect(r.data).toMatchObject({ bpm: 120, loops: 2, seconds: 6, countInSeconds: 2 });
+    // The person comes in on the one after the count-in, 20 ms behind the click, and plays two loops.
+    const started = session.events.since(0, { types: ["agent"] }).find((e) => (e as { action: string }).action === "playback-started")!.t;
+    for (const loop of [0, 1]) for (const n of notes) {
+      setTimeout(() => session.fake!.hit(n.pad === "A1" ? 0 : n.pad === "A2" ? 1 : 2), started + 2000 + (loop * 16 + n.step) * 125 + 20 - Date.now());
+    }
+    await Bun.sleep(started + 6300 - Date.now());
+    // Only the click sounded: four beats of count-in on A4, none of the pattern.
+    expect(host).toEqual([3, 3, 3, 3]);
+    const c = await call("compare_playing", { notes, bars: 1, seconds: 6 });
+    expect(c.data.tempoSource).toBe("playback");
+    expect(c.data.score.percent).toBe(100);
+    expect(c.data.timing.against).toBe("the click");
+    expect(c.data.timing.meanOffsetMs).toBeGreaterThan(12);
+    expect(c.data.timing.meanOffsetMs).toBeLessThan(35);
+    expect(c.data.offBySteps).toBeUndefined();
+    const a = await call("analyze_playing", { seconds: 6 });
+    expect(a.data.tempo).toEqual({ bpm: 120, source: "playback" });
+    expect(a.data.timing.against).toBe("the click");
+    expect(a.data.timing.meanOffsetMs).toBeGreaterThan(12);
+    // A take played long after the click isn't timed against it.
+    await Bun.sleep(1500);
+    for (let i = 0; i < 8; i++) setTimeout(() => session.fake!.hit(i % 2), i * 125);
+    await Bun.sleep(1100);
+    const later = await call("analyze_playing", { seconds: 2, bpm: 120 });
+    expect(later.data.timing.against).toBe("your own average");
+    expect(later.data.timing.meanOffsetMs).toBeUndefined();
+  }, 20000);
+
+  test("long listens report progress, and stop when the client cancels", async () => {
+    const { client } = await connect();
+    const seen: Array<{ progress: number; total?: number; message?: string }> = [];
+    await client.callTool({ name: "events", arguments: { listenMs: 2500 } }, { onprogress: (p) => seen.push(p) });
+    expect(seen.map((p) => p.progress)).toEqual([1, 2]);
+    expect(seen[0]).toMatchObject({ total: 3, message: "listening: 2 s left" });
+    expect(seen[1]).toMatchObject({ message: "listening: 1 s left" });
+    // The server side: a cancelled wait returns at once.
+    const abort = new AbortController();
+    const t0 = Date.now();
+    const notes: unknown[] = [];
+    const ctx = { mcpReq: { signal: abort.signal, _meta: { progressToken: 7 }, notify: async (n: unknown) => void notes.push(n) } } as unknown as ServerContext;
+    setTimeout(() => abort.abort(), 150);
+    await waitAWhile(5000, ctx);
+    expect(Date.now() - t0).toBeLessThan(600);
+    expect(notes).toEqual([]);
+  });
 
   test("load a kit from a folder or a list as one change, undone in one step", async () => {
     const { call, home } = await connect();

@@ -6,7 +6,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { McpServer } from "@modelcontextprotocol/server";
+import { McpServer, type ServerContext } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { WriteRefused } from "../device/safety";
 import { renderGrid } from "../formats/grid";
@@ -46,11 +46,11 @@ const fail = (msg: string): Result => ({ content: [{ type: "text", text: msg }],
  * Expected failures (no unit, refused write, bad input) become tool errors the agent can read and act on.
  * Calls wait for the session's first connection attempt, which may still be running when the client connects.
  */
-function guarded<A>(session: LiveSession, fn: (args: A) => Promise<Result> | Result): (args: A) => Promise<Result> {
-  return async (args: A) => {
+function guarded<A>(session: LiveSession, fn: (args: A, ctx: ServerContext) => Promise<Result> | Result): (args: A, ctx: ServerContext) => Promise<Result> {
+  return async (args: A, ctx: ServerContext) => {
     try {
       await session.ready.catch(() => {});
-      return await fn(args);
+      return await fn(args, ctx);
     } catch (e) {
       if (e instanceof WriteRefused) return fail(`Refused: ${e.message}`);
       if (e instanceof DeviceUnavailable) return fail(`Unit unavailable: ${e.message}`);
@@ -70,7 +70,31 @@ const Bars = z.number().int().min(1).max(64).describe("Pattern length in bars (4
 const Project = z.number().int().min(1).max(16).optional().describe("Project 1-16 (default: the unit's current project)");
 // Waits stay under 50 s: MCP SDK clients time requests out at 60 s by default.
 const Listen = z.number().min(1).max(50).optional().describe("Wait this long first, while the person plays; the window defaults to this");
-const listen = (s?: number) => (s ? Bun.sleep(s * 1000) : Promise.resolve());
+const listen = (s: number | undefined, ctx: ServerContext) => (s ? waitAWhile(s * 1000, ctx) : Promise.resolve());
+
+/**
+ * Wait `ms`, sending progress each second if the client asked for it (a progressToken), and stop
+ * early if the client cancels the call.
+ */
+export async function waitAWhile(ms: number, ctx: ServerContext, message = "listening"): Promise<void> {
+  const token = ctx.mcpReq._meta?.progressToken;
+  const signal = ctx.mcpReq.signal;
+  const end = Date.now() + ms;
+  let tick = 0;
+  while (!signal.aborted) {
+    const left = end - Date.now();
+    if (left <= 0) return;
+    await new Promise<void>((resolve) => {
+      const done = () => { clearTimeout(t); signal.removeEventListener("abort", done); resolve(); };
+      const t = setTimeout(done, Math.min(left, 1000));
+      signal.addEventListener("abort", done);
+    });
+    if (token !== undefined && !signal.aborted && Date.now() < end) {
+      tick++;
+      await ctx.mcpReq.notify({ method: "notifications/progress", params: { progressToken: token, progress: tick, total: Math.ceil(ms / 1000), message: `${message}: ${Math.ceil((end - Date.now()) / 1000)} s left` } }).catch(() => {});
+    }
+  }
+}
 const EVENT_TYPES = ["pad", "midi", "transport", "selection", "agent", "device-error", "connection"] as const;
 
 // One flat object rather than a union: some model providers reject oneOf/const in tool schemas.
@@ -156,13 +180,13 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       limit: z.number().int().min(1).max(2000).optional().describe("At most this many (the newest), default 200"),
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(session, async ({ since, waitMs, listenMs, types, limit }) => {
+  }, guarded(session, async ({ since, waitMs, listenMs, types, limit }, ctx) => {
     void session.ensure();
     const t = types as LiveEventType[] | undefined;
     // No cursor: when waiting or listening, return what happens next; otherwise, the recent past.
     const base = since ?? (waitMs || listenMs ? session.events.cursor : Math.max(0, session.events.cursor - (limit ?? 200)));
-    if (listenMs) await Bun.sleep(listenMs);
-    const got = waitMs && !listenMs ? await session.events.wait(base, waitMs, t) : session.events.since(base, { types: t });
+    if (listenMs) await waitAWhile(listenMs, ctx);
+    const got = waitMs && !listenMs ? await session.events.wait(base, waitMs, t, ctx.mcpReq.signal) : session.events.since(base, { types: t });
     const list = got.slice(-(limit ?? 200));
     const cursor = list.length ? Math.max(session.events.cursor, list.at(-1)!.seq) : session.events.cursor;
     const lines = list.map((e) => JSON.stringify(e));
@@ -179,8 +203,8 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       listenSeconds: Listen,
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(session, async ({ seconds, bpm, listenSeconds }) => {
-    await listen(listenSeconds);
+  }, guarded(session, async ({ seconds, bpm, listenSeconds }, ctx) => {
+    await listen(listenSeconds, ctx);
     const r = session.analyze(seconds ?? listenSeconds ?? 16, bpm);
     const { grid, ...rest } = r;
     return ok(rest, ...(grid ? [`Transcription (16th grid):\n${grid}`] : []));
@@ -197,8 +221,8 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       listenSeconds: Listen,
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(session, async ({ seconds, bpm, bars, name, listenSeconds }) => {
-    await listen(listenSeconds);
+  }, guarded(session, async ({ seconds, bpm, bars, name, listenSeconds }, ctx) => {
+    await listen(listenSeconds, ctx);
     const c = session.capture(seconds ?? listenSeconds ?? 16, bpm, bars ?? 0, name);
     const d = describe(c.pattern);
     return ok({ bpm: c.bpm, files: c.files, bars: d.bars, notes: d.notes }, d.grid);
@@ -207,17 +231,18 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
   server.registerTool("compare_playing", {
     title: "Compare playing with a pattern",
     description:
-      "Practice drills: compare the last N seconds of pad hits with a target pattern (step notes, a slot or a .BIN file). Returns a score, hits, misses and extra notes per pad, timing, accents, the most-missed steps and a grid.",
+      "Practice drills: compare the last N seconds of pad hits with a target pattern (step notes, a slot or a .BIN file). Returns a score, hits, misses and extra notes per pad, timing, accents, the most-missed steps and a grid. " +
+      "If the take was played along with play_pattern (best with a click), timing is against that: early or late, and offBySteps if they came in off the beat.",
     inputSchema: z.object({
       ...PatternSource,
       seconds: z.number().min(2).max(600).optional().describe("Window, default 16"),
-      bpm: z.number().min(30).max(300).optional().describe("Tempo the person played at (default: MIDI clock, then the project tempo)"),
+      bpm: z.number().min(30).max(300).optional().describe("Tempo the person played at (default: what play_pattern played, MIDI clock, then the project tempo)"),
       listenSeconds: Listen,
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, guarded(session, async (a) => {
+  }, guarded(session, async (a, ctx) => {
     const { p } = await resolvePattern(a);
-    await listen(a.listenSeconds);
+    await listen(a.listenSeconds, ctx);
     const { grid, ...report } = session.compare(a.seconds ?? a.listenSeconds ?? 16, p, a.bpm);
     return ok(report, grid);
   }));
@@ -292,21 +317,38 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("play_pattern", {
     title: "Play a pattern",
-    description: "Play a pattern on the unit in the background: step notes, a slot on the unit, or a local .BIN file. Stop with stop_playback. Writes nothing.",
+    description:
+      "Play a pattern on the unit in the background: step notes, a slot on the unit, or a local .BIN file. " +
+      "For a drill, add a click (clickPad, countIn) and muted: true so the person plays along; compare_playing then times them against the click. Stop with stop_playback. Writes nothing.",
     inputSchema: z.object({
       ...PatternSource,
       bpm: z.number().min(30).max(300).optional().describe("Default: the project tempo"),
       loops: z.number().int().min(1).max(64).optional().describe("Default 2"),
+      clickPad: PadLabel.optional().describe("Pad to click with on each beat (a short sound: rim, hat, stick)"),
+      countIn: z.number().int().min(0).max(4).optional().describe("Bars of click first, default 1 with clickPad"),
+      click: z.boolean().optional().describe("Keep clicking while the pattern plays"),
+      muted: z.boolean().optional().describe("Leave the pattern's notes out, so the person plays them"),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   }, guarded(session, async (a) => {
+    if ((a.click || a.countIn) && !a.clickPad) return fail("click and countIn need clickPad");
+    if (a.muted && (!a.clickPad || (a.countIn === 0 && !a.click))) return fail("muted needs a click to play along with: clickPad, and countIn or click");
     await session.ensure();
     const { p, what, dropped } = await resolvePattern(a);
     const bpm = a.bpm ?? session.project?.tempo ?? 90;
     const loops = a.loops ?? 2;
-    await session.play(p, bpm, loops, what);
-    const seconds = Math.round((info(p).endTick / 480) * (60 / bpm) * loops * 10) / 10;
-    return ok({ playing: what, bpm, loops, seconds, droppedNotes: dropped }, renderGrid(p, names()));
+    const clickPad = a.clickPad === undefined ? undefined : parsePadLabel(a.clickPad);
+    const countIn = clickPad === undefined ? 0 : (a.countIn ?? 1);
+    const len = await session.play(p, bpm, loops, what, { clickPad, countIn, click: a.click, muted: a.muted });
+    const s1 = (ms: number) => Math.round(ms / 100) / 10;
+    return ok({
+      playing: a.muted ? `click only (${what})` : what,
+      bpm,
+      loops,
+      seconds: s1(len.totalMs),
+      ...(countIn ? { countInSeconds: s1(len.countInMs) } : {}),
+      droppedNotes: dropped,
+    }, renderGrid(p, names()));
   }));
 
   server.registerTool("stop_playback", {
@@ -879,7 +921,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   starter("jam", "Jam with me", "Let's jam on my SP-404MKII. Check status and the project's pads, then listen to what I play (events with waitMs) and answer musically with trigger_pads or play_pattern.");
   starter("coach", "Coach my playing", "Watch me play my SP-404MKII and coach me in real time: long-poll events, use analyze_playing (listenSeconds lets a few bars go by first), and give one short, concrete note at a time.");
-  starter("practice", "Practice drill", "Give me a practice drill on my SP-404MKII. Pick or write a short pattern that suits my pads and level, play it for me with play_pattern, then have me play it back while you listen and score it (compare_playing with listenSeconds). Tell me the one thing to fix, and go again.");
+  starter("practice", "Practice drill", "Give me a practice drill on my SP-404MKII. Pick or write a short pattern that suits my pads and level, and play it for me with play_pattern. Then count me in and let me play it to a click (play_pattern with clickPad, countIn and muted) while you listen and score it (compare_playing with listenSeconds). Tell me the one thing to fix, and go again.");
   starter("teach", "Teach me something", "Teach me a technique on my SP-404MKII (the focus below, if there is one). Demonstrate it on the unit with trigger_pads or play_pattern, then have me try it and check what I played with events and analyze_playing.");
   starter("produce", "Produce with me", "Help me build a track on my SP-404MKII. Look at the project (pads, patterns, settings), make or load sounds onto pads, shape them with set_pad, chop_pad and effects, write patterns and chains, and audition as we go. Everything can be undone, so try things.");
 

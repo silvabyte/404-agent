@@ -48,10 +48,13 @@ export function guide(firmware: FirmwareMode): string {
 - Chop points include the first slice's start, as on the unit.
 
 ## Practice
-- compare_playing lines the target loop up with what the person played and scores it. Tell it the bpm you demonstrated at.
+- compare_playing lines the target loop up with what the person played and scores it.
+- A play-along take: play_pattern with clickPad (a short sound), countIn and muted: true, then compare_playing with listenSeconds set to the seconds play_pattern returned. Timing is then against your click: early or late in ms, and offBySteps if they came in off the beat.
+- Playing along with an unmuted demo works the same way, against the demo.
 - To hear a take, pass listenSeconds to compare_playing, analyze_playing or capture_playing: it waits while the person plays, then measures. events with listenMs returns everything heard in that time.
 - Hits are matched to the nearest 16th, so swing shows up as late off-beats.
-- Without MIDI clock, timing is against the person's own average: it shows parts ahead of or behind each other, not a whole take that leans early or late.
+- With no click, demo or MIDI clock to go by, timing is against the person's own average: it shows parts ahead of or behind each other, not a whole take that leans early or late.
+- Timing against a click includes a few ms of USB latency.
 
 ## Changes
 - Each change is saved before and after. If the person changed something by hand, that's saved first, so undo never loses their work.

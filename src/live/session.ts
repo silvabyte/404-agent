@@ -10,13 +10,13 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { PadHit, Sp404Client } from "../device/client";
 import type { FakeSp404 } from "../device/fake";
-import { grooveReport, timing, transcribe, type GrooveReport } from "../analysis/groove";
+import { grooveReport, timing, transcribe, type GrooveReport, type Reference } from "../analysis/groove";
 import { compareToTarget, type DrillReport } from "../analysis/drill";
 import { patternToSteps } from "../formats/steps";
 import { patternToSmf } from "../formats/smf";
 import { BANKS, padLabel, parsePadLabel, patternFileName, projectDir } from "../formats/pads";
 import { serializePattern, type Pattern } from "../formats/pattern";
-import { audition } from "../midi/audition";
+import { audition, auditionLength, type ClickOptions } from "../midi/audition";
 import type { MidiPort } from "../midi/io";
 import { noteToPad, padToNote } from "../midi/map";
 import { MidiParser, noteOff, noteOn } from "../midi/parse";
@@ -66,6 +66,9 @@ export function encodeMidi(m: MidiOut): Uint8Array {
   }
 }
 
+/** When this server played something, and at what tempo. Times are ms epoch. */
+interface PlayedGrid { bpm: number; fromMs: number; stepZeroMs: number; toMs: number; click: boolean }
+
 export class LiveSession {
   readonly events = new EventLog();
   private device: Device | null = null;
@@ -76,7 +79,9 @@ export class LiveSession {
   private clockTicks: number[] = [];
   private clockStart: number | undefined;
   private lastSel: { project: number; bank: number } | null = null;
-  private playback: { abort: AbortController; done: Promise<void>; what: string } | null = null;
+  private playback: { abort: AbortController; done: Promise<void>; what: string; grid: PlayedGrid } | null = null;
+  /** The beat grid of the last thing this server played (a demo or a click), for timing takes against it. */
+  private played: PlayedGrid | null = null;
   project: ProjectContext | null = null;
   /** Effect values set through this server (the unit can't be asked for them). */
   fx: Record<string, FxState> = {};
@@ -281,8 +286,27 @@ export class LiveSession {
     });
   }
 
+  /**
+   * A known beat grid for these hits: MIDI clock with a start, or what this server last played
+   * (if the hits fall while it played, at the same tempo). Then timing is absolute, not just
+   * against the person's own average.
+   */
+  reference(hits: PadHit[], bpm?: number): Reference | null {
+    const clock = this.clockBpm();
+    if (clock && this.clockStart !== undefined && !bpm) return { bpm: clock, startMs: this.clockStart, against: "MIDI clock" };
+    const g = this.played;
+    if (!g || !hits.length || (bpm && Math.abs(bpm - g.bpm) > 0.5)) return null;
+    // Allow a beat of slack either side: an early first hit, a late last one.
+    const beat = 60000 / g.bpm;
+    const inside = hits.filter((h) => h.t >= g.fromMs - beat && h.t <= g.toMs + beat).length;
+    if (inside < hits.length * 0.8) return null;
+    return { bpm: g.bpm, startMs: g.stepZeroMs, against: g.click ? "the click" : "the demo" };
+  }
+
   analyze(seconds = 16, bpm?: number): GrooveReport {
-    return grooveReport(this.hits(seconds), { padNames: this.padNames, bpm, clockBpm: this.clockBpm(), clockStart: this.clockStart });
+    const hits = this.hits(seconds);
+    const ref = this.reference(hits, bpm);
+    return grooveReport(hits, { padNames: this.padNames, bpm, ...(ref ? { reference: ref } : { clockBpm: this.clockBpm() }) });
   }
 
   /**
@@ -290,24 +314,30 @@ export class LiveSession {
    * given (what the target was demonstrated at), else MIDI clock, else the project's.
    */
   compare(seconds: number, target: Pattern, bpm?: number): DrillReport & { tempoSource: string } {
-    const clock = bpm ? undefined : this.clockBpm();
-    const tempo = bpm ?? clock ?? this.project?.tempo;
+    const hits = this.hits(seconds);
+    const ref = this.reference(hits, bpm);
+    const clock = bpm || ref ? undefined : this.clockBpm();
+    const tempo = ref?.bpm ?? bpm ?? clock ?? this.project?.tempo;
     if (!tempo) throw new Error("tempo unknown: pass bpm");
     const { notes, bars, beatsPerBar } = patternToSteps(target);
-    const report = compareToTarget(this.hits(seconds), { notes: notes.map((n) => ({ step: n.step, pad: parsePadLabel(n.pad), velocity: n.velocity })), steps: bars * beatsPerBar * 4 }, tempo, {
-      phaseMs: clock ? this.clockStart : undefined,
+    const report = compareToTarget(hits, { notes: notes.map((n) => ({ step: n.step, pad: parsePadLabel(n.pad), velocity: n.velocity })), steps: bars * beatsPerBar * 4, stepsPerBar: beatsPerBar * 4 }, tempo, {
+      reference: ref ?? undefined,
       padNames: this.padNames,
     });
-    return { tempoSource: bpm ? "given" : clock ? "clock" : "project", ...report };
+    const source = ref ? (ref.against === "MIDI clock" ? "clock" : "playback") : bpm ? "given" : clock ? "clock" : "project";
+    return { tempoSource: source, ...report };
   }
 
   /** Quantise the last `seconds` of playing into a pattern and save it locally as .BIN + .mid. */
   capture(seconds = 16, bpm?: number, bars = 0, name?: string): { pattern: Pattern; bpm: number; files: { bin: string; mid: string } } {
     const hits = this.hits(seconds);
-    const report = grooveReport(hits, { bpm, clockBpm: this.clockBpm() });
+    const ref = this.reference(hits, bpm);
+    const report = grooveReport(hits, { bpm, ...(ref ? { reference: ref } : { clockBpm: this.clockBpm() }) });
     if (!report.tempo || hits.length < 6) throw new Error(`not enough to capture: ${hits.length} hit(s) in the last ${seconds} s${report.tempo ? "" : ". Pass bpm"}`);
-    const t = timing(hits, report.tempo.bpm, report.tempo.source === "clock" ? this.clockStart : undefined)!;
-    const pattern = transcribe(hits, report.tempo.bpm, t.phase, bars, this.clockStart ?? hits[0]!.t);
+    // A reference's exact tempo, so its grid doesn't drift over a long take.
+    const bpmUsed = ref?.bpm ?? report.tempo.bpm;
+    const t = timing(hits, bpmUsed, ref?.startMs)!;
+    const pattern = transcribe(hits, bpmUsed, t.phase, bars, ref?.startMs ?? this.clockStart ?? hits[0]!.t);
     const files = this.savePattern(pattern, report.tempo.bpm, name ?? `capture-${stamp()}`);
     return { pattern, bpm: report.tempo.bpm, files };
   }
@@ -339,12 +369,18 @@ export class LiveSession {
   }
 
   /** Start playing a pattern on the unit in the background. Replaces whatever is playing. */
-  async play(p: Pattern, bpm: number, loops: number, what: string): Promise<void> {
+  async play(p: Pattern, bpm: number, loops: number, what: string, click: Omit<ClickOptions, "onStart"> = {}): Promise<{ countInMs: number; totalMs: number }> {
     await this.ensure();
     const port = this.requireMidi();
     await this.stop();
     const abort = new AbortController();
-    const done = audition(port, p, bpm, loops, this.opts.midiMap, abort.signal)
+    const len = auditionLength(p, bpm, loops, click.clickPad === undefined ? 0 : click.countIn);
+    const grid: PlayedGrid = { bpm, fromMs: Date.now(), stepZeroMs: Date.now() + len.countInMs, toMs: Date.now() + len.totalMs, click: click.clickPad !== undefined };
+    this.played = grid;
+    const done = audition(port, p, bpm, loops, this.opts.midiMap, abort.signal, {
+      ...click,
+      onStart: (stepZeroMs) => { grid.stepZeroMs = stepZeroMs; grid.fromMs = stepZeroMs - len.countInMs; grid.toMs = grid.fromMs + len.totalMs; },
+    })
       .catch((e) => this.opts.log?.(`(playback failed: ${(e as Error).message})`))
       .finally(() => {
         if (this.playback?.abort === abort) {
@@ -352,9 +388,16 @@ export class LiveSession {
           this.events.push({ type: "agent", action: "playback-ended", detail: what });
         }
       });
-    this.playback = { abort, done, what };
-    this.events.push({ type: "agent", action: "playback-started", detail: { what, bpm, loops } });
+    this.playback = { abort, done, what, grid };
+    this.events.push({ type: "agent", action: "playback-started", detail: { what, bpm, loops, ...click } });
+    return len;
   }
+
+  /** Whether play_pattern is still playing. */
+  get playing(): boolean { return this.playback !== null; }
+
+  /** Resolves when the current playback ends (or at once if nothing plays). */
+  async finished(): Promise<void> { await this.playback?.done; }
 
   async stop(): Promise<boolean> {
     const pb = this.playback;
@@ -362,6 +405,8 @@ export class LiveSession {
     this.playback = null;
     pb.abort.abort();
     await pb.done;
+    // Stopped early: the grid only holds up to here.
+    pb.grid.toMs = Math.min(pb.grid.toMs, Date.now());
     this.events.push({ type: "agent", action: "playback-stopped", detail: pb.what });
     return true;
   }

@@ -2,15 +2,16 @@
  * Compare what someone played with a target pattern: which notes they hit, missed or added,
  * and how early or late. For practice drills ("play this pattern back to me").
  *
- * Without MIDI clock there's no shared downbeat, so the hits are put on a 16th grid fitted to
- * them, and the target loop is lined up wherever it matches the most hits.
+ * With a reference (MIDI clock, or a click or demo this server played) the hits go on its grid and
+ * the loop lines up on its bars. Without one there's no shared downbeat, so the hits are put on a
+ * 16th grid fitted to them, and the target loop is lined up wherever it matches the most hits.
  */
 import type { PadHit } from "../device/client";
 import { padLabel } from "../formats/pads";
-import { gridFit, sixteenthMs } from "./groove";
+import { gridFit, sixteenthMs, type Against, type Reference } from "./groove";
 
 export interface TargetNote { step: number; pad: number; velocity?: number }
-export interface Target { notes: TargetNote[]; steps: number }
+export interface Target { notes: TargetNote[]; steps: number; /** Default 16 (4/4). */ stepsPerBar?: number }
 
 export interface DrillReport {
   bpm: number;
@@ -20,11 +21,16 @@ export interface DrillReport {
   startedAtStep: number;
   score: { percent: number; expected: number; hit: number; missed: number; extra: number };
   /**
-   * Hit notes only; negative = early. Without MIDI clock the grid is fitted to the playing itself,
+   * With a reference, 16ths the take sat off its bars (+ = late, e.g. started a beat late: 4).
+   * Only present when not 0.
+   */
+  offBySteps?: number;
+  /**
+   * Hit notes only; negative = early. Without a reference the grid is fitted to the playing itself,
    * so offsets are against the person's own average: they show parts ahead of or behind each other,
    * and spread, but not whether the whole take leaned early or late (meanOffsetMs is left out).
    */
-  timing: { against: "MIDI clock" | "your own average"; meanOffsetMs?: number; spreadMs: number } | null;
+  timing: { against: Against; meanOffsetMs?: number; spreadMs: number } | null;
   perPad: Array<{ pad: string; name: string; expected: number; hit: number; missed: number; extra: number; meanOffsetMs: number | null }>;
   mostMissed: Array<{ step: number; pad: string; missed: number; of: number }>;
   extras: Array<{ step: number; pad: string; count: number }>;
@@ -36,7 +42,7 @@ export interface DrillReport {
 const r1 = (x: number) => Math.round(x * 10) / 10;
 const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
 
-export function compareToTarget(hits: PadHit[], target: Target, bpm: number, opts: { phaseMs?: number; padNames?: string[] } = {}): DrillReport {
+export function compareToTarget(hits: PadHit[], target: Target, bpm: number, opts: { reference?: Reference; padNames?: string[] } = {}): DrillReport {
   const L = target.steps;
   if (!Number.isInteger(L) || L < 1) throw new RangeError("target needs at least one step");
   if (!target.notes.length) throw new Error("the target pattern has no notes");
@@ -45,7 +51,8 @@ export function compareToTarget(hits: PadHit[], target: Target, bpm: number, opt
   const nm = (pad: number) => names[pad]?.trim() ?? "";
   const p16 = sixteenthMs(bpm);
   const t0 = hits[0]!.t;
-  const phase = opts.phaseMs ?? t0 + gridFit(hits.map((h) => h.t - t0), p16).phase;
+  const ref = opts.reference;
+  const phase = ref?.startMs ?? t0 + gridFit(hits.map((h) => h.t - t0), p16).phase;
   const placed = hits.map((h) => {
     const pos = (h.t - phase) / p16;
     const idx = Math.round(pos);
@@ -58,7 +65,10 @@ export function compareToTarget(hits: PadHit[], target: Target, bpm: number, opt
 
   // Line the loop up where it explains the most hits. Alignments within ~5% of the best (a target
   // that repeats within the loop, plus edge effects of a partial take) count as tied: then prefer
-  // more hits on the one (step 0), then more matches, then the first hit nearest step 0.
+  // the reference's bar lines, then more hits on the one (step 0), then more matches, then the
+  // first hit nearest step 0. With a reference, step 0 is the reference's first downbeat.
+  const B = target.stepsPerBar ?? 16;
+  const onBar = (o: number) => (ref ? Number(mod(o) % B === 0) : 0);
   const cands = Array.from({ length: L }, (_, o) => {
     let score = 0, one = 0;
     for (const p of placed) {
@@ -70,7 +80,9 @@ export function compareToTarget(hits: PadHit[], target: Target, bpm: number, opt
   });
   const top = Math.max(...cands.map((c) => c.score));
   const tol = Math.max(1, Math.floor(top * 0.05));
-  const best = cands.filter((c) => c.score >= top - tol).sort((a, b) => b.one - a.one || b.score - a.score || a.first - b.first)[0]!;
+  const best = cands.filter((c) => c.score >= top - tol).sort((a, b) => onBar(b.o) - onBar(a.o) || b.one - a.one || b.score - a.score || a.first - b.first)[0]!;
+  // Offset o maps played step i to target step i + o; a take that started k 16ths late needs o = -k.
+  const shift = ref ? -((((best.o % B) + B + B / 2) % B) - B / 2) : 0;
   const abs = placed.map((p) => ({ ...p, step: p.idx + best.o }));
   const from = Math.min(...abs.map((a) => a.step));
   const to = Math.max(...abs.map((a) => a.step));
@@ -120,9 +132,10 @@ export function compareToTarget(hits: PadHit[], target: Target, bpm: number, opt
     bpm,
     loops: r1((to - from + 1) / L),
     startedAtStep: mod(abs[0]!.step),
+    ...(shift ? { offBySteps: shift } : {}),
     score: { percent: Math.round((100 * hit) / Math.max(1, expected + extraHits.length)), expected, hit, missed: expected - hit, extra: extraHits.length },
     timing: devs.length
-      ? { against: opts.phaseMs === undefined ? "your own average" : "MIDI clock", ...(opts.phaseMs === undefined ? {} : { meanOffsetMs: r1(mean) }), spreadMs: r1(Math.sqrt(avg(devs.map((d) => (d - mean) ** 2)))) }
+      ? { against: ref?.against ?? "your own average", ...(ref ? { meanOffsetMs: r1(mean) } : {}), spreadMs: r1(Math.sqrt(avg(devs.map((d) => (d - mean) ** 2)))) }
       : null,
     perPad,
     mostMissed: cellList.filter((c) => c.expected > c.hit).sort((a, b) => b.expected - b.hit - (a.expected - a.hit) || a.step - b.step).slice(0, 5)

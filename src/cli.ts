@@ -343,13 +343,13 @@ function cmdConfig(args: string[]) {
 // ---------------------------------------------------------------- scripting and setup
 
 /** An in-process MCP client on a fresh session: what `call` and `tools` run against. */
-async function withTools<T>(fn: (c: Awaited<ReturnType<typeof localClient>>) => Promise<T>): Promise<T> {
+async function withTools<T>(fn: (c: Awaited<ReturnType<typeof localClient>>, session: LiveSession) => Promise<T>): Promise<T> {
   const session = newSession();
   const server = createServer(session, { version: pkg.version, storeDir: () => dir("projects") });
   void session.start().catch(() => {});
   const client = await localClient(server, pkg.version);
   try {
-    return await fn(client);
+    return await fn(client, session);
   } finally {
     await client.close().catch(() => {});
     await session.close().catch(() => {});
@@ -384,7 +384,21 @@ async function cmdCall(name?: string, rawArgs?: string) {
     die(`the arguments must be JSON, e.g. '{"pad":"A1"}'`);
   }
   if (typeof args !== "object" || args === null || Array.isArray(args)) die("the arguments must be a JSON object");
-  const r = await withTools((c) => c.callTool(name, args));
+  // Progress (e.g. listenSeconds) goes to stderr on a terminal, so stdout stays clean for scripts.
+  const onProgress = process.stderr.isTTY ? (m: string) => process.stderr.write(`\r${m}   `) : undefined;
+  const r = await withTools(async (c, session) => {
+    const res = await c.callTool(name, args, onProgress);
+    if (onProgress) process.stderr.write("\r\x1b[K");
+    // play_pattern plays in the background: let it finish before the process exits. Ctrl-C stops it.
+    if (session.playing) {
+      for (const part of res.content) console.log(part.text ?? JSON.stringify(part));
+      res.content = [];
+      if (process.stderr.isTTY) process.stderr.write("playing (Ctrl-C stops)\n");
+      process.once("SIGINT", () => void session.stop());
+      await session.finished();
+    }
+    return res;
+  });
   if (flags.json) console.log(JSON.stringify(r, null, 2));
   else for (const part of r.content) console.log(part.text ?? JSON.stringify(part));
   process.exit(r.isError ? 1 : 0);

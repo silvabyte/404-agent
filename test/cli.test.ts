@@ -58,6 +58,16 @@ describe("cli --fake", () => {
     expect(JSON.parse(run(["call", "list_effects", '{"target":"input"}', "--json", "--fake"], h).out).content[0].text).toContain("2 Vocoder");
   });
 
+  test("call play_pattern plays to the end before exiting", () => {
+    const h = mkdtempSync(join(tmpdir(), "404-agent-play-"));
+    const t0 = Date.now();
+    // One bar at 240 BPM plus one bar of count-in: 2 s.
+    const r = run(["call", "play_pattern", JSON.stringify({ notes: [{ step: 0, pad: "A1" }], bars: 1, bpm: 240, loops: 1, clickPad: "A4" }), "--fake"], h);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.out.split("\n")[0]!)).toMatchObject({ seconds: 2, countInSeconds: 1 });
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(2000);
+  });
+
   test("--fake keeps the simulated unit between runs, so undo across calls is exact", () => {
     const h = mkdtempSync(join(tmpdir(), "404-agent-sim-"));
     const level = () => JSON.parse(run(["call", "read_pad", '{"pad":"A1"}', "--fake"], h).out).level;

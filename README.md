@@ -40,6 +40,7 @@ If you added `sp404` with `--allow-writes` before, remove it (`claude mcp remove
 
 - "Watch me play and tell me if I'm rushing."
 - "Drill me on pattern A1 and score each take."
+- "Count me in with the rim on A4 and tell me if I'm early or late."
 - "Make a dusty 808 kick on A5 and tune it down two semitones."
 - "Chop the loop on B1 at the hits into 8 and put SX Reverb on bus 3."
 - "Load every sample in ~/kits/dusty onto bank C."
@@ -129,7 +130,7 @@ Every tool your agent gets also runs from the shell, with the same undo:
 echo '{"seconds":8}' | 404-agent call analyze_playing -
 ```
 
-`call` prints the result and exits 1 if the tool failed. Add `--json` for the raw MCP result.
+`call` prints the result and exits 1 if the tool failed. Add `--json` for the raw MCP result. `play_pattern` plays to the end before `call` exits (Ctrl-C stops it), and long listens show a countdown on the terminal.
 
 ## Other MCP clients
 

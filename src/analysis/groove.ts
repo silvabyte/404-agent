@@ -198,19 +198,26 @@ export function padOutlier(t: TimingStats): { pad: number; diffMs: number } | nu
   return best;
 }
 
-export type TempoSource = "clock" | "given" | "estimate";
+export type TempoSource = "clock" | "playback" | "given" | "estimate";
+
+/** A beat grid the hits can be timed against: MIDI clock from its start, or something this server played. */
+export interface Reference { bpm: number; startMs: number; against: "MIDI clock" | "the click" | "the demo" }
+
+/** What timing offsets are measured against. */
+export type Against = Reference["against"] | "your own average";
 
 export interface GrooveReport {
   hits: number;
   spanSeconds: number;
   tempo: { bpm: number; source: TempoSource } | null;
   /**
-   * Offsets are against a 16th grid (swing-aware); negative = ahead of the grid. Without MIDI clock
-   * the grid is fitted to the playing, so they compare parts with each other, not with a click.
+   * Offsets are against a 16th grid (swing-aware); negative = ahead of the grid. Without a reference
+   * (MIDI clock, or a click or demo this server played) the grid is fitted to the playing, so they
+   * compare parts with each other, not with a click, and meanOffsetMs is left out.
    */
   timing: {
-    against: "MIDI clock" | "your own average";
-    meanOffsetMs: number;
+    against: Against;
+    meanOffsetMs?: number;
     spreadMs: number;
     swingPercent: number | null;
     perPad: Array<{ pad: string; name: string; hits: number; meanOffsetMs: number }>;
@@ -234,20 +241,23 @@ export interface GrooveReport {
 const r1 = (x: number) => Math.round(x * 10) / 10;
 
 /**
- * Measure a window of hits. Tempo comes from `clockBpm` (MIDI clock) if given, else `bpm`,
- * else an estimate from the hits themselves.
+ * Measure a window of hits. Tempo comes from `reference` (a known grid), else `clockBpm` (MIDI
+ * clock running, start unknown), else `bpm`, else an estimate from the hits themselves.
  */
-export function grooveReport(hits: PadHit[], opts: { padNames?: string[]; bpm?: number; clockBpm?: number; clockStart?: number } = {}): GrooveReport {
+export function grooveReport(hits: PadHit[], opts: { padNames?: string[]; bpm?: number; clockBpm?: number; reference?: Reference } = {}): GrooveReport {
   const names = opts.padNames ?? [];
   const nm = (pad: number) => names[pad]?.trim() ?? "";
+  const ref = opts.reference;
   let tempo: GrooveReport["tempo"] = null;
-  if (opts.clockBpm) tempo = { bpm: r1(opts.clockBpm), source: "clock" };
+  if (ref) tempo = { bpm: r1(ref.bpm), source: ref.against === "MIDI clock" ? "clock" : "playback" };
+  else if (opts.clockBpm) tempo = { bpm: r1(opts.clockBpm), source: "clock" };
   else if (opts.bpm) tempo = { bpm: opts.bpm, source: "given" };
   else {
     const est = estimateBpm(hits.map((h) => h.t));
     if (est && est.confidence > 0.5) tempo = { bpm: est.bpm, source: "estimate" };
   }
-  const t = tempo ? timing(hits, tempo.bpm, tempo.source === "clock" ? opts.clockStart : undefined) : null;
+  // Timed against the reference's exact tempo, not the rounded one shown.
+  const t = tempo ? timing(hits, ref?.bpm ?? tempo.bpm, ref?.startMs) : null;
   const d = dynamics(hits);
   const rep = repetition(hits.slice(-160).map((h) => h.pad));
   const counts = new Map<number, number>();
@@ -255,15 +265,15 @@ export function grooveReport(hits: PadHit[], opts: { padNames?: string[]; bpm?: 
   const out = t ? padOutlier(t) : null;
   let grid: string | null = null;
   if (t && hits.length >= 6) {
-    grid = renderGrid(transcribe(hits, t.bpm, t.phase, 0, opts.clockStart ?? hits[0]!.t), Object.fromEntries(names.map((n, i) => [i, n])));
+    grid = renderGrid(transcribe(hits, t.bpm, t.phase, 0, ref?.startMs ?? hits[0]!.t), Object.fromEntries(names.map((n, i) => [i, n])));
   }
   return {
     hits: hits.length,
     spanSeconds: hits.length ? r1((hits.at(-1)!.t - hits[0]!.t) / 1000) : 0,
     tempo,
     timing: t && {
-      against: tempo?.source === "clock" ? "MIDI clock" : "your own average",
-      meanOffsetMs: r1(t.meanOffsetMs),
+      against: ref?.against ?? "your own average",
+      ...(ref ? { meanOffsetMs: r1(t.meanOffsetMs) } : {}),
       spreadMs: r1(t.jitterMs),
       swingPercent: t.swingPercent,
       perPad: t.perPad.map((p) => ({ pad: padLabel(p.pad), name: nm(p.pad), hits: p.n, meanOffsetMs: r1(p.meanOffsetMs) })),

@@ -49,21 +49,24 @@ export class EventLog {
     return this.events.filter((e) => e.t >= from && (!types || types.includes(e.type)));
   }
 
-  /** Resolve once at least one matching event newer than `seq` exists, or after `timeoutMs`. */
-  async wait(seq: number, timeoutMs: number, types?: LiveEventType[]): Promise<LiveEvent[]> {
+  /** Resolve once at least one matching event newer than `seq` exists, after `timeoutMs`, or when `signal` aborts. */
+  async wait(seq: number, timeoutMs: number, types?: LiveEventType[], signal?: AbortSignal): Promise<LiveEvent[]> {
     const now = this.since(seq, { types });
-    if (now.length || timeoutMs <= 0) return now;
+    if (now.length || timeoutMs <= 0 || signal?.aborted) return now;
     return new Promise((resolve) => {
       const done = () => {
         const got = this.since(seq, { types });
         if (!got.length && !timedOut) return;
         clearTimeout(timer);
         this.waiters.delete(done);
+        signal?.removeEventListener("abort", stop);
         resolve(got);
       };
+      const stop = () => { timedOut = true; done(); };
       let timedOut = false;
-      const timer = setTimeout(() => { timedOut = true; done(); }, timeoutMs);
+      const timer = setTimeout(stop, timeoutMs);
       this.waiters.add(done);
+      signal?.addEventListener("abort", stop);
     });
   }
 }

@@ -72,6 +72,21 @@ describe("groove analysis", () => {
     expect(grooveReport(play(90, 2), { bpm: 90, clockBpm: 91.04 }).tempo).toEqual({ bpm: 91, source: "clock" });
     expect(grooveReport([]).timing).toBeNull();
   });
+
+  test("against a known grid, a take that drags says so; without one, no overall offset", () => {
+    // Everything 15 ms behind a click whose bar starts at t0.
+    const late = play(90, 4).map((h) => ({ ...h, t: h.t + 15 }));
+    const r = grooveReport(late, { reference: { bpm: 90, startMs: 1_000_000, against: "the click" } });
+    expect(r.tempo).toEqual({ bpm: 90, source: "playback" });
+    expect(r.timing).toMatchObject({ against: "the click" });
+    expect(r.timing!.meanOffsetMs).toBeCloseTo(15, 0);
+    expect(r.grid).toContain("A1               |x... .... ..x. .... | x... .... ..x. ....");
+    const own = grooveReport(late, { bpm: 90 });
+    expect(own.timing!.against).toBe("your own average");
+    expect(own.timing!.meanOffsetMs).toBeUndefined();
+    // MIDI clock with no start seen: tempo from the clock, but the grid is fitted to the playing.
+    expect(grooveReport(late, { clockBpm: 90 }).timing!.against).toBe("your own average");
+  });
 });
 
 describe("step notation", () => {
@@ -111,5 +126,11 @@ describe("event log", () => {
     const t0 = Date.now();
     expect(await log.wait(log.cursor, 50)).toEqual([]);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(45);
+    // An aborted wait returns at once.
+    const abort = new AbortController();
+    setTimeout(() => abort.abort(), 30);
+    const t1 = Date.now();
+    expect(await log.wait(log.cursor, 5000, undefined, abort.signal)).toEqual([]);
+    expect(Date.now() - t1).toBeLessThan(500);
   });
 });

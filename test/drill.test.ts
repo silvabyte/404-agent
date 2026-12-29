@@ -66,10 +66,40 @@ describe("drill comparison", () => {
 
   test("with MIDI clock, a take that leans late says so", () => {
     const hits = play({ bpm: 90, steps: 32, lateMs: () => 25 });
-    const r = compareToTarget(hits, { notes: target, steps: 16 }, 90, { phaseMs: 1_000_000 });
+    const r = compareToTarget(hits, { notes: target, steps: 16 }, 90, { reference: { bpm: 90, startMs: 1_000_000, against: "MIDI clock" } });
     expect(r.timing!.against).toBe("MIDI clock");
     expect(r.timing!.meanOffsetMs).toBeCloseTo(25, 0);
     expect(r.score.percent).toBe(100);
+    expect(r.offBySteps).toBeUndefined();
+  });
+
+  test("against a click: joining mid-loop is fine, starting off the beat is reported", () => {
+    const p16 = sixteenthMs(90);
+    const click = (startMs: number) => ({ reference: { bpm: 90, startMs, against: "the click" as const } });
+    // Came in on beat 2 of the loop, in time with the click (step 0 was 4 16ths before the first hit).
+    const joined = compareToTarget(play({ bpm: 90, startStep: 4, steps: 28, lateMs: () => -12 }), { notes: target, steps: 16 }, 90, click(1_000_000 - 4 * p16));
+    expect(joined.startedAtStep).toBe(4);
+    expect(joined.offBySteps).toBeUndefined();
+    expect(joined.score.percent).toBe(100);
+    expect(joined.timing).toMatchObject({ against: "the click" });
+    expect(joined.timing!.meanOffsetMs).toBeCloseTo(-12, 0);
+    // Played the loop from its start, but a beat after the click's downbeat.
+    const late = compareToTarget(play({ bpm: 90, steps: 32 }), { notes: target, steps: 16 }, 90, click(1_000_000 - 4 * p16));
+    expect(late.offBySteps).toBe(4);
+    expect(late.score.percent).toBe(100);
+    const early = compareToTarget(play({ bpm: 90, steps: 32 }), { notes: target, steps: 16 }, 90, click(1_000_000 + 2 * p16));
+    expect(early.offBySteps).toBe(-2);
+  });
+
+  test("against a click, the bar line beats a half-bar shift that fits as well", () => {
+    // Kick and snare repeat every 8 steps: shifted by half a bar it matches just as many hits.
+    const half: TargetNote[] = [{ step: 0, pad: KICK }, { step: 4, pad: SNARE }, { step: 8, pad: KICK }, { step: 12, pad: SNARE }];
+    const p16 = sixteenthMs(90);
+    const hits: PadHit[] = [];
+    for (let s = 8; s < 40; s++) for (const n of half) if (n.step === s % 16) hits.push({ t: 1_000_000 + s * p16, pad: n.pad, velocity: 100, source: "midi" });
+    const r = compareToTarget(hits, { notes: half, steps: 16 }, 90, { reference: { bpm: 90, startMs: 1_000_000, against: "the click" } });
+    expect(r.startedAtStep).toBe(8);
+    expect(r.offBySteps).toBeUndefined();
   });
 
   test("accents: velocity on loud vs soft target notes", () => {
