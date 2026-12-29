@@ -1,0 +1,17 @@
+{
+  "name": "404-agent-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "dev": "bun scripts/build.ts && bun scripts/serve.ts",
+    "preview": "bun scripts/build.ts && wrangler dev",
+    "deploy": "bun scripts/build.ts && wrangler deploy",
+    "deploy:preview": "bun scripts/build.ts && wrangler versions upload",
+    "film": "bun scripts/film.ts",
+    "check": "REQUIRE_FILM=1 bun scripts/build.ts && wrangler deploy --dry-run"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}
