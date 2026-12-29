@@ -9,7 +9,18 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.5.1 (2026-12-29)
+
 - Connecting while the hosted server is being updated works the first time.
+
+<details><summary>Commits</summary>
+
+### Server
+- Ask again when a call lands during a deploy ([3f0ae2f](https://github.com/silvabyte/404-agent/commit/3f0ae2f0121d8c441e54164f2eb1a3df6da0f0ee))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.5.0...v0.5.1
 
 ## 0.5.0 (2026-12-29)
 
