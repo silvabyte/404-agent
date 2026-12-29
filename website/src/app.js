@@ -427,7 +427,7 @@ const BPM = 90, P16 = 60000 / BPM / 4, MAG = 4; // offsets drawn 4x so 18 ms is 
 // The bar plus half a 16th of lead-in, so early hits on beat 1 have room.
 const X = (step) => ((step + 0.6) / 16.6) * 100;
 const LANES = [{ n: "hat", y: 0.2 }, { n: "snare", y: 0.5 }, { n: "kick", y: 0.8 }];
-// From the simulated player: kick 1 and the "and" of 3, snare 2 and 4, eighth-note hats ~18 ms early.
+// The demo groove: kick 1 and the "and" of 3, snare 2 and 4, eighth-note hats ~18 ms early.
 const GROOVE = (() => {
   let s = 3; const j = () => (((s = (s * 48271) % 2147483647) / 2147483647) - 0.5) * 8;
   const out = [];
