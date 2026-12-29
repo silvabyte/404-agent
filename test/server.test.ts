@@ -288,7 +288,7 @@ describe("usage", () => {
     const a = computer();
     await a.ensure();
     await link(a);
-    const { call } = await agent(await a.agentKey("Counted App"));
+    const { call } = await agent(await a.agentKey("Claude Code"), "Counted App");
     await call("status");
     await call("status");
     await call("read_pad", { pad: "Z9" });
@@ -296,7 +296,7 @@ describe("usage", () => {
     const now = await report();
     expect(now.totals.accounts).toBe(before.totals.accounts + 1);
     expect(now.totals.linked).toBe(before.totals.linked + 1);
-    expect(now.clients.find((c) => c.client === "Counted App")).toMatchObject({ accounts: 1, calls: 4 });
+    expect(now.clients.find((c) => c.client === "Counted App")).toMatchObject({ accounts: 1, connects: 1, calls: 4 });
     expect(now.tools.find((t) => t.tool === "read_pad")!.errors).toBe(1);
     expect(now.tools.map((t) => t.tool)).not.toContain("no_such_tool");
     expect(now.daily.at(-1)!.calls).toBe(before.daily.at(-1)!.calls + 4);

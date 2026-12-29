@@ -40,10 +40,11 @@ export async function serveMcp(account: Account, request: Request, who: Who, c: 
   const session = request.headers.get("mcp-session-id"), msg = body as { id?: unknown; method?: string; params?: { requestId?: unknown } } | undefined;
   const slot = (id: unknown) => (session && id !== undefined ? `${who.key.id} ${session} ${JSON.stringify(id)}` : null);
   if (msg?.method === "notifications/cancelled") c.running.get(slot(msg.params?.requestId) ?? "")?.abort();
-  const app = connecting(body);
+  const app = connecting(body)?.slice(0, 60);
   if (app) {
     account.wake();
-    c.later(Promise.resolve(c.directory.connected(who.account, app.slice(0, 60))));
+    account.setApp(who.key.id, app);
+    c.later(Promise.resolve(c.directory.connected(who.account, app)));
   }
   const endpoint = mcpEndpoint({
     version: c.version,
@@ -55,8 +56,7 @@ export async function serveMcp(account: Account, request: Request, who: Who, c: 
       if (key) c.running.set(key, stop);
       const r = await account.call(tool, args, { ...o, signal: stop.signal }).finally(() => { if (key) c.running.delete(key); });
       const result = "failed" in r ? await explain(r, who.account, c) : r;
-      // Counted by the agent's key name, so "Claude Code" reads the same however it connected.
-      c.later(Promise.resolve(c.directory.called({ account: who.account, client: who.key.name, tool: TOOLS.has(tool) ? tool : "other", ok: !result.isError, ms: Date.now() - t0 })));
+      c.later(Promise.resolve(c.directory.called({ account: who.account, client: account.app(who.key.id) ?? who.key.name, tool: TOOLS.has(tool) ? tool : "other", ok: !result.isError, ms: Date.now() - t0 })));
       return result;
     },
   });

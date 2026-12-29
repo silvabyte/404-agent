@@ -9,6 +9,19 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+### Hosted server
+- **Connect an agent from anywhere.** `404-agent setup claude` now uses the server at https://mcp.404agent.dev. It passes each request to the computer your 404 is plugged into.
+- **No sign-up.** Your account is made the first time you connect. Each agent gets its own key: see them with `404-agent account`, remove one with `404-agent account remove NAME`.
+- **Claude Desktop, claude.ai and ChatGPT** connect with just the address: `404-agent setup app`.
+- **`404-agent link`** keeps this computer linked in the background. It lets go of the 404 when another command needs it.
+
+### Run it yourself
+- `404-agent setup claude --local` keeps everything on your computer, as before. Agents you already connected keep working.
+- `404-agent serve` runs the same server on any computer. `server/` deploys it to your own Cloudflare account.
+
+### Install
+- One command: `curl -fsSL https://404agent.dev/install.sh | sh`. Run it again to update.
+
 ## 0.4.2 (2026-12-29)
 
 ### Setup

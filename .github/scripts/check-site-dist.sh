@@ -9,6 +9,8 @@ grep -q 'src="/media/promo.mp4?v=' dist/index.html || fail "index.html has no fi
 grep -q '<link rel="canonical" href="https://404agent.dev/">' dist/index.html || fail "index.html has no canonical link to https://404agent.dev/"
 grep -q '<meta property="og:image" content="https://404agent.dev/og.jpg">' dist/index.html || fail "og:image isn't https://404agent.dev/og.jpg"
 
+sh -n dist/install.sh || fail "install.sh is missing or broken"
+
 # Workers static assets: 25 MiB per file.
 big=$(find dist -type f -size +25M)
 [ -z "$big" ] || fail "over the 25 MiB per-file asset limit: $big"

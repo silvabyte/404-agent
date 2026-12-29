@@ -51,10 +51,12 @@ jobs:
           rm "$RUNNER_TEMP/secrets.json"
       - name: Wait for it to answer
         run: |
-          want=$(jq -r .version package.json)
-          for i in $(seq 60); do
-            [ "$(curl -s https://mcp.404agent.dev/health | jq -r .version 2>/dev/null)" = "$want" ] && exit 0
-            sleep 5
+          want=$(jq -r .version package.json) good=0
+          for i in $(seq 100); do
+            # A few in a row: right after a deploy, some of Cloudflare's machines still have the old one.
+            if [ "$(curl -s https://mcp.404agent.dev/health | jq -r .version 2>/dev/null)" = "$want" ]; then good=$((good + 1)); else good=0; fi
+            [ $good -ge 5 ] && exit 0
+            sleep 3
           done
           echo "::error::https://mcp.404agent.dev/health doesn't show $want"
           exit 1

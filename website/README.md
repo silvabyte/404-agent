@@ -3,7 +3,7 @@
 The 404-agent landing page. Plain HTML, CSS and JS: no framework, no bundler. It deploys to Cloudflare as static assets.
 
 ```
-src/            the site (index.html, style.css, app.js, 404.html, fonts, og.jpg, favicon.svg, apple-touch-icon.png, robots.txt, sitemap.xml)
+src/            the site (index.html, style.css, app.js, 404.html, fonts, og.jpg, favicon.svg, apple-touch-icon.png, robots.txt, sitemap.xml, install.sh)
 scripts/        build.ts (src -> dist), serve.ts (local server), film.ts (swap in a new cut of the film), poster.ts (cut its poster)
 wrangler.jsonc  Cloudflare Workers config, static assets only
 media/          the promo film and its poster (committed, see below)
