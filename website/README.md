@@ -7,7 +7,7 @@ src/            the site (index.html, style.css, app.js, 404.html, fonts, og.jpg
 scripts/        build.ts (src -> dist), serve.ts (local server), film.ts (swap in a new cut of the film)
 wrangler.jsonc  Cloudflare Workers config, static assets only
 media/          the promo film and its poster (committed, see below)
-screenshots/    desktop (1440 px) and phone (390 px) captures, for review (-v2: the current copy and icon)
+screenshots/    desktop (1440 px) and phone (390 px) captures, for review (-v3: the current copy)
 ```
 
 ## Run it locally
