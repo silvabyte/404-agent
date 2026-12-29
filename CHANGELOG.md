@@ -9,6 +9,8 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.4.1 (2026-12-29)
+
 ### README
 - Opens with what 404-agent is: an AI production assistant for the SP-404MKII. Ask for a sound, a chop, a pattern or an effect, and it happens on the unit; every change is saved, so you can undo anything.
 - "What to ask" leads with production. The starter prompts are listed as produce, jam, teach, practice, coach.
@@ -19,6 +21,21 @@ line to a commit message to choose the bump; the default is a patch.
 
 ### Releases
 - Merges to main now cut a release like this one, with a CHANGELOG.md entry.
+
+<details><summary>Commits</summary>
+
+### README
+- Production-assistant opening; drop "not yet tested on a real unit" ([9397084](https://github.com/silvabyte/404-agent/commit/9397084535f9b89206ec5fcc93438d4af81d60c8))
+
+### CI
+- Releases with a changelog on main, site deploys to Cloudflare, checks on branches ([b670222](https://github.com/silvabyte/404-agent/commit/b6702223ae6f64e3676bf089d3ddeb54463ba7b8))
+
+### Site and README
+- Drop the firmware section, tighten the copy ([8549c70](https://github.com/silvabyte/404-agent/commit/8549c70378bf16048d55de8a330cf705b578786b))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.4.0...v0.4.1
 
 ## 0.4.0 (2026-12-29)
 
