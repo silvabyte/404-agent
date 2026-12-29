@@ -2,13 +2,13 @@
   "name": "404-agent",
   "version": "0.4.0",
   "private": true,
-  "description": "Connect Claude Code (or any MCP client) to a Roland SP-404MKII over USB, with undo. Works with stock 5.52 and DOOM OS.",
+  "description": "An AI production assistant for the Roland SP-404MKII: Claude Code, Claude Desktop, OpenCode or another MCP client edits the unit over USB, and every change can be undone. Works with stock 5.52 and DOOM OS.",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/silvabyte/404-agent.git"
   },
-  "homepage": "https://github.com/silvabyte/404-agent#readme",
+  "homepage": "https://404agent.dev",
   "keywords": [
     "sp-404mkii",
     "roland",

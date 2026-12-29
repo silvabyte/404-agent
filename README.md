@@ -6,6 +6,8 @@ Use Claude Code, Claude Desktop, OpenCode or another AI agent. Every change is s
 
 Works with stock firmware 5.52 and with DOOM OS. Runs on Linux, with the 404 plugged in over USB-C.
 
+Website: [404agent.dev](https://404agent.dev)
+
 ## Try it without a 404
 
 ```sh
@@ -149,7 +151,13 @@ src/audio/      WAV/SMP conversion, ffmpeg, built-in synth
 src/formats/    patterns, pads, project settings and other file formats
 src/midi/       MIDI I/O and pad-to-note maps
 src/projects/   project snapshots
+scripts/        release.ts: the next version and its notes
+website/        the site at 404agent.dev (see website/README.md)
 ```
+
+### Releases
+
+Every push to main that changes the tool is released by CI: version bump, a `CHANGELOG.md` entry, a tag and a GitHub release. Write the notes under "Unreleased" in `CHANGELOG.md`, or leave it empty to list the commits. A patch bump is the default; put `Release: minor` (or `major`, or `skip`) on its own line in a commit message to change that. `bun scripts/release.ts` previews the next release. Changes to `website/` deploy the site instead.
 
 ## Sources
 
