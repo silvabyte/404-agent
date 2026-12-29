@@ -93,7 +93,8 @@ export async function waitAWhile(ms: number, ctx: ServerContext, message = "list
       const t = setTimeout(done, Math.min(left, 1000));
       signal.addEventListener("abort", done);
     });
-    if (token !== undefined && !signal.aborted && Date.now() < end) {
+    // Timers can fire a hair early. The last sliver isn't worth another message.
+    if (token !== undefined && !signal.aborted && end - Date.now() > 50) {
       tick++;
       await ctx.mcpReq.notify({ method: "notifications/progress", params: { progressToken: token, progress: tick, total: Math.ceil(ms / 1000), message: `${message}: ${Math.ceil((end - Date.now()) / 1000)} s left` } }).catch(() => {});
     }
