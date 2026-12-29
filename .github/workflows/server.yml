@@ -2,6 +2,7 @@
 # so it always runs the released version. Releases only happen when the tests pass (release.yml).
 # Then it uses the live server like a person would (server/smoke.ts).
 # Needs two repository secrets: CLOUDFLARE_API_TOKEN (see website/README.md) and STATS_KEY, the password for /stats.
+# The dashboard goes to https://stats.404agent.dev once Cloudflare Access is set up (server/README.md, "The dashboard").
 name: Server
 
 on:
@@ -42,10 +43,19 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: a5f863cb436feae4403fb29c9d674e22
+          ACCESS_TEAM: ${{ vars.ACCESS_TEAM }}
+          ACCESS_AUD: ${{ vars.ACCESS_AUD }}
+          OWNER_EMAIL: ${{ secrets.OWNER_EMAIL }}
         run: |
           [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$STATS_KEY" ] || { echo "::error::Set the CLOUDFLARE_API_TOKEN and STATS_KEY repository secrets."; exit 1; }
-          jq -n '{STATS_KEY: env.STATS_KEY}' > "$RUNNER_TEMP/secrets.json"
-          bunx wrangler deploy --domain mcp.404agent.dev --var PUBLIC_URL:https://mcp.404agent.dev --secrets-file "$RUNNER_TEMP/secrets.json"
+          dashboard=()
+          if [ -n "$ACCESS_TEAM" ] && [ -n "$ACCESS_AUD" ] && [ -n "$OWNER_EMAIL" ]; then
+            dashboard=(--domain stats.404agent.dev --var DASHBOARD_HOST:stats.404agent.dev --var "ACCESS_TEAM:$ACCESS_TEAM" --var "ACCESS_AUD:$ACCESS_AUD")
+          else
+            echo "::notice::No dashboard: ACCESS_TEAM, ACCESS_AUD and OWNER_EMAIL aren't all set."
+          fi
+          jq -n '{STATS_KEY: env.STATS_KEY, OWNER_EMAIL: (env.OWNER_EMAIL // "")}' > "$RUNNER_TEMP/secrets.json"
+          bunx wrangler deploy --domain mcp.404agent.dev --var PUBLIC_URL:https://mcp.404agent.dev "${dashboard[@]}" --secrets-file "$RUNNER_TEMP/secrets.json"
           rm "$RUNNER_TEMP/secrets.json"
       - name: Wait for it to answer
         run: |
@@ -58,5 +68,9 @@ jobs:
           done
           echo "::error::https://mcp.404agent.dev/health doesn't show $want"
           exit 1
+      - name: Check that strangers can't see the usage
+        env:
+          DASHBOARD: ${{ vars.ACCESS_TEAM && vars.ACCESS_AUD && 'https://stats.404agent.dev' || '' }}
+        run: server/private.sh https://mcp.404agent.dev https://404-agent-mcp.mat-a5f.workers.dev
       - name: Use it like a person would
         run: bun server/smoke.ts https://mcp.404agent.dev

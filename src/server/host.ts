@@ -2,6 +2,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Gate } from "./access";
 import { Account } from "./account";
 import { Directory } from "./directory";
 import { handle, type AccountApi, type Who } from "./http";
@@ -9,7 +10,7 @@ import { serveMcp } from "./relay";
 import { newId } from "./signing";
 import type { LinkSocket, LinkState, Sql, SqlValue } from "./store";
 
-export interface HostOptions { port: number; hostname: string; dir: string; version: string; publicUrl?: string; statsKey?: string; timing?: { ackMs: number; callMs: number }; limits?: typeof LIMITS }
+export interface HostOptions { port: number; hostname: string; dir: string; version: string; publicUrl?: string; statsKey?: string; timing?: { ackMs: number; callMs: number }; limits?: typeof LIMITS; dashboard?: { host: string; allowed: Gate } }
 
 const LIMITS = { accounts: 20, calls: 600 };
 
@@ -91,7 +92,7 @@ export function serve(o: HostOptions) {
         };
       };
       try {
-        return await handle(request, { account: api, directory, allow, version: o.version, statsKey, publicUrl: o.publicUrl, ip: srv.requestIP(request)?.address ?? "local" });
+        return await handle(request, { account: api, directory, allow, version: o.version, statsKey, dashboard: o.dashboard, publicUrl: o.publicUrl, ip: srv.requestIP(request)?.address ?? "local" });
       } catch (e) {
         console.error(e);
         return Response.json({ error: "Something broke on the server. Try again." }, { status: 500 });

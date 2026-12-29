@@ -12,7 +12,7 @@ export interface Call { account: string; client: string; tool: string; ok: boole
 
 export interface Report {
   generatedAt: string;
-  totals: { accounts: number; linked: number; used: number; active7: number; active30: number; calls: number };
+  totals: { accounts: number; linked: number; used: number; active7: number; active30: number; calls: number; activeWeekBefore: number; lastCallAt: number | null };
   /** Oldest first, one row per day, days with nothing included. */
   daily: Array<{ day: string; newAccounts: number; activeAccounts: number; connects: number; calls: number; errors: number }>;
   tools: Array<{ tool: string; calls: number; errors: number; accounts: number; avgMs: number }>;
@@ -101,6 +101,8 @@ export class Directory {
         used: one("SELECT COUNT(*) AS n FROM accounts WHERE last_call_at IS NOT NULL"),
         active7: active(7), active30: active(30),
         calls: one("SELECT SUM(calls) AS n FROM usage"),
+        activeWeekBefore: one("SELECT COUNT(DISTINCT account) AS n FROM usage WHERE day >= ? AND day < ?", today(now - 13 * DAY), today(now - 6 * DAY)),
+        lastCallAt: one("SELECT MAX(last_call_at) AS n FROM accounts") || null,
       },
       daily: Array.from({ length: days }, (_, i) => {
         const day = today(now - (days - 1 - i) * DAY), u = usage.get(day);

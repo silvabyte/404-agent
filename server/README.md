@@ -56,6 +56,21 @@ for you in the data folder.
 - **Connections** counts agents starting up. Older counts stay when an agent is removed.
 - Deleting an account removes its counts.
 
+## The dashboard
+
+A page for the owner that says at a glance whether anyone is using 404-agent. It refreshes itself every 30 seconds. On the hosted
+server it is https://stats.404agent.dev, behind [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/).
+The server also checks Access's signature and the email itself ([`../src/server/access.ts`](../src/server/access.ts)), and shows
+nothing until all of this is set:
+
+1. In Cloudflare, open Zero Trust and pick a team name. Add the One-time PIN login method.
+2. In Access, add a self-hosted application for `stats.404agent.dev`, with one Allow policy: Emails, your own.
+3. In GitHub, set the repository variables `ACCESS_TEAM` (`https://<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the application's
+   audience tag), and the secret `OWNER_EMAIL`.
+4. Actions > Server > Run workflow.
+
+`server/private.sh` asks for the usage as a stranger would. It runs after every deploy.
+
 ## How accounts and keys work
 
 - An account is a random id. It's made when a computer runs `404-agent setup` or when someone presses Connect in an app.
