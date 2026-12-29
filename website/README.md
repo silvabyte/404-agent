@@ -4,7 +4,7 @@ The 404-agent landing page. Plain HTML, CSS and JS: no framework, no bundler. It
 
 ```
 src/            the site (index.html, style.css, app.js, 404.html, fonts, og.jpg, favicon.svg, apple-touch-icon.png, robots.txt, sitemap.xml)
-scripts/        build.ts (src -> dist), serve.ts (local server), film.ts (swap in a new cut of the film)
+scripts/        build.ts (src -> dist), serve.ts (local server), film.ts (swap in a new cut of the film), poster.ts (cut its poster)
 wrangler.jsonc  Cloudflare Workers config, static assets only
 media/          the promo film and its poster (committed, see below)
 screenshots/    desktop (1440 px) and phone (390 px) captures, for review (-v4: the current copy)
@@ -21,11 +21,12 @@ bun run preview      # build, then run it in wrangler's local Cloudflare runtime
 
 ## The promo film
 
-The film is committed: `media/promo.mp4` (about 10 MB) and its poster `media/promo.jpg`. `bun run build`
+The film is committed: `media/promo.mp4` (about 9 MB) and its poster `media/promo.jpg`. `bun run build`
 copies both into `dist/media/` and adds "the film" section to the page, so CI deploys include it.
 
 To swap in a new cut, run `bun run film ~/code/404-agent-promo/404-agent-promo-v3.mp4`. It copies the file and
-cuts a new poster at 38 s (`POSTER_AT=12` for another frame). Commit `website/media/`, and the next deploy ships it.
+cuts a new poster from the end card, 2 s before the end (`POSTER_AT=12` for another frame). If the length changed,
+update "thirty-four seconds" in `scripts/build.ts`. Commit `website/media/`, and the next deploy ships it.
 Each new cut adds its size to the git history, so commit finished cuts, not drafts.
 
 For a one-off build with another file, set `PROMO_VIDEO=/path/to.mp4` (needs ffmpeg for the poster). `NO_FILM=1`
