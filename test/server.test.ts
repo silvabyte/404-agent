@@ -22,7 +22,7 @@ const STATS = "stats-password";
 let srv: ReturnType<typeof serve>;
 const cleanup: Array<() => Promise<unknown>> = [];
 
-beforeAll(() => { srv = serve({ port: 0, hostname: "127.0.0.1", dir: join(tmp, "server"), version: "test", statsKey: STATS, timing: { ackMs: 300, callMs: 20_000 }, limits: { accounts: 1000, calls: 1000 } }); });
+beforeAll(() => { srv = serve({ port: 0, hostname: "127.0.0.1", dir: join(tmp, "server"), version: "test", statsKey: STATS, limits: { accounts: 1000, calls: 1000 } }); });
 afterAll(async () => { await Promise.all(cleanup.map((c) => c().catch(() => {}))); await srv.stop(); });
 
 let n = 0;
@@ -41,13 +41,14 @@ async function link(a: LocalAccount, o: { idleMs?: number } = {}) {
   return { link: l, session, ended };
 }
 async function until(ok: () => Promise<boolean> | boolean) {
-  for (let i = 0; i < 200; i++) { if (await ok()) return; await Bun.sleep(20); }
+  // Long enough for a busy CI machine. A test that passes never waits for it.
+  for (const end = Date.now() + 15_000; Date.now() < end; await Bun.sleep(20)) if (await ok()) return;
   throw new Error("timed out waiting");
 }
 
-async function agent(token: string, name = "test-app") {
+async function agent(token: string, name = "test-app", url = srv.url) {
   const client = new Client({ name, version: "1" });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`${srv.url}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${url}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
   cleanup.push(() => client.close());
   const call = async (tool: string, args: Record<string, unknown> = {}, opts = {}) => {
     const r = (await client.callTool({ name: tool, arguments: args }, opts)) as { content: Array<{ text: string }>; isError?: boolean };
@@ -125,9 +126,11 @@ describe("computer first", () => {
     expect(await askRelease(sock)).toBe("ok");
     expect(session.client).toBeNull();
     expect(JSON.parse((await call("status")).text).project.name).toBe("DEMO BEAT");
-    const waiting = call("events", { listenMs: 1000 });
+    const stop = new AbortController();
+    const waiting = call("events", { listenMs: 30_000 }, { signal: stop.signal }).catch((e) => e);
     await until(() => l.busy);
     expect(await askRelease(sock)).toBe("busy");
+    stop.abort();
     await waiting;
     door.stop();
     expect(await askRelease(sock)).toBe("none");
@@ -262,9 +265,7 @@ describe("security", () => {
     await a.ensure();
     const l = new Link({ server: `http://127.0.0.1:${mute.port}`, key: () => a.key, session: { firmware: "stock", close: async () => {} } as never, tools: {} as never, version: "x", plugged: () => true, log: () => {}, dialMs: 100 });
     void l.run();
-    await until(() => dials >= 1);
-    for (let i = 0; i < 40 && dials < 2; i++) await Bun.sleep(100);
-    expect(dials).toBeGreaterThanOrEqual(2);
+    await until(() => dials >= 2);
     await l.stop();
     void mute.stop(true);
   });
@@ -278,13 +279,16 @@ describe("security", () => {
     expect(await ended).toContain("no longer on the account");
   });
 
-  test("a computer that stops answering is noticed in seconds", async () => {
-    const a = computer();
+  test("a computer that stops answering is reported offline", async () => {
+    // Its own server: a short deadline on the shared one would fail the simulated 404s on a slow machine.
+    const quick = serve({ port: 0, hostname: "127.0.0.1", dir: join(tmp, "quick"), version: "test", statsKey: STATS, timing: { ackMs: 300, callMs: 20_000 } });
+    cleanup.push(() => quick.stop());
+    const a = new LocalAccount(quick.url, join(tmp, "quick-pc", "account.json"));
     await a.ensure();
-    const url = `${srv.url}/v1/computer`;
+    const url = `${quick.url}/v1/computer`;
     const ws = new WebSocket(url.replace("http", "ws"), { headers: { authorization: await sign(a.key!, "GET", url) } } as never);
     await new Promise((r) => { ws.onopen = r; });
-    const { call } = await agent(await a.agentKey("x"));
+    const { call } = await agent(await a.agentKey("x"), "test-app", quick.url);
     expect((await call("status")).text).toContain("is offline");
   });
 
@@ -323,7 +327,7 @@ describe("usage", () => {
     const before = await report();
     const a = computer();
     await a.ensure();
-    await link(a);
+    const { link: l } = await link(a);
     const { call } = await agent(await a.agentKey("Claude Code"), "Counted App");
     await call("status");
     await call("status");
@@ -335,12 +339,13 @@ describe("usage", () => {
     expect(now.clients.find((c) => c.client === "Counted App")).toMatchObject({ accounts: 1, connects: 1, calls: 4 });
     expect(now.tools.find((t) => t.tool === "read_pad")!.errors).toBe(1);
     expect(now.tools.map((t) => t.tool)).not.toContain("no_such_tool");
-    expect(now.daily.at(-1)!.calls).toBe(before.daily.at(-1)!.calls + 4);
+    expect(now.totals.calls).toBe(before.totals.calls + 4);
+    expect(now.daily.reduce((sum, d) => sum + d.calls, 0)).toBe(now.totals.calls);
     const page = await (await fetch(`${srv.url}/stats?days=7`, { headers: { authorization: `Basic ${btoa(`mat:${STATS}`)}` } })).text();
     expect(page).toContain("Counted App");
     expect(page).toContain("accounts active this week");
     const during = call("events", { listenMs: 20_000 });
-    await Bun.sleep(100);
+    await until(() => l.busy);
     await a.destroy();
     expect((await during).text).toContain("account was deleted");
     const after = await report();
