@@ -10,28 +10,110 @@ Website: [404agent.dev](https://404agent.dev)
 
 ## Get started
 
-1. **Install it** (on Arch):
+**Have your agent do it.** Paste this to Claude Code or OpenCode on the computer your 404 is plugged into:
+
+> Set up 404-agent from https://github.com/silvabyte/404-agent for my SP-404MKII. Follow its README.
+
+**Or do it yourself:**
+
+1. **Install it.** You need `git`, `bun` and `ffmpeg` (on Arch: `sudo pacman -S --needed git bun ffmpeg`).
    ```sh
-   sudo pacman -S --needed bun git ffmpeg
-   git clone https://github.com/silvabyte/404-agent.git && cd 404-agent && bun install
+   curl -fsSL https://404agent.dev/install.sh | sh
    ```
-2. **Let your user open the unit's serial port** (one time, then log out and back in):
+2. **Let your user open the 404's serial port** (one time, then log out and back in):
    ```sh
-   sudo usermod -aG uucp $USER
+   sudo usermod -aG uucp $USER     # Debian, Ubuntu: dialout
    ```
 3. **Plug the 404 straight into the computer** with USB-C. Don't use a hub. Then power it on.
 4. **On the 404, turn on pad notes:** `UTILITY > SYSTEM > MIDI > PAD Note Out: ON`.
 5. **Check it:**
    ```sh
-   bun src/cli.ts doctor
+   404-agent doctor
    ```
    You should see a serial port and a MIDI device marked `<- using`. If not, see [Troubleshooting](#troubleshooting).
 6. **Connect your agent:**
    ```sh
-   bun src/cli.ts setup claude --firmware stock     # DOOM OS: --firmware doomos. OpenCode: setup opencode
+   404-agent setup claude     # or: setup opencode, setup app
    ```
-   Run what it prints, or paste it into your OpenCode config.
+   Run what it prints. With DOOM OS, add `--firmware doomos`.
 7. Start your agent and ask for something.
+
+Your agent talks to `https://mcp.404agent.dev`, and the server passes each request to the computer your 404 is plugged into. Want it all on your own machine? See [Run it yourself](#run-it-yourself).
+
+## Connect more agents
+
+| Agent | How |
+|---|---|
+| Claude Code | `404-agent setup claude`, then run what it prints |
+| OpenCode | `404-agent setup opencode`, then paste what it prints |
+| Claude Desktop, claude.ai, ChatGPT | `404-agent setup app`, then follow what it prints |
+| Other apps | `404-agent setup json` for a config, or give the app `https://mcp.404agent.dev/mcp` |
+
+You can also start from the agent, on any computer:
+
+```sh
+claude mcp add --transport http -s user sp404 https://mcp.404agent.dev/mcp
+```
+
+Sign in with `/mcp` and press Connect. Ask for something, and it gives you the one command that links your 404.
+
+All your agents share the same 404 and the same undo history.
+
+## Your account
+
+There's no sign-up. Your account is made the first time you connect. It has no name, email or password.
+
+```sh
+404-agent account                 # your agents and computers
+404-agent account code            # a code to connect from somewhere else (works once, 15 minutes)
+404-agent account remove NAME     # disconnect an agent or computer
+404-agent account delete          # delete the account
+404-agent unlink                  # stop linking this computer
+```
+
+- **Each agent has its own key.** Remove one and the others keep working.
+- **Your computer's key never leaves it.** It signs every request, and each signature works once.
+- **Your computer dials out.** No open ports.
+- **Agents that come in through a server can't touch hidden files** (like `~/.ssh`), and can't overwrite files on your computer.
+
+What the server keeps: key fingerprints, the names of your agents and computers, and how often each tool is used. What you ask for and your sounds pass through and are never stored.
+
+## Run it yourself
+
+Pick one. Your agent can do any of these for you: paste it the line in quotes.
+
+**On this computer, with no server.** Your agent starts 404-agent itself, and nothing leaves the computer.
+
+> "Set up 404-agent from https://github.com/silvabyte/404-agent to run locally, with no server."
+
+```sh
+404-agent setup claude --local     # or: setup opencode --local, setup json --local
+```
+
+**Your own server, on any computer.** Agents on your other machines can use it too.
+
+> "Run the 404-agent server from https://github.com/silvabyte/404-agent on this machine and connect my 404 to it."
+
+```sh
+404-agent serve                                      # add --host 0.0.0.0 to reach it from other machines
+404-agent config set server http://127.0.0.1:4404    # on the computer with the 404
+404-agent setup claude
+```
+
+On the internet, put it behind HTTPS (Caddy, a Cloudflare tunnel) and add `--url https://your.address`.
+
+**Your own Cloudflare account.** The free plan is enough.
+
+> "Deploy the 404-agent server from https://github.com/silvabyte/404-agent to my Cloudflare account and connect my 404 to it."
+
+```sh
+git clone https://github.com/silvabyte/404-agent.git && cd 404-agent && bun install
+cd server && bun install && bunx wrangler deploy
+404-agent config set server https://404-agent-mcp.YOU.workers.dev
+404-agent setup claude
+```
+
+More in [server/README.md](server/README.md). To go back: `404-agent config set server https://mcp.404agent.dev`.
 
 ## What to ask
 
@@ -74,6 +156,8 @@ Use `--firmware doomos`. Pad hits, playback, reading and snapshots work the same
 | No velocity on pad hits | Turn on PAD Note Out (step 4). |
 | Your 404 uses MIDI Mode B | Add `--midi-mode B`. |
 | Loading mp3/flac fails | `sudo pacman -S ffmpeg`. |
+| Your agent says the computer is offline | Turn it on, then run `404-agent link` on it. |
+| Something still doesn't work | `journalctl --user -u 404-agent -n 50` shows what the link is doing. |
 
 Prefer a udev rule over the `uucp` group? This one gives the logged-in user access and adds `/dev/sp404`:
 
@@ -85,11 +169,13 @@ sudo udevadm control --reload && sudo udevadm trigger
 
 ## Command line
 
-Run `bun link` to get `404-agent` on your PATH, or use `bun src/cli.ts`.
+To update, run the install command again.
 
 ```sh
 404-agent doctor              # find the unit and check access
-404-agent setup opencode      # print the config for your agent (claude, opencode, json)
+404-agent setup opencode      # connect an agent (claude, opencode, app, json)
+404-agent link                # link this computer's 404 again
+404-agent account             # your agents and computers
 404-agent watch               # print pad hits as you play
 404-agent status              # current project, bank and pad
 404-agent changes             # list changes you can undo
@@ -117,18 +203,19 @@ echo '{"seconds":8}' | 404-agent call analyze_playing -
 
 `call` prints the result and exits 1 if the tool failed. Add `--json` for the raw MCP result. `call play_pattern` plays to the end; Ctrl-C stops it.
 
-## Claude Desktop and other apps
-
-`404-agent setup json` prints the settings to paste into your app's MCP config.
-
 ## Development
 
 ```sh
-bun run check   # typecheck and tests
+git clone https://github.com/silvabyte/404-agent.git && cd 404-agent && bun install
+bun run check                            # typecheck and tests
+bun src/cli.ts doctor                    # run it from the source
+bun scripts/catalogue.ts                 # after changing a tool: update the server's tool list
 ```
 
 ```
 src/mcp/        MCP tools, the sp404://guide resource, starter prompts, in-process client for `call`
+src/server/     the hosted server: accounts, sign-in, relay, usage. Runs on Cloudflare or with `404-agent serve`
+src/link/       this computer's side: its account, the link to the server, the background service
 src/live/       the live session: serial + MIDI link, events, playback
 src/analysis/   timing, swing and dynamics; practice drills; sample transients and tempo
 src/protocol/   the unit's serial protocol
@@ -139,12 +226,13 @@ src/formats/    patterns, pads, project settings and other file formats
 src/midi/       MIDI I/O and pad-to-note maps
 src/projects/   project snapshots
 scripts/        release.ts: the next version and its notes
+server/         Cloudflare config for mcp.404agent.dev (see server/README.md)
 website/        the site at 404agent.dev (see website/README.md)
 ```
 
 ### Releases
 
-Every push to main that changes the tool is released by CI: version bump, a `CHANGELOG.md` entry, a tag and a GitHub release. Write the notes under "Unreleased" in `CHANGELOG.md`, or leave it empty to list the commits. A patch bump is the default; put `Release: minor` (or `major`, or `skip`) on its own line in a commit message to change that. `bun scripts/release.ts` previews the next release. Changes to `website/` deploy the site instead.
+Every push to main that changes the tool is released by CI: version bump, a `CHANGELOG.md` entry, a tag and a GitHub release. Write the notes under "Unreleased" in `CHANGELOG.md`, or leave it empty to list the commits. A patch bump is the default; put `Release: minor` (or `major`, or `skip`) on its own line in a commit message to change that. `bun scripts/release.ts` previews the next release. Each release also deploys the server. Changes to `website/` deploy the site instead.
 
 ## Sources
 

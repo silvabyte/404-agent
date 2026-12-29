@@ -85,15 +85,15 @@ describe("cli --fake", () => {
     expect(run(["changes", "--fake"], h).out).toContain("Undo stack (0");
   });
 
-  test("setup prints the config for Claude Code, OpenCode or any MCP client", () => {
-    const claude = run(["setup", "claude", "--firmware", "doomos"], home).out;
+  test("setup --local prints the config for Claude Code, OpenCode or any MCP client", () => {
+    const claude = run(["setup", "claude", "--local", "--firmware", "doomos"], home).out;
     expect(claude).toMatch(/claude mcp add -s user sp404 -- \S+ \S+cli\.ts mcp --firmware doomos/);
-    const oc = run(["setup", "opencode", "--fake", "--fake-play"], home).out;
+    const oc = run(["setup", "opencode", "--local", "--fake", "--fake-play"], home).out;
     const cfg = JSON.parse(oc.slice(oc.indexOf("{"), oc.lastIndexOf("}") + 1));
     expect(cfg.mcp["sp404-sim"]).toMatchObject({ type: "local", enabled: true });
     expect(cfg.mcp["sp404-sim"].command.slice(1)).toEqual([CLI, "mcp", "--fake", "--fake-play"]);
-    expect(oc).toContain("/sp404-sim:jam");
-    const json = JSON.parse(run(["setup", "json", "--name", "my404"], home).out);
+    expect(oc).toContain("/sp404-sim:produce");
+    const json = JSON.parse(run(["setup", "json", "--local", "--name", "my404"], home).out);
     expect(json.mcpServers.my404.args).toEqual([CLI, "mcp"]);
     expect(run(["setup", "vim"], home).code).toBe(1);
   });

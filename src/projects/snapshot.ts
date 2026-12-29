@@ -3,6 +3,7 @@
  * text renderings next to the raw files so `git diff` shows pattern changes as step grids.
  * Files we don't recognise (e.g. DOOM OS's per-project data) are kept byte for byte.
  */
+import { hasGitName } from "../history/history";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -45,6 +46,10 @@ export async function snapshotProject(client: Sp404Client, project1: number, sto
     const rel = e.path.slice(remote.length + 1);
     if (/^SMPL\/.*\.SMP$/i.test(rel) && !opts.withSamples) {
       samples.push(rel);
+      continue;
+    }
+    if (hasGitName(rel)) {
+      log(`  skip ${rel}`);
       continue;
     }
     log(`  pull ${rel}`);
@@ -96,7 +101,7 @@ export function renderProject(name: string, root: string, conf: ProjectConf | nu
 }
 
 function gitCommit(store: string, message: string): string | null {
-  const git = (...args: string[]) => spawnSync("git", ["-C", store, ...args], { encoding: "utf8" });
+  const git = (...args: string[]) => spawnSync("git", ["-C", store, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" });
   if (!existsSync(join(store, ".git"))) {
     if (git("init", "-q").status !== 0) return null;
   }

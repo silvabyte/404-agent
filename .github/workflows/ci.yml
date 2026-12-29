@@ -45,3 +45,23 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run check
       - run: bash ../.github/scripts/check-site-dist.sh
+
+  server:
+    name: Server on Cloudflare's runtime
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.3
+      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile
+        working-directory: server
+      - run: bun run check
+        working-directory: server
+      - name: Run it locally and use it like a person would
+        run: |
+          echo "STATS_KEY=ci" > server/.dev.vars
+          (cd server && bunx wrangler dev --port 8787 &)
+          for i in $(seq 60); do curl -sf http://localhost:8787/health && break; sleep 1; done
+          STATS_KEY=ci bun server/smoke.ts http://localhost:8787

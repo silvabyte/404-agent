@@ -1,0 +1,14 @@
+{
+  "name": "404-agent-mcp",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "check": "wrangler deploy --dry-run",
+    "deploy": "wrangler deploy",
+    "smoke": "bun smoke.ts"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}
