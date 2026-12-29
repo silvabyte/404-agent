@@ -9,6 +9,9 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+### Setup
+- The README goes straight to setting up your 404. The "try it without a 404" path is gone from the README and `404-agent help`.
+
 ## 0.4.1 (2026-12-29)
 
 ### README

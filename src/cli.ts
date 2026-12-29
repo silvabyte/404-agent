@@ -51,10 +51,8 @@ More
   history                List backups
   audition FILE.BIN      Play a pattern file on the unit (--bpm N, --loops N)
   config set KEY VALUE   Save firmware, port, midi or midiMode (no args: show settings)
-  sim-reset              Start the simulated unit and its history over
 
 Options
-  --fake                 Use a simulated unit (add --fake-play for a simulated player)
   --firmware stock|doomos|auto   What the unit runs (default auto)
   --project N            Project 1-16 (default: the current one)
   --port PATH            Serial port (default: auto-detect)
@@ -73,6 +71,7 @@ const { values: flags, positionals } = parseArgs({
     port: { type: "string" },
     midi: { type: "string" },
     "midi-mode": { type: "string" },
+    // For the tests: a simulated unit (and player). Left out of the help on purpose, like sim-reset.
     fake: { type: "boolean" },
     "fake-play": { type: "boolean" },
     bpm: { type: "string" },
