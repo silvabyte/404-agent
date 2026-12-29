@@ -31,11 +31,11 @@ describe("audio", () => {
     expect([...parseWav(h).samples]).toEqual([1000, -1000]);
   });
 
-  test("decode converts other rates with ffmpeg", () => {
+  test("decode converts other rates with ffmpeg", async () => {
     if (!hasFfmpeg()) return;
     const path = join(tmp, "44k.wav");
     writeFileSync(path, encodeWav({ rate: 44100, channels: 1, samples: new Int16Array(44100).map((_, i) => Math.round(Math.sin(i / 7) * 9000)) }));
-    const p = decodeAudio(path);
+    const p = await decodeAudio(path);
     expect(p.rate).toBe(48000);
     expect(Math.abs(frames(p) - 48000)).toBeLessThan(64);
   });

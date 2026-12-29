@@ -1,0 +1,2430 @@
+[
+ {
+  "name": "status",
+  "title": "Unit status",
+  "description": "What's connected, firmware mode, current project/bank/pad, tempo, undo/redo depth, what's playing, and the event cursor.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {}
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "events",
+  "title": "Live events",
+  "description": "Live events: pad hits, MIDI from the unit, transport, project/bank changes, and actions taken through this server. Pass the returned cursor as `since` to get only new events. waitMs returns at the next event; listenMs collects everything for that long.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "since": {
+     "description": "Return events with seq greater than this (the cursor from the last call)",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991
+    },
+    "waitMs": {
+     "description": "Long-poll: wait up to this long for a new event (default 0)",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 50000
+    },
+    "listenMs": {
+     "description": "Or: collect all events for this long, e.g. while the person plays a take",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 50000
+    },
+    "types": {
+     "description": "Only these event types",
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "pad",
+       "midi",
+       "transport",
+       "selection",
+       "agent",
+       "device-error",
+       "connection"
+      ]
+     }
+    },
+    "limit": {
+     "description": "At most this many (the newest), default 200",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 2000
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "analyze_playing",
+  "title": "Measure recent playing",
+  "description": "Measure the last N seconds of pad hits: tempo, timing against a 16th grid, swing, per-pad timing (and the pad most off), velocities, repeated phrases, and a step-grid transcription.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "seconds": {
+     "description": "Window length, default 16",
+     "type": "number",
+     "minimum": 2,
+     "maximum": 600
+    },
+    "bpm": {
+     "description": "Grid tempo if you know it (otherwise MIDI clock or an estimate)",
+     "type": "number",
+     "minimum": 30,
+     "maximum": 300
+    },
+    "listenSeconds": {
+     "description": "Wait this long first, while the person plays; the window defaults to this",
+     "type": "number",
+     "minimum": 1,
+     "maximum": 50
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "capture_playing",
+  "title": "Capture recent playing as a pattern",
+  "description": "Turn the last N seconds of pad hits into a pattern. Saves it locally as .BIN and .mid and returns step notes you can edit, play or write to the unit.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "seconds": {
+     "description": "Window, default 16",
+     "type": "number",
+     "minimum": 2,
+     "maximum": 600
+    },
+    "bpm": {
+     "type": "number",
+     "minimum": 30,
+     "maximum": 300
+    },
+    "bars": {
+     "description": "Force a length (default: fit 1/2/4/8/16 bars)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    },
+    "name": {
+     "description": "Local file name (no extension)",
+     "type": "string",
+     "maxLength": 64
+    },
+    "listenSeconds": {
+     "description": "Wait this long first, while the person plays; the window defaults to this",
+     "type": "number",
+     "minimum": 1,
+     "maximum": 50
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "compare_playing",
+  "title": "Compare playing with a pattern",
+  "description": "Practice drills: compare the last N seconds of pad hits with a target pattern (step notes, a slot or a .BIN file). Returns a score, hits, misses and extra notes per pad, timing, accents, the most-missed steps and a grid. If the take was played along with play_pattern (best with a click), timing is against that: early or late, and offBySteps if they came in off the beat.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "notes": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "step": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991,
+        "description": "16th-note step from 0 (16 per 4/4 bar)"
+       },
+       "pad": {
+        "type": "string",
+        "description": "Pad label, A1..J16 (bank letter + pad number)"
+       },
+       "velocity": {
+        "description": "1-127, default 110",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 127
+       },
+       "lengthSteps": {
+        "description": "Gate length in 16th steps, default 1",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9007199254740991
+       }
+      },
+      "required": [
+       "step",
+       "pad"
+      ]
+     }
+    },
+    "bars": {
+     "description": "Required with notes",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 64
+    },
+    "slot": {
+     "description": "Or: a pattern slot on the unit",
+     "type": "string"
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    },
+    "file": {
+     "description": "Or: a local .BIN pattern file",
+     "type": "string"
+    },
+    "seconds": {
+     "description": "Window, default 16",
+     "type": "number",
+     "minimum": 2,
+     "maximum": 600
+    },
+    "bpm": {
+     "description": "Tempo the person played at (default: what play_pattern played, MIDI clock, then the project tempo)",
+     "type": "number",
+     "minimum": 30,
+     "maximum": 300
+    },
+    "listenSeconds": {
+     "description": "Wait this long first, while the person plays; the window defaults to this",
+     "type": "number",
+     "minimum": 1,
+     "maximum": 50
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "project",
+  "title": "Project overview",
+  "description": "A project's name, settings, named pads, pattern slots, and any DOOM OS data. Use read_pad for one pad's settings.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "read_pattern",
+  "title": "Read a pattern",
+  "description": "A pattern from the unit as step notes (the shape write_pattern and play_pattern take) and a step grid.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "slot": {
+     "type": "string",
+     "description": "Pattern slot, A1..J16"
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    }
+   },
+   "required": [
+    "slot"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_files",
+  "title": "List files on the unit",
+  "description": "List a folder on the unit (e.g. ROLAND/SP-404MKII/PROJECT_01) or SD card (e.g. SD:IMPORT).",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "path": {
+     "description": "Default ROLAND/SP-404MKII",
+     "type": "string"
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "trigger_pads",
+  "title": "Play pads",
+  "description": "Hit pads on the unit, now or at offsets in ms.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "hits": {
+     "minItems": 1,
+     "maxItems": 256,
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "pad": {
+        "type": "string",
+        "description": "Pad label, A1..J16 (bank letter + pad number)"
+       },
+       "velocity": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 127
+       },
+       "atMs": {
+        "description": "Delay from now in ms, default 0",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 30000
+       }
+      },
+      "required": [
+       "pad"
+      ]
+     }
+    }
+   },
+   "required": [
+    "hits"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "play_pattern",
+  "title": "Play a pattern",
+  "description": "Play a pattern on the unit in the background: step notes, a slot on the unit, or a local .BIN file. For a drill, add a click (clickPad, countIn) and muted: true so the person plays along; compare_playing then times them against the click. Stop with stop_playback. Writes nothing.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "notes": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "step": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991,
+        "description": "16th-note step from 0 (16 per 4/4 bar)"
+       },
+       "pad": {
+        "type": "string",
+        "description": "Pad label, A1..J16 (bank letter + pad number)"
+       },
+       "velocity": {
+        "description": "1-127, default 110",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 127
+       },
+       "lengthSteps": {
+        "description": "Gate length in 16th steps, default 1",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9007199254740991
+       }
+      },
+      "required": [
+       "step",
+       "pad"
+      ]
+     }
+    },
+    "bars": {
+     "description": "Required with notes",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 64
+    },
+    "slot": {
+     "description": "Or: a pattern slot on the unit",
+     "type": "string"
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    },
+    "file": {
+     "description": "Or: a local .BIN pattern file",
+     "type": "string"
+    },
+    "bpm": {
+     "description": "Default: the project tempo",
+     "type": "number",
+     "minimum": 30,
+     "maximum": 300
+    },
+    "loops": {
+     "description": "Default 2",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 64
+    },
+    "clickPad": {
+     "description": "Pad to click with on each beat (a short sound: rim, hat, stick)",
+     "type": "string"
+    },
+    "countIn": {
+     "description": "Bars of click first, default 1 with clickPad",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 4
+    },
+    "click": {
+     "description": "Keep clicking while the pattern plays",
+     "type": "boolean"
+    },
+    "muted": {
+     "description": "Leave the pattern's notes out, so the person plays them",
+     "type": "boolean"
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "stop_playback",
+  "title": "Stop playback",
+  "description": "Stop play_pattern.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {}
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "send_midi",
+  "title": "Send MIDI",
+  "description": "Send MIDI to the unit: note on/off, CC, program change, start/stop/continue.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "messages": {
+     "minItems": 1,
+     "maxItems": 256,
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "type": {
+        "type": "string",
+        "enum": [
+         "note_on",
+         "note_off",
+         "cc",
+         "program_change",
+         "start",
+         "stop",
+         "continue"
+        ]
+       },
+       "channel": {
+        "description": "1-16 (all but start/stop/continue)",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 16
+       },
+       "note": {
+        "description": "note_on/note_off",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 127
+       },
+       "velocity": {
+        "description": "note_on",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 127
+       },
+       "controller": {
+        "description": "cc",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 127
+       },
+       "value": {
+        "description": "cc",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 127
+       },
+       "program": {
+        "description": "program_change",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 127
+       }
+      },
+      "required": [
+       "type"
+      ]
+     }
+    }
+   },
+   "required": [
+    "messages"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "select_project",
+  "title": "Switch project",
+  "description": "Switch the unit to project 1-16. Playback stops for a moment.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "project": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    }
+   },
+   "required": [
+    "project"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "save_pattern",
+  "title": "Save a pattern locally",
+  "description": "Save step notes on the computer as .BIN and .mid. Writes nothing to the unit.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "notes": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "step": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991,
+        "description": "16th-note step from 0 (16 per 4/4 bar)"
+       },
+       "pad": {
+        "type": "string",
+        "description": "Pad label, A1..J16 (bank letter + pad number)"
+       },
+       "velocity": {
+        "description": "1-127, default 110",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 127
+       },
+       "lengthSteps": {
+        "description": "Gate length in 16th steps, default 1",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9007199254740991
+       }
+      },
+      "required": [
+       "step",
+       "pad"
+      ]
+     }
+    },
+    "bars": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 64,
+     "description": "Pattern length in bars (4/4)"
+    },
+    "name": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 64
+    },
+    "bpm": {
+     "type": "number",
+     "minimum": 30,
+     "maximum": 300
+    }
+   },
+   "required": [
+    "notes",
+    "bars",
+    "name"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "snapshot",
+  "title": "Back up a project (git)",
+  "description": "Back up a whole project to the computer (a git repo). Changes are already undoable without this.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    },
+    "withSamples": {
+     "description": "Also pull .SMP audio (slow)",
+     "type": "boolean"
+    },
+    "message": {
+     "type": "string",
+     "maxLength": 200
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "history",
+  "title": "Snapshot history",
+  "description": "List project backups.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 200
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "write_pattern",
+  "title": "Write a pattern to the unit",
+  "description": "Write step notes into a pattern slot, replacing it. Undoable.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "slot": {
+     "type": "string",
+     "description": "Pattern slot A1..J16"
+    },
+    "notes": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "step": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991,
+        "description": "16th-note step from 0 (16 per 4/4 bar)"
+       },
+       "pad": {
+        "type": "string",
+        "description": "Pad label, A1..J16 (bank letter + pad number)"
+       },
+       "velocity": {
+        "description": "1-127, default 110",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 127
+       },
+       "lengthSteps": {
+        "description": "Gate length in 16th steps, default 1",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9007199254740991
+       }
+      },
+      "required": [
+       "step",
+       "pad"
+      ]
+     }
+    },
+    "bars": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 64,
+     "description": "Pattern length in bars (4/4)"
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    }
+   },
+   "required": [
+    "slot",
+    "notes",
+    "bars"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "delete_pattern",
+  "title": "Delete a pattern",
+  "description": "Delete a pattern. Undoable.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "slot": {
+     "type": "string",
+     "description": "Pad label, A1..J16 (bank letter + pad number)"
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    }
+   },
+   "required": [
+    "slot"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "write_chain",
+  "title": "Write a pattern chain",
+  "description": "Write one of a project's 16 pattern chains: pattern slots in order and a repeat mode. Undoable.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "chain": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16,
+     "description": "Chain 1-16"
+    },
+    "patterns": {
+     "maxItems": 160,
+     "type": "array",
+     "items": {
+      "type": "string",
+      "description": "Pad label, A1..J16 (bank letter + pad number)"
+     },
+     "description": "Pattern slots in play order"
+    },
+    "repeat": {
+     "description": "Repeat mode as the unit names it, e.g. \"All\" or \"Off\" (default \"All\")",
+     "type": "string",
+     "maxLength": 16
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    }
+   },
+   "required": [
+    "chain",
+    "patterns"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "make_sound",
+  "title": "Make or process a sound (on the computer)",
+  "description": "Make a WAV on the computer: synthesise one, or run a local file through ffmpeg filters (e.g. \"atrim=0:1.5,afade=t=out:st=1.2:d=0.3\"). Put it on a pad with load_sample.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "name": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 64,
+     "description": "File name (no extension)"
+    },
+    "synth": {
+     "type": "object",
+     "properties": {
+      "seconds": {
+       "type": "number",
+       "minimum": 0.01,
+       "maximum": 60
+      },
+      "layers": {
+       "minItems": 1,
+       "maxItems": 16,
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "wave": {
+          "type": "string",
+          "enum": [
+           "sine",
+           "triangle",
+           "square",
+           "saw",
+           "noise"
+          ]
+         },
+         "freq": {
+          "description": "Start frequency Hz (default 220)",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 20000
+         },
+         "freqEnd": {
+          "description": "End frequency Hz (exponential sweep)",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 20000
+         },
+         "sweepMs": {
+          "description": "Sweep time (default the whole sound)",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 60000
+         },
+         "gain": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 4
+         },
+         "attackMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10000
+         },
+         "decayMs": {
+          "description": "Exponential decay time constant; omit to sustain",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 60000
+         },
+         "delayMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60000
+         },
+         "lowpassHz": {
+          "type": "number",
+          "minimum": 10,
+          "maximum": 24000
+         },
+         "highpassHz": {
+          "type": "number",
+          "minimum": 10,
+          "maximum": 24000
+         }
+        },
+        "required": [
+         "wave"
+        ]
+       }
+      },
+      "drive": {
+       "description": "Soft-clip drive, default 1",
+       "type": "number",
+       "minimum": 0.1,
+       "maximum": 20
+      },
+      "peakDb": {
+       "description": "Normalise to this peak, default -1 dBFS",
+       "type": "number",
+       "minimum": -40,
+       "maximum": 0
+      },
+      "stereo": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "seconds",
+      "layers"
+     ],
+     "description": "Built-in synth: layers of oscillators/noise with pitch sweeps, envelopes and filters (e.g. a kick = sine 160->45 Hz sweep 80 ms, decay 250 ms)"
+    },
+    "file": {
+     "description": "Local audio file to process",
+     "type": "string"
+    },
+    "filters": {
+     "description": "ffmpeg -af filter chain",
+     "type": "string",
+     "maxLength": 2000
+    }
+   },
+   "required": [
+    "name"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "load_sample",
+  "title": "Put a sound on a pad",
+  "description": "Put a sound on a pad, replacing what's there: a local audio file, a synth spec, or a file through ffmpeg filters. Can set a name and pad settings at the same time. Undoable.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "pad": {
+     "type": "string",
+     "description": "Pad label, A1..J16 (bank letter + pad number)"
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    },
+    "file": {
+     "description": "Local audio file",
+     "type": "string"
+    },
+    "synth": {
+     "type": "object",
+     "properties": {
+      "seconds": {
+       "type": "number",
+       "minimum": 0.01,
+       "maximum": 60
+      },
+      "layers": {
+       "minItems": 1,
+       "maxItems": 16,
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "wave": {
+          "type": "string",
+          "enum": [
+           "sine",
+           "triangle",
+           "square",
+           "saw",
+           "noise"
+          ]
+         },
+         "freq": {
+          "description": "Start frequency Hz (default 220)",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 20000
+         },
+         "freqEnd": {
+          "description": "End frequency Hz (exponential sweep)",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 20000
+         },
+         "sweepMs": {
+          "description": "Sweep time (default the whole sound)",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 60000
+         },
+         "gain": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 4
+         },
+         "attackMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10000
+         },
+         "decayMs": {
+          "description": "Exponential decay time constant; omit to sustain",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 60000
+         },
+         "delayMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60000
+         },
+         "lowpassHz": {
+          "type": "number",
+          "minimum": 10,
+          "maximum": 24000
+         },
+         "highpassHz": {
+          "type": "number",
+          "minimum": 10,
+          "maximum": 24000
+         }
+        },
+        "required": [
+         "wave"
+        ]
+       }
+      },
+      "drive": {
+       "description": "Soft-clip drive, default 1",
+       "type": "number",
+       "minimum": 0.1,
+       "maximum": 20
+      },
+      "peakDb": {
+       "description": "Normalise to this peak, default -1 dBFS",
+       "type": "number",
+       "minimum": -40,
+       "maximum": 0
+      },
+      "stereo": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "seconds",
+      "layers"
+     ],
+     "description": "Built-in synth: layers of oscillators/noise with pitch sweeps, envelopes and filters (e.g. a kick = sine 160->45 Hz sweep 80 ms, decay 250 ms)"
+    },
+    "filters": {
+     "description": "ffmpeg -af filter chain applied first",
+     "type": "string",
+     "maxLength": 2000
+    },
+    "name": {
+     "description": "Pad/sample name (default from the file name)",
+     "type": "string",
+     "maxLength": 23
+    },
+    "bpm": {
+     "description": "The sample's tempo, if it's a loop",
+     "type": "number",
+     "minimum": 40,
+     "maximum": 200
+    },
+    "settings": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string",
+       "maxLength": 23
+      },
+      "level": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "gate": {
+       "type": "boolean"
+      },
+      "loop": {
+       "type": "boolean"
+      },
+      "oneShot": {
+       "description": "Turning it on also turns gate and loop off, as the unit does",
+       "type": "boolean"
+      },
+      "fixedVelocity": {
+       "type": "boolean"
+      },
+      "chromatic": {
+       "type": "string",
+       "enum": [
+        "mono",
+        "legato",
+        "poly"
+       ]
+      },
+      "playMode": {
+       "type": "string",
+       "enum": [
+        "forward",
+        "reverse",
+        "fwd-pingpong",
+        "rev-pingpong"
+       ]
+      },
+      "pitchCoarse": {
+       "description": "Semitones (vinyl off)",
+       "type": "integer",
+       "minimum": -12,
+       "maximum": 12
+      },
+      "pitchFine": {
+       "description": "Cents (vinyl off)",
+       "type": "integer",
+       "minimum": -100,
+       "maximum": 100
+      },
+      "vinyl": {
+       "type": "boolean"
+      },
+      "bpmSync": {
+       "type": "boolean"
+      },
+      "bpm": {
+       "description": "The sample's own tempo",
+       "type": "number",
+       "minimum": 40,
+       "maximum": 200
+      },
+      "timeStretch": {
+       "description": "Percent",
+       "type": "number",
+       "minimum": 50,
+       "maximum": 150
+      },
+      "balance": {
+       "description": "Pan: 13 left, 64 centre, 115 right",
+       "type": "integer",
+       "minimum": 13,
+       "maximum": 115
+      },
+      "muteGroup": {
+       "description": "0 off",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "padLink": {
+       "description": "0 off",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "busFx": {
+       "description": "Which bus effect the pad goes through",
+       "type": "string",
+       "enum": [
+        "off",
+        "bus1",
+        "bus2"
+       ]
+      },
+      "roll": {
+       "description": "Roll rate index, 0 off (2 = 1/4)",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "attack": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "hold": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      },
+      "release": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "groove": {
+       "type": "string",
+       "enum": [
+        "off",
+        "8beat <",
+        "8beat <<",
+        "8beat >",
+        "8beat >>",
+        "16beat <",
+        "16beat <<",
+        "16beat >",
+        "16beat >>"
+       ]
+      },
+      "rate": {
+       "type": "integer",
+       "minimum": -7,
+       "maximum": 7
+      },
+      "humanize": {
+       "type": "string",
+       "enum": [
+        "off",
+        "low",
+        "med",
+        "high"
+       ]
+      },
+      "start": {
+       "description": "Start point, in sample frames (48 kHz)",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "end": {
+       "description": "End point, in frames",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "loopTop": {
+       "description": "Loop start, in frames",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "chops": {
+       "description": "Chop points in frames (replaces all 16)",
+       "maxItems": 16,
+       "type": "array",
+       "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+       }
+      }
+     }
+    }
+   },
+   "required": [
+    "pad"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "load_kit",
+  "title": "Put several sounds on pads",
+  "description": "Load several sounds onto pads as one change (one undo puts them all back): a list of pads, or every audio file in a local folder (sorted by name) onto pads from startPad on. Fine-tune pads afterwards with set_pad.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    },
+    "pads": {
+     "maxItems": 160,
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "pad": {
+        "type": "string",
+        "description": "Pad label, A1..J16 (bank letter + pad number)"
+       },
+       "file": {
+        "type": "string"
+       },
+       "synth": {
+        "type": "object",
+        "properties": {
+         "seconds": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 60
+         },
+         "layers": {
+          "minItems": 1,
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "wave": {
+             "type": "string",
+             "enum": [
+              "sine",
+              "triangle",
+              "square",
+              "saw",
+              "noise"
+             ]
+            },
+            "freq": {
+             "description": "Start frequency Hz (default 220)",
+             "type": "number",
+             "minimum": 1,
+             "maximum": 20000
+            },
+            "freqEnd": {
+             "description": "End frequency Hz (exponential sweep)",
+             "type": "number",
+             "minimum": 1,
+             "maximum": 20000
+            },
+            "sweepMs": {
+             "description": "Sweep time (default the whole sound)",
+             "type": "number",
+             "minimum": 1,
+             "maximum": 60000
+            },
+            "gain": {
+             "type": "number",
+             "minimum": 0,
+             "maximum": 4
+            },
+            "attackMs": {
+             "type": "number",
+             "minimum": 0,
+             "maximum": 10000
+            },
+            "decayMs": {
+             "description": "Exponential decay time constant; omit to sustain",
+             "type": "number",
+             "minimum": 1,
+             "maximum": 60000
+            },
+            "delayMs": {
+             "type": "number",
+             "minimum": 0,
+             "maximum": 60000
+            },
+            "lowpassHz": {
+             "type": "number",
+             "minimum": 10,
+             "maximum": 24000
+            },
+            "highpassHz": {
+             "type": "number",
+             "minimum": 10,
+             "maximum": 24000
+            }
+           },
+           "required": [
+            "wave"
+           ]
+          }
+         },
+         "drive": {
+          "description": "Soft-clip drive, default 1",
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 20
+         },
+         "peakDb": {
+          "description": "Normalise to this peak, default -1 dBFS",
+          "type": "number",
+          "minimum": -40,
+          "maximum": 0
+         },
+         "stereo": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "seconds",
+         "layers"
+        ],
+        "description": "Built-in synth: layers of oscillators/noise with pitch sweeps, envelopes and filters (e.g. a kick = sine 160->45 Hz sweep 80 ms, decay 250 ms)"
+       },
+       "name": {
+        "type": "string",
+        "maxLength": 23
+       },
+       "bpm": {
+        "type": "number",
+        "minimum": 40,
+        "maximum": 200
+       }
+      },
+      "required": [
+       "pad"
+      ]
+     }
+    },
+    "folder": {
+     "description": "Or: a local folder of audio files",
+     "type": "string"
+    },
+    "startPad": {
+     "description": "With folder: the first pad, default A1",
+     "type": "string"
+    },
+    "settings": {
+     "description": "Settings for every pad",
+     "type": "object",
+     "properties": {
+      "level": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "gate": {
+       "type": "boolean"
+      },
+      "loop": {
+       "type": "boolean"
+      },
+      "oneShot": {
+       "description": "Turning it on also turns gate and loop off, as the unit does",
+       "type": "boolean"
+      },
+      "fixedVelocity": {
+       "type": "boolean"
+      },
+      "chromatic": {
+       "type": "string",
+       "enum": [
+        "mono",
+        "legato",
+        "poly"
+       ]
+      },
+      "playMode": {
+       "type": "string",
+       "enum": [
+        "forward",
+        "reverse",
+        "fwd-pingpong",
+        "rev-pingpong"
+       ]
+      },
+      "pitchCoarse": {
+       "description": "Semitones (vinyl off)",
+       "type": "integer",
+       "minimum": -12,
+       "maximum": 12
+      },
+      "pitchFine": {
+       "description": "Cents (vinyl off)",
+       "type": "integer",
+       "minimum": -100,
+       "maximum": 100
+      },
+      "vinyl": {
+       "type": "boolean"
+      },
+      "bpmSync": {
+       "type": "boolean"
+      },
+      "bpm": {
+       "description": "The sample's own tempo",
+       "type": "number",
+       "minimum": 40,
+       "maximum": 200
+      },
+      "timeStretch": {
+       "description": "Percent",
+       "type": "number",
+       "minimum": 50,
+       "maximum": 150
+      },
+      "balance": {
+       "description": "Pan: 13 left, 64 centre, 115 right",
+       "type": "integer",
+       "minimum": 13,
+       "maximum": 115
+      },
+      "muteGroup": {
+       "description": "0 off",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "padLink": {
+       "description": "0 off",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "busFx": {
+       "description": "Which bus effect the pad goes through",
+       "type": "string",
+       "enum": [
+        "off",
+        "bus1",
+        "bus2"
+       ]
+      },
+      "roll": {
+       "description": "Roll rate index, 0 off (2 = 1/4)",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "attack": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "hold": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      },
+      "release": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "groove": {
+       "type": "string",
+       "enum": [
+        "off",
+        "8beat <",
+        "8beat <<",
+        "8beat >",
+        "8beat >>",
+        "16beat <",
+        "16beat <<",
+        "16beat >",
+        "16beat >>"
+       ]
+      },
+      "rate": {
+       "type": "integer",
+       "minimum": -7,
+       "maximum": 7
+      },
+      "humanize": {
+       "type": "string",
+       "enum": [
+        "off",
+        "low",
+        "med",
+        "high"
+       ]
+      }
+     },
+     "additionalProperties": false
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "export_sample",
+  "title": "Copy a pad's sound to the computer",
+  "description": "Copy a pad's sound to the computer as a WAV.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "pad": {
+     "type": "string",
+     "description": "Pad label, A1..J16 (bank letter + pad number)"
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    },
+    "name": {
+     "type": "string",
+     "maxLength": 64
+    }
+   },
+   "required": [
+    "pad"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "analyze_sample",
+  "title": "Measure a sample",
+  "description": "Measure a pad's sample (or a local audio file): length, peak and RMS level, silence at the ends, transients (in frames and ms), and a tempo guess for loops. Reads only.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "pad": {
+     "type": "string",
+     "description": "Pad label, A1..J16 (bank letter + pad number)"
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    },
+    "file": {
+     "description": "Or: a local audio file",
+     "type": "string"
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "chop_pad",
+  "title": "Chop a pad's sample",
+  "description": "Set a pad's chop points: equal slices, or each cut snapped to the loudest transient near its even division. Works between the pad's start and end points. Undoable.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "pad": {
+     "type": "string",
+     "description": "Pad label, A1..J16 (bank letter + pad number)"
+    },
+    "slices": {
+     "type": "integer",
+     "minimum": 2,
+     "maximum": 16,
+     "description": "How many slices"
+    },
+    "mode": {
+     "description": "Default transients",
+     "type": "string",
+     "enum": [
+      "transients",
+      "equal"
+     ]
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    }
+   },
+   "required": [
+    "pad",
+    "slices"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "read_pad",
+  "title": "Read a pad's settings",
+  "description": "All of one pad's settings, in the names set_pad takes.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "pad": {
+     "type": "string",
+     "description": "Pad label, A1..J16 (bank letter + pad number)"
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    }
+   },
+   "required": [
+    "pad"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_pad",
+  "title": "Change a pad's settings",
+  "description": "Change any of a pad's settings (only the ones you give). read_pad shows them all. Undoable.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "pad": {
+     "type": "string",
+     "description": "Pad label, A1..J16 (bank letter + pad number)"
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    },
+    "settings": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string",
+       "maxLength": 23
+      },
+      "level": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "gate": {
+       "type": "boolean"
+      },
+      "loop": {
+       "type": "boolean"
+      },
+      "oneShot": {
+       "description": "Turning it on also turns gate and loop off, as the unit does",
+       "type": "boolean"
+      },
+      "fixedVelocity": {
+       "type": "boolean"
+      },
+      "chromatic": {
+       "type": "string",
+       "enum": [
+        "mono",
+        "legato",
+        "poly"
+       ]
+      },
+      "playMode": {
+       "type": "string",
+       "enum": [
+        "forward",
+        "reverse",
+        "fwd-pingpong",
+        "rev-pingpong"
+       ]
+      },
+      "pitchCoarse": {
+       "description": "Semitones (vinyl off)",
+       "type": "integer",
+       "minimum": -12,
+       "maximum": 12
+      },
+      "pitchFine": {
+       "description": "Cents (vinyl off)",
+       "type": "integer",
+       "minimum": -100,
+       "maximum": 100
+      },
+      "vinyl": {
+       "type": "boolean"
+      },
+      "bpmSync": {
+       "type": "boolean"
+      },
+      "bpm": {
+       "description": "The sample's own tempo",
+       "type": "number",
+       "minimum": 40,
+       "maximum": 200
+      },
+      "timeStretch": {
+       "description": "Percent",
+       "type": "number",
+       "minimum": 50,
+       "maximum": 150
+      },
+      "balance": {
+       "description": "Pan: 13 left, 64 centre, 115 right",
+       "type": "integer",
+       "minimum": 13,
+       "maximum": 115
+      },
+      "muteGroup": {
+       "description": "0 off",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "padLink": {
+       "description": "0 off",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "busFx": {
+       "description": "Which bus effect the pad goes through",
+       "type": "string",
+       "enum": [
+        "off",
+        "bus1",
+        "bus2"
+       ]
+      },
+      "roll": {
+       "description": "Roll rate index, 0 off (2 = 1/4)",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "attack": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "hold": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      },
+      "release": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "groove": {
+       "type": "string",
+       "enum": [
+        "off",
+        "8beat <",
+        "8beat <<",
+        "8beat >",
+        "8beat >>",
+        "16beat <",
+        "16beat <<",
+        "16beat >",
+        "16beat >>"
+       ]
+      },
+      "rate": {
+       "type": "integer",
+       "minimum": -7,
+       "maximum": 7
+      },
+      "humanize": {
+       "type": "string",
+       "enum": [
+        "off",
+        "low",
+        "med",
+        "high"
+       ]
+      },
+      "start": {
+       "description": "Start point, in sample frames (48 kHz)",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "end": {
+       "description": "End point, in frames",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "loopTop": {
+       "description": "Loop start, in frames",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "chops": {
+       "description": "Chop points in frames (replaces all 16)",
+       "maxItems": 16,
+       "type": "array",
+       "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+       }
+      }
+     }
+    }
+   },
+   "required": [
+    "pad",
+    "settings"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "pad_action",
+  "title": "Truncate, normalize, emphasis or clear a pad",
+  "description": "Truncate (cut to start/end points), normalize, emphasis, or delete (clear the pad). Undoable.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "pad": {
+     "type": "string",
+     "description": "Pad label, A1..J16 (bank letter + pad number)"
+    },
+    "action": {
+     "type": "string",
+     "enum": [
+      "truncate",
+      "normalize",
+      "emphasis",
+      "delete"
+     ]
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    }
+   },
+   "required": [
+    "pad",
+    "action"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "move_pad",
+  "title": "Move or swap pads",
+  "description": "Swap two pads (exchange), or move one onto another (overwrite: replaces the destination, empties the source). Undoable.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "from": {
+     "type": "string",
+     "description": "Pad label, A1..J16 (bank letter + pad number)"
+    },
+    "to": {
+     "type": "string",
+     "description": "Pad label, A1..J16 (bank letter + pad number)"
+    },
+    "mode": {
+     "description": "Default exchange",
+     "type": "string",
+     "enum": [
+      "overwrite",
+      "exchange"
+     ]
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    }
+   },
+   "required": [
+    "from",
+    "to"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "preview_pad",
+  "title": "Preview a pad over USB serial",
+  "description": "Play a pad for a moment over the serial link. Works without MIDI.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "pad": {
+     "type": "string",
+     "description": "Pad label, A1..J16 (bank letter + pad number)"
+    },
+    "ms": {
+     "description": "How long to hold it, default 800",
+     "type": "integer",
+     "minimum": 50,
+     "maximum": 10000
+    }
+   },
+   "required": [
+    "pad"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_project",
+  "title": "Change project settings",
+  "description": "Change tempo, tempo select, per-bank tempo/volume/protect, or the project name. Undoable.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    },
+    "tempo": {
+     "type": "number",
+     "minimum": 40,
+     "maximum": 200
+    },
+    "tempoSelect": {
+     "type": "string",
+     "enum": [
+      "project",
+      "bank"
+     ]
+    },
+    "banks": {
+     "maxItems": 10,
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "bank": {
+        "type": "string",
+        "enum": [
+         "A",
+         "B",
+         "C",
+         "D",
+         "E",
+         "F",
+         "G",
+         "H",
+         "I",
+         "J"
+        ]
+       },
+       "tempo": {
+        "type": "number",
+        "minimum": 40,
+        "maximum": 200
+       },
+       "volume": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 127
+       },
+       "protect": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "bank"
+      ]
+     }
+    },
+    "name": {
+     "type": "string",
+     "maxLength": 32
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_effects",
+  "title": "List effects",
+  "description": "The effects each target (bus1-4, input) can run, by name and number, with what CTRL 1-3 do on each.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "target": {
+     "description": "Default: all targets",
+     "type": "string",
+     "enum": [
+      "bus1",
+      "bus2",
+      "bus3",
+      "bus4",
+      "input"
+     ]
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_effect",
+  "title": "Control an effect",
+  "description": "Set an effect on bus1-4 or input: which effect (by name, e.g. \"SX Reverb\", or number), on/off, and CTRL 1-6 (0-127). See list_effects. Undo restores only values set through this server.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "target": {
+     "type": "string",
+     "enum": [
+      "bus1",
+      "bus2",
+      "bus3",
+      "bus4",
+      "input"
+     ]
+    },
+    "effect": {
+     "description": "Effect name or number, e.g. \"Reverb\", \"Lo-fi\", \"off\" or 22",
+     "type": "string",
+     "maxLength": 32
+    },
+    "on": {
+     "description": "Effect switch",
+     "type": "boolean"
+    },
+    "ctrl": {
+     "description": "CTRL 1-6, e.g. {\"1\": 100, \"3\": 20}",
+     "type": "object",
+     "properties": {
+      "1": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "2": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "3": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "4": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "5": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "6": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      }
+     }
+    }
+   },
+   "required": [
+    "target"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "write_file",
+  "title": "Write any file on the unit",
+  "description": "Write any file on the unit (ROLAND/SP-404MKII/...) or SD card (SD:...) from a local file, text or base64. Firmware files are refused. Undoable.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "path": {
+     "type": "string",
+     "minLength": 1,
+     "description": "e.g. ROLAND/SP-404MKII/PROJECT_01/PICTURE/screen_saver_1.bmp or SD:IMPORT/loop.wav"
+    },
+    "fromFile": {
+     "description": "Local file to copy",
+     "type": "string"
+    },
+    "text": {
+     "type": "string"
+    },
+    "base64": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "delete_file",
+  "title": "Delete a file on the unit",
+  "description": "Delete a file on the unit or SD card. Firmware files are refused. Undoable.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "path": {
+     "type": "string",
+     "minLength": 1
+    }
+   },
+   "required": [
+    "path"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "read_file",
+  "title": "Download a file from the unit",
+  "description": "Copy a file from the unit to the computer. Small text files are also shown.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "path": {
+     "type": "string",
+     "minLength": 1
+    },
+    "saveAs": {
+     "description": "Local path (default the sounds/downloads folder)",
+     "type": "string"
+    }
+   },
+   "required": [
+    "path"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "import_audio",
+  "title": "Send audio to the unit's IMPORT folder",
+  "description": "Copy a local audio file to SD:IMPORT for loading by hand on the unit. To put it on a pad directly, use load_sample. Undoable.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "path": {
+     "type": "string",
+     "description": "Local file path"
+    },
+    "name": {
+     "description": "File name on the card",
+     "type": "string",
+     "maxLength": 64
+    }
+   },
+   "required": [
+    "path"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "undo",
+  "title": "Undo changes",
+  "description": "Undo the last change(s) made through this server. Hand edits made since are saved first.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "steps": {
+     "description": "How many changes, default 1",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "redo",
+  "title": "Redo changes",
+  "description": "Redo undone change(s). A new change clears the redo stack.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "steps": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "changes",
+  "title": "Change history",
+  "description": "List changes you can undo and redo. Pass id to see what one change did.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "limit": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 200
+    },
+    "id": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 9007199254740991
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ }
+]

@@ -578,3 +578,23 @@ test("encodeMidi validates ranges", () => {
   expect([...encodeMidi({ type: "program_change", channel: 1, program: 5 })]).toEqual([0xc0, 5]);
   expect(() => encodeMidi({ type: "cc", channel: 1, controller: 128, value: 0 })).toThrow();
 });
+
+describe("what can't get out of the sampler", () => {
+  test("git files from the unit never reach the history repo", async () => {
+    const { call, home } = await connect();
+    for (const path of ["SD:x/.git/config", "SD:x/.GIT/HEAD", "SD:.gitattributes", "SD:x/git~1/config"]) expect((await call("write_file", { path, text: "x" })).isError).toBe(true);
+    expect((await call("write_file", { path: "SD:x/ok.txt", text: "x" })).isError).toBe(false);
+    expect(existsSync(join(home, "history", "files", "sd", "x", ".git"))).toBe(false);
+  });
+
+  test("playlists and endless filters don't get past ffmpeg", async () => {
+    const { ffmpegToWav } = await import("../src/audio/pcm");
+    const list = join(tmp, "list.wav");
+    writeFileSync(list, "ffconcat version 1.0\nfile other.wav\n");
+    await expect(ffmpegToWav(list)).rejects.toThrow("ffmpeg failed");
+    const wav = join(tmp, "one.wav");
+    writeFileSync(wav, encodeWav({ rate: 48000, channels: 1, samples: new Int16Array(4800) }));
+    expect((await ffmpegToWav(wav)).length).toBeGreaterThan(9000);
+    await expect(ffmpegToWav(wav, ["-af", "aloop=-1:1000,atrim=start=1000000000"], 500)).rejects.toThrow("too long");
+  });
+});

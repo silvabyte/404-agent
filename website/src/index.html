@@ -70,10 +70,9 @@
         <button class="copy">copy</button>
       </div>
       <div class="copybox" data-panel="terminal" hidden>
-        <pre><span class="p">$ </span>git clone https://github.com/silvabyte/404-agent.git &amp;&amp; cd 404-agent
-<span class="p">$ </span>bun install
-<span class="p">$ </span>bun src/cli.ts doctor
-<span class="p">$ </span>bun src/cli.ts setup claude   <span class="c"># or: setup opencode, setup json</span></pre>
+        <pre><span class="p">$ </span>curl -fsSL https://404agent.dev/install.sh | sh
+<span class="p">$ </span>404-agent doctor
+<span class="p">$ </span>404-agent setup claude   <span class="c"># or: setup opencode, setup app</span></pre>
         <button class="copy">copy</button>
       </div>
     </div>
@@ -163,12 +162,15 @@
     <div class="side">
       <h2>use the AI<br>you already use.</h2>
       <p>works with any AI app that supports MCP. one command sets it up.</p>
+      <p>no sign-up. your account is made the first time you connect.</p>
     </div>
     <div>
       <table class="kv">
         <tr><td>claude code</td><td><code>404-agent setup claude</code></td></tr>
         <tr><td>opencode</td><td><code>404-agent setup opencode</code></td></tr>
-        <tr><td>claude desktop and other apps</td><td><code>404-agent setup json</code>, then paste</td></tr>
+        <tr><td>claude desktop, claude.ai, chatgpt</td><td><code>404-agent setup app</code></td></tr>
+        <tr><td>other apps</td><td>use the address <code>https://mcp.404agent.dev/mcp</code></td></tr>
+        <tr><td>your own server</td><td>on your computer or anywhere you like. <a href="https://github.com/silvabyte/404-agent#run-it-yourself">here's how</a></td></tr>
         <tr><td>firmware</td><td>stock 5.52, or DOOM OS with <code>--firmware doomos</code></td></tr>
         <tr><td>computer</td><td>linux, with the 404 plugged straight in over USB-C</td></tr>
       </table>

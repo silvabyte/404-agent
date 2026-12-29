@@ -21,6 +21,19 @@ export const INSTRUCTIONS = `You're connected live to a Roland SP-404MKII over U
 
 Firmware and bootloader files are refused. Pads and pattern slots are A1..J16. Steps are 16th notes. Read the sp404://guide resource for MIDI details and limits.`;
 
+/** Added for agents that come in through a server (hosted or your own). */
+export const REMOTE_INSTRUCTIONS = `${INSTRUCTIONS}
+
+The 404 is plugged into the person's computer, which is linked to this server. File paths are on that computer. If a tool says no computer is linked or it's offline, tell the person what the tool says to run.`;
+
+export const GUIDE = {
+  uri: "sp404://guide",
+  name: "guide",
+  title: "SP-404MKII live connection guide",
+  description: "Pads, events, MIDI mapping, how changes work, DOOM OS notes and limits.",
+  mimeType: "text/markdown",
+};
+
 export function guide(firmware: FirmwareMode): string {
   return `# SP-404MKII guide
 
