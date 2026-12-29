@@ -66,6 +66,9 @@ export class Account {
 
   addKey(kind: KeyKind, name: string, secret: string): KeyInfo {
     if (!this.exists()) throw new Error("no such account");
+    // Asked again because a deploy lost the first reply (retry.ts): the key is already here.
+    const have = this.sql.all<KeyRow>(`SELECT ${COLUMNS} FROM keys WHERE secret = ?`, secret)[0];
+    if (have) return info(have);
     if (this.sql.all<{ n: number }>("SELECT COUNT(*) AS n FROM keys")[0]!.n >= MAX_KEYS) throw new Error("this account has too many keys. Remove some with 404-agent account remove NAME.");
     const row: KeyRow = { id: newId(), kind, name: name.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 60) || kind, secret, createdAt: Date.now(), lastUsedAt: null };
     this.insert(row);
