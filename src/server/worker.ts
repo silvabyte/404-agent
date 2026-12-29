@@ -5,7 +5,7 @@
 import { DurableObject, type CfSocket, type DurableObjectState } from "cloudflare:workers";
 import pkg from "../../package.json" with { type: "json" };
 import { Account, type Auth, type Grant, type KeyInfo, type KeyKind, type KeyRow } from "./account";
-import { Directory, type Call, type Report } from "./directory";
+import { Directory, type Call, type Code, type CodeMaker, type Report } from "./directory";
 import { handle, type AccountApi, type Who } from "./http";
 import { serveMcp, type RelayDirectory } from "./relay";
 import type { SignedRequest } from "./signing";
@@ -57,6 +57,7 @@ export class AccountObject extends DurableObject<Env> {
   describe() { return this.account.describe(); }
   revoke(idOrName: string): KeyInfo[] { return this.account.revoke(idOrName); }
   allKeys(): KeyRow[] { return this.account.allKeys(); }
+  movedTo(): string | null { return this.account.movedTo(); }
   absorb(keys: KeyRow[]): void { this.account.absorb(keys); }
   moveTo(to: string): void { this.account.moveTo(to); }
   putGrant(hash: string, g: Grant): void { this.account.putGrant(hash, g); }
@@ -96,8 +97,8 @@ export class DirectoryObject extends DurableObject<Env> implements RelayDirector
     super(ctx, env);
     this.directory = new Directory(sqlOf(ctx));
   }
-  putCode(hash: string, account: string): void { this.directory.putCode(hash, account); }
-  takeCode(hash: string): string | null { return this.directory.takeCode(hash); }
+  putCode(hash: string, account: string, maker: CodeMaker): void { this.directory.putCode(hash, account, maker); }
+  takeCode(hash: string): Code | null { return this.directory.takeCode(hash); }
   created(account: string): void { this.directory.created(account); }
   removed(account: string): void { this.directory.removed(account); }
   joined(from: string, to: string): void { this.directory.joined(from, to); }

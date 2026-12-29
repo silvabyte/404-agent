@@ -35,7 +35,8 @@ describe("files over a server", () => {
   });
 
   test("filters can shape sound but not open files", () => {
+    files.filters("compand=points=-80/-80|0/0");
     files.filters("atrim=0:1.5,afade=t=out:st=1.2:d=0.3, highpass=f=200;[a]volume=2");
-    for (const f of ["amovie=/etc/passwd", "volume=1,ametadata=print:file=/tmp/x", "[a]amovie=x", "ladspa=file=x", "a\\movie=x", "'amovie'=x", "amovie@v=x"]) expect(() => files.filters(f)).toThrow();
+    for (const f of ["amovie=/etc/passwd", "volume=1,ametadata=print:file=/tmp/x", "[a]amovie=x", "ladspa=file=x", "a\\movie=x", "'amovie'=x", "amovie@v=x", "volume=/volume=/etc/passwd", "volume=eval=once:/volume=x", "loudnorm=stats_file=.bashrc"]) expect(() => files.filters(f)).toThrow();
   });
 });

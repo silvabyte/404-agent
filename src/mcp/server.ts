@@ -503,22 +503,22 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
   const describePcm = (p: Pcm) => ({ seconds: Math.round((pcmFrames(p) / p.rate) * 1000) / 1000, channels: p.channels, rate: p.rate, peakDb: peakDb(p) });
 
   /** Audio from a local file, a synth spec, or a file run through ffmpeg filters. */
-  const sourceAudio = (a: { file?: string; synth?: SynthSpec; filters?: string }): { pcm: Pcm; source: string } => {
+  const sourceAudio = async (a: { file?: string; synth?: SynthSpec; filters?: string }): Promise<{ pcm: Pcm; source: string }> => {
     if (a.filters) files.filters(a.filters);
     if (a.synth) {
       let pcm = renderSynth(a.synth);
       if (a.filters) {
         const tmp = join(soundsDir(), `.synth-${process.pid}-${Date.now()}.wav`);
         writeFileSync(tmp, encodeWav(pcm));
-        pcm = parseWav(ffmpegToWav(tmp, ["-af", a.filters, "-ar", "48000"]));
+        pcm = parseWav(await ffmpegToWav(tmp, ["-af", a.filters, "-ar", "48000"]));
       }
       return { pcm, source: "a synthesised sound" };
     }
     if (a.file) {
       const file = files.read(a.file);
       if (!existsSync(file)) throw new Error(`no such local file: ${a.file}`);
-      const pcm = a.filters ? parseWav(ffmpegToWav(file, ["-af", a.filters, "-ar", "48000"])) : decodeAudio(file);
-      return { pcm: pcm.channels > 2 ? decodeAudio(file) : pcm, source: basename(a.file) };
+      const pcm = a.filters ? parseWav(await ffmpegToWav(file, ["-af", a.filters, "-ar", "48000"])) : await decodeAudio(file);
+      return { pcm: pcm.channels > 2 ? await decodeAudio(file) : pcm, source: basename(a.file) };
     }
     throw new Error("give file or synth");
   };
@@ -535,7 +535,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(session, async (a) => {
-    const { pcm } = sourceAudio(a);
+    const { pcm } = await sourceAudio(a);
     const path = join(soundsDir(), `${safeName(a.name)}.wav`);
     writeFileSync(path, encodeWav(pcm));
     return ok({ path, ...describePcm(pcm) });
@@ -590,7 +590,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     annotations: W,
   }, guarded(session, async (a) => {
     const proj = await currentProject(a.project);
-    const { pcm, source } = sourceAudio(a);
+    const { pcm, source } = await sourceAudio(a);
     if (pcmFrames(pcm) < 480) throw new Error("that sound is under 10 ms; the unit rejects very short samples");
     const name = a.name ?? (a.file ? basename(a.file).replace(/\.[^.]+$/, "") : "SYNTH");
     const r = await session.loadSample(proj, padIndex(a.pad), pcm, { name: name.slice(0, 23), bpm: a.bpm, edit: a.settings as PadEdit | undefined, source });
@@ -641,12 +641,13 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       if (seen.has(i)) return fail(`pad ${padLabel(i)} is listed twice`);
       seen.add(i);
     }
-    const items = list.map((it) => {
-      const { pcm, source } = sourceAudio(it);
+    const items: Parameters<typeof session.loadSamples>[1] = [];
+    for (const it of list) {
+      const { pcm, source } = await sourceAudio(it);
       if (pcmFrames(pcm) < 480) throw new Error(`${it.pad.toUpperCase()}: that sound is under 10 ms; the unit rejects very short samples`);
       const name = it.name ?? (it.file ? basename(it.file).replace(/\.[^.]+$/, "") : "SYNTH");
-      return { pad: padIndex(it.pad), pcm, name: name.slice(0, 23), bpm: it.bpm, edit: a.settings as PadEdit | undefined, source };
-    });
+      items.push({ pad: padIndex(it.pad), pcm, name: name.slice(0, 23), bpm: it.bpm, edit: a.settings as PadEdit | undefined, source });
+    }
     const r = await session.loadSamples(proj, items);
     return ok({ project: proj, loaded: r.pads.map((p) => ({ pad: p.pad, name: (p.settings as { name?: string }).name, seconds: p.seconds })), ...changed(r) });
   }));
@@ -700,7 +701,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, guarded(session, async ({ pad, project, file }) => {
     if (!pad && !file) return fail("give pad or file");
-    const pcm = pad ? await padAudio(await currentProject(project), pad) : sourceAudio({ file }).pcm;
+    const pcm = pad ? await padAudio(await currentProject(project), pad) : (await sourceAudio({ file })).pcm;
     return ok(analyzeSample(pcm));
   }));
 

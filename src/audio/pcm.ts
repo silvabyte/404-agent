@@ -80,21 +80,32 @@ export function hasFfmpeg(): boolean {
   return spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status === 0;
 }
 
-/** Run ffmpeg on a local file, returning WAV bytes. */
-export function ffmpegToWav(input: string, args: string[] = []): Uint8Array {
-  const r = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin", "-i", input, ...args, "-c:a", "pcm_s16le", "-f", "wav", "-"], { maxBuffer: 1 << 30 });
-  if (r.error) throw new Error(`ffmpeg is needed for this (Arch: sudo pacman -S ffmpeg): ${r.error.message}`);
-  if (r.status !== 0) throw new Error(`ffmpeg failed on ${input}: ${String(r.stderr).trim().slice(0, 400)}`);
-  return new Uint8Array(r.stdout);
+/** Real audio and video files only: no playlists, which can point at other files or addresses. */
+const FORMATS = "wav,w64,aiff,flac,mp3,ogg,mov,mp4,m4a,aac,matroska,webm,caf,au,ape,wv,asf,tta,ac3,avi,mpegts";
+const FFMPEG_MS = 60_000;
+
+/** Run ffmpeg on a local file, returning WAV bytes. Stopped after a minute, or 20 minutes of sound. */
+export async function ffmpegToWav(input: string, args: string[] = [], timeoutMs = FFMPEG_MS): Promise<Uint8Array> {
+  let p;
+  try {
+    p = Bun.spawn(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-format_whitelist", FORMATS, "-i", `file:${input}`, ...args, "-t", "1200", "-c:a", "pcm_s16le", "-f", "wav", "-"],
+      { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs, killSignal: "SIGKILL" });
+  } catch (e) {
+    throw new Error(`ffmpeg is needed for this (Arch: sudo pacman -S ffmpeg): ${(e as Error).message}`);
+  }
+  const [out, err, code] = await Promise.all([new Response(p.stdout).arrayBuffer(), new Response(p.stderr).text(), p.exited]);
+  if (p.signalCode) throw new Error(`ffmpeg took too long on ${input}`);
+  if (code !== 0) throw new Error(`ffmpeg failed on ${input}: ${err.trim().slice(0, 400)}`);
+  return new Uint8Array(out);
 }
 
 /** Decode any local audio file to 48 kHz 16-bit mono/stereo PCM. */
-export function decodeAudio(path: string): Pcm {
+export async function decodeAudio(path: string): Promise<Pcm> {
   const bytes = readFileSync(path);
   let pcm: Pcm | null = null;
   try { pcm = parseWav(bytes); } catch {}
   if (pcm && pcm.rate === RATE) return fitChannels(pcm);
-  return fitChannels(parseWav(ffmpegToWav(path, ["-ar", String(RATE)])));
+  return fitChannels(parseWav(await ffmpegToWav(path, ["-ar", String(RATE)])));
 }
 
 /** PCM -> `.SMP` bytes (RFWV header + big-endian PCM). */

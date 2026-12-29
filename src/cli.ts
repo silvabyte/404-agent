@@ -533,6 +533,8 @@ async function cmdLink(code?: string) {
   if (code) {
     const agents = await a.join(code);
     console.log(agents.length ? `Linked. ${[...new Set(agents)].join(", ")} can use this 404 now.` : "Linked.");
+    const i = await a.info(), others = i.keys.filter((k) => k.kind === "computer" && k.id !== i.me).map((k) => k.name);
+    if (others.length) console.log(`Also on this account: ${others.join(", ")}. Not yours? 404-agent account remove NAME`);
   } else if ((await a.ensure()).created) console.log(`Made your account on ${server}. Next: 404-agent setup claude`);
   keepLinked();
 }

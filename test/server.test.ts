@@ -233,6 +233,42 @@ describe("security", () => {
     for (const [method, path] of [["GET", "/v1/account"], ["DELETE", "/v1/account"], ["POST", "/v1/keys"], ["POST", "/v1/codes"], ["GET", "/v1/computer"]]) expect((await fetch(srv.url + path, { method, headers })).status).toBe(403);
   });
 
+  test("a code given to an agent links the first computer and nothing after", async () => {
+    const o = await oauth();
+    const { access_token } = (await (await o.exchange()).json()) as { access_token: string };
+    const { call } = await agent(access_token);
+    const codes = [1, 2, 3].map(async () => /link (\S+)/.exec((await call("status")).text)![1]!);
+    const [first, second, third] = await Promise.all(codes);
+    await computer().join(first!);
+    await expect(computer().join(second!)).rejects.toThrow("already has a computer");
+    expect((await oauth({ code: third })).done.status).toBe(400);
+  });
+
+  test("an app that connects while two accounts join still gets a working key", async () => {
+    const o = await oauth(), first = await oauth({ cookie: o.cookie });
+    const { access_token } = (await (await first.exchange()).json()) as { access_token: string };
+    const code = /link (\S+)/.exec((await (await agent(access_token)).call("status")).text)![1]!;
+    const a = computer();
+    await a.ensure();
+    await a.join(code);
+    const late = (await (await o.exchange()).json()) as { access_token: string };
+    expect((await (await agent(late.access_token)).client.listTools()).tools.length).toBeGreaterThan(35);
+  });
+
+  test("the link gives up on a server that never answers the upgrade, and tries again", async () => {
+    let dials = 0;
+    const mute = Bun.serve({ port: 0, fetch: (r) => (r.url.endsWith("/v1/computer") ? (dials++, new Promise<Response>(() => {})) : Response.json({})) });
+    const a = computer();
+    await a.ensure();
+    const l = new Link({ server: `http://127.0.0.1:${mute.port}`, key: () => a.key, session: { firmware: "stock", close: async () => {} } as never, tools: {} as never, version: "x", plugged: () => true, log: () => {}, dialMs: 100 });
+    void l.run();
+    await until(() => dials >= 1);
+    for (let i = 0; i < 40 && dials < 2; i++) await Bun.sleep(100);
+    expect(dials).toBeGreaterThanOrEqual(2);
+    await l.stop();
+    void mute.stop(true);
+  });
+
   test("removing a computer ends its link", async () => {
     const a = computer(), b = computer();
     await a.ensure();
@@ -303,7 +339,10 @@ describe("usage", () => {
     const page = await (await fetch(`${srv.url}/stats?days=7`, { headers: { authorization: `Basic ${btoa(`mat:${STATS}`)}` } })).text();
     expect(page).toContain("Counted App");
     expect(page).toContain("accounts active this week");
+    const during = call("events", { listenMs: 20_000 });
+    await Bun.sleep(100);
     await a.destroy();
+    expect((await during).text).toContain("account was deleted");
     const after = await report();
     expect(after.totals).toEqual(before.totals);
     expect(after.clients.some((c) => c.client === "Counted App")).toBe(false);

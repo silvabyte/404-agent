@@ -12,7 +12,7 @@
  *   /stats, /stats.json        usage (password: the server's STATS_KEY)
  */
 import type { Auth, Grant, KeyInfo, KeyKind, KeyRow } from "./account";
-import type { Report } from "./directory";
+import type { Code, CodeMaker, Report } from "./directory";
 import { pkceMatches, readAuthorize, redirectWith, register, resourceMetadata, serverMetadata } from "./oauth";
 import { connectPage, homePage, problemPage, statsPage } from "./pages";
 import { bearerAccount, newBearer, newCode, newId, PUBLIC_KEY, readCode, readSigned, sha256, type SignedRequest } from "./signing";
@@ -29,6 +29,7 @@ export interface AccountApi {
   describe(): Later<{ id: string; keys: KeyInfo[]; computers: LinkState[] }>;
   revoke(idOrName: string): Later<KeyInfo[]>;
   allKeys(): Later<KeyRow[]>;
+  movedTo(): Later<string | null>;
   absorb(keys: KeyRow[]): Later<void>;
   moveTo(to: string): Later<void>;
   putGrant(hash: string, g: Grant): Later<void>;
@@ -41,8 +42,8 @@ export interface AccountApi {
 }
 
 export interface DirectoryApi {
-  putCode(hash: string, account: string): Later<void>;
-  takeCode(hash: string): Later<string | null>;
+  putCode(hash: string, account: string, maker: CodeMaker): Later<void>;
+  takeCode(hash: string): Later<Code | null>;
   created(account: string): Later<void>;
   removed(account: string): Later<void>;
   joined(from: string, to: string): Later<void>;
@@ -120,6 +121,16 @@ async function byToken(b: Backend, token: string): Promise<Who | null> {
   return authenticate(b, account, (a) => a.authBearer(hash));
 }
 
+/** Where an account is now, if it was joined into another a moment ago. */
+async function current(b: Backend, account: string): Promise<string> {
+  for (let hops = 0; hops < 20; hops++) {
+    const to = await b.account(account).movedTo();
+    if (!to) break;
+    account = to;
+  }
+  return account;
+}
+
 async function newAccount(b: Backend): Promise<string> {
   const id = newId();
   await b.account(id).create(id);
@@ -127,15 +138,15 @@ async function newAccount(b: Backend): Promise<string> {
   return id;
 }
 
-async function takeCode(b: Backend, text: unknown): Promise<string | null> {
+async function takeCode(b: Backend, text: unknown): Promise<Code | null> {
   const code = typeof text === "string" ? readCode(text) : null;
   return code ? b.directory.takeCode(await sha256(code)) : null;
 }
 
 /** For the server and for tool replies: a one-time code that joins `account`. */
-export async function makeCode(b: Pick<Backend, "directory">, account: string): Promise<string> {
+export async function makeCode(b: Pick<Backend, "directory">, account: string, maker: CodeMaker): Promise<string> {
   const code = newCode();
-  await b.directory.putCode(await sha256(code), account);
+  await b.directory.putCode(await sha256(code), account, maker);
   return code;
 }
 
@@ -203,15 +214,26 @@ async function api(request: Request, b: Backend, path: string): Promise<Response
     const me = request.headers.has("authorization") ? await whoIs(b, request, text) : null;
     if (request.headers.has("authorization") && me?.key.kind !== "computer") return problem(401, "This computer isn't on an account.");
     if (!me && (typeof body.publicKey !== "string" || !PUBLIC_KEY.test(body.publicKey))) return problem(400, "publicKey must be an Ed25519 public key, base64url.");
-    const other = await takeCode(b, body.code);
-    if (!other) return problem(404, USED_CODE);
+    const code = await takeCode(b, body.code);
+    if (!code) return problem(404, USED_CODE);
+    const other = await current(b, code.account);
+    // A code an agent was given links the first computer. After that, only a computer on the account can let more in,
+    // so an agent's key can't grow into a computer's.
+    if (code.maker === "agent" && other !== me?.account && (await b.account(other).describe()).keys.some((k) => k.kind === "computer"))
+      return problem(409, "That account already has a computer. Run 404-agent account code on it, and use that code here.");
     if (!me) return json(201, { account: other, key: await b.account(other).addKey("computer", name, body.publicKey as string) });
     // This computer already has an account: join the two, so the agents on both keep working.
     const keys = other === me.account ? [] : await b.account(other).allKeys();
     if (other !== me.account) {
-      await b.account(me.account).absorb(keys);
-      await b.account(other).moveTo(me.account);
-      await b.directory.joined(other, me.account);
+      try {
+        await b.account(me.account).absorb(keys);
+        await b.account(other).moveTo(me.account);
+        await b.directory.joined(other, me.account);
+      } catch (e) {
+        // Every step can run twice, so give the code back and the person can just try again.
+        await b.directory.putCode(await sha256(readCode(String(body.code))!), other, code.maker);
+        throw e;
+      }
     }
     return json(200, { account: me.account, key: me.key, joined: keys.filter((k) => k.kind === "agent").map((k) => k.name) });
   }
@@ -238,7 +260,7 @@ async function api(request: Request, b: Backend, path: string): Promise<Response
     const removed = await account.revoke(decodeURIComponent(key));
     return removed.length ? json(200, { removed }) : problem(404, "Nothing on this account has that name.");
   }
-  if (path === "/v1/codes" && method === "POST") return json(201, { code: await makeCode(b, who.account), minutes: 15 });
+  if (path === "/v1/codes" && method === "POST") return json(201, { code: await makeCode(b, who.account, "computer"), minutes: 15 });
   return problem(404, "Nothing here.");
 }
 
@@ -268,8 +290,9 @@ async function oauth(request: Request, b: Backend, url: URL, origin: string, pat
     const typed = form.get("code")?.trim();
     if (typed) {
       const found = await takeCode(b, typed);
-      if (!found) return consent(request, b, form, USED_CODE);
-      account = found;
+      // Codes for this page come from a computer. One an agent was given isn't the person's to type here.
+      if (found?.maker !== "computer") return consent(request, b, form, USED_CODE);
+      account = await current(b, found.account);
     } else account = known?.account ?? (await newAccount(b));
     if (known?.account !== account) {
       const token = newBearer(account);
@@ -288,8 +311,8 @@ async function oauth(request: Request, b: Backend, url: URL, origin: string, pat
     const redirect = form.get("redirect_uri");
     if (!account || !grant || grant.clientId !== form.get("client_id") || (redirect !== null && redirect !== grant.redirectUri) || !(await pkceMatches(form.get("code_verifier") ?? "", grant.challenge)))
       return json(400, { error: "invalid_grant", error_description: "That sign-in is over. Connect again." });
-    const token = newBearer(account);
-    await b.account(account).addKey("agent", grant.clientName, await sha256(token));
+    const home = await current(b, account), token = newBearer(home);
+    await b.account(home).addKey("agent", grant.clientName, await sha256(token));
     // No expiry: like CodeLoops keys, it works until it's removed.
     return json(200, { access_token: token, token_type: "Bearer" });
   }

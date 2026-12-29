@@ -19,6 +19,7 @@ export interface LinkOptions {
   plugged: () => boolean;
   log: (m: string) => void;
   idleMs?: number;
+  dialMs?: number;
 }
 
 export class Link {
@@ -74,7 +75,10 @@ export class Link {
     return new Promise((resolve) => {
       const ws = new WebSocket(url.replace(/^http/, "ws"), { headers: { authorization } } as never);
       this.ws = ws;
+      // A server that takes the connection and then says nothing.
+      const timer = setTimeout(() => { ws.terminate(); resolve("dropped"); }, this.o.dialMs ?? 20_000);
       ws.onopen = () => {
+        clearTimeout(timer);
         this.heard = Date.now();
         this.o.log(`linked to ${this.o.server}`);
         const unit = this.unit();
@@ -82,7 +86,7 @@ export class Link {
         this.send({ type: "hello", protocol: LINK_PROTOCOL, version: this.o.version, unit });
       };
       ws.onmessage = (e) => { this.heard = Date.now(); if (e.data !== "pong") void this.message(String(e.data)); };
-      ws.onclose = (e) => resolve(e.code === CLOSED.revoked ? "gone" : e.code === CLOSED.replaced ? "replaced" : "dropped");
+      ws.onclose = (e) => { clearTimeout(timer); resolve(e.code === CLOSED.revoked ? "gone" : e.code === CLOSED.replaced ? "replaced" : "dropped"); };
       ws.onerror = () => {};
     });
   }
