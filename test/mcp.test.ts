@@ -391,12 +391,15 @@ describe("mcp server", () => {
     expect((await call("play_pattern", { notes, bars: 1, muted: true })).text).toContain("muted needs a click");
     expect((await call("play_pattern", { notes, bars: 1, muted: true, clickPad: "A4", countIn: 0 })).isError).toBe(true);
     expect((await call("play_pattern", { notes, bars: 1, countIn: 1 })).text).toContain("countIn need clickPad");
+    // A plain click to play over.
+    expect((await call("play_pattern", { notes: [], bars: 1, clickPad: "A4", click: true, countIn: 0 })).data).toMatchObject({ playing: "click", next: expect.stringContaining("analyze_playing") });
+    await call("stop_playback");
     const host = session.fake!.padsPlayedByHost;
     host.length = 0;
     const r = await call("play_pattern", { notes, bars: 1, bpm: 120, loops: 2, clickPad: "A4", muted: true });
     expect(r.data).toMatchObject({ bpm: 120, loops: 2, seconds: 6, countInSeconds: 2, next: "To score the take: compare_playing with listenSeconds 7" });
     // The person comes in on the one after the count-in, 20 ms behind the click, and plays two loops.
-    const started = session.events.since(0, { types: ["agent"] }).find((e) => (e as { action: string }).action === "playback-started")!.t;
+    const started = session.events.since(0, { types: ["agent"] }).findLast((e) => (e as { action: string }).action === "playback-started")!.t;
     for (const loop of [0, 1]) for (const n of notes) {
       setTimeout(() => session.fake!.hit(n.pad === "A1" ? 0 : n.pad === "A2" ? 1 : 2), started + 2000 + (loop * 16 + n.step) * 125 + 20 - Date.now());
     }

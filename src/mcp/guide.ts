@@ -51,6 +51,7 @@ export function guide(firmware: FirmwareMode): string {
 - compare_playing lines the target loop up with what the person played and scores it.
 - A play-along take: play_pattern with clickPad (a short sound), countIn and muted: true, then compare_playing with the listenSeconds its reply gives. Timing is then against your click: early or late in ms, and offBySteps if they came in off the beat. Hits during the count-in or after the click are left out.
 - Playing along with an unmuted demo works the same way, against the demo.
+- A plain click to play over: play_pattern with notes [], bars, clickPad and click: true. analyze_playing then times the playing against it.
 - To hear a take, pass listenSeconds to compare_playing, analyze_playing or capture_playing: it waits while the person plays, then measures. events with listenMs returns everything heard in that time.
 - Hits are matched to the nearest 16th, so swing shows up as late off-beats.
 - With no click, demo or MIDI clock to go by, timing is against the person's own average: it shows parts ahead of or behind each other, not a whole take that leans early or late.

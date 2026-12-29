@@ -341,14 +341,18 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     const countIn = clickPad === undefined ? 0 : (a.countIn ?? 1);
     const len = await session.play(p, bpm, loops, what, { clickPad, countIn, click: a.click, muted: a.muted });
     const s1 = (ms: number) => Math.round(ms / 100) / 10;
+    const clickOnly = clickPad !== undefined && (a.muted || !notes(p).length);
+    const listenFor = Math.min(50, Math.ceil(Math.round(len.totalMs) / 1000) + 1);
     return ok({
-      playing: a.muted ? `click only (${what})` : what,
+      playing: !clickOnly ? what : notes(p).length ? `click only (${what})` : "click",
       bpm,
       loops,
       seconds: s1(len.totalMs),
       ...(countIn ? { countInSeconds: s1(len.countInMs) } : {}),
       droppedNotes: dropped,
-      ...(clickPad !== undefined ? { next: `To score the take: compare_playing with listenSeconds ${Math.min(50, Math.ceil(Math.round(len.totalMs) / 1000) + 1)}` } : {}),
+      ...(clickPad === undefined ? {} : notes(p).length
+        ? { next: `To score the take: compare_playing with listenSeconds ${listenFor}` }
+        : { next: `To time playing over it: analyze_playing with listenSeconds ${listenFor}` }),
     }, renderGrid(p, names()));
   }));
 
