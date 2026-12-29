@@ -5,9 +5,9 @@
  */
 import { hasGitName } from "../history/history";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { Effect } from "effect";
+import { Effect, type Scope } from "effect";
 import { attempt, type UnitError } from "../errors";
 import type { Sp404Client } from "../device/client";
 import { unknownProjectEntries } from "../device/firmware";
@@ -29,15 +29,18 @@ const walk = Effect.fnUntraced(function* (client: Sp404Client, path: string): Ef
   return out;
 });
 
-export const snapshotProject = Effect.fnUntraced(function* (client: Sp404Client, project1: number, store: string, opts: { withSamples?: boolean; message?: string; log?: (s: string) => void } = {}): Effect.fn.Return<SnapshotResult, UnitError> {
+export const snapshotProject = Effect.fnUntraced(function* (client: Sp404Client, project1: number, store: string, opts: { withSamples?: boolean; message?: string; log?: (s: string) => void } = {}): Effect.fn.Return<SnapshotResult, UnitError, Scope.Scope> {
   const log = opts.log ?? (() => {});
   const remote = yield* attempt(() => projectDir(project1));
   const name = `PROJECT_${String(project1).padStart(2, "0")}`;
-  const root = join(store, name), raw = join(root, "raw");
-  yield* attempt(() => {
-    rmSync(root, { recursive: true, force: true });
-    mkdirSync(raw, { recursive: true });
-  });
+  const root = join(store, name);
+  // Pulled next to the store first: if the 404 is unplugged halfway, the last snapshot is still whole.
+  const pulled = yield* Effect.acquireRelease(
+    attempt(() => { mkdirSync(store, { recursive: true }); return mkdtempSync(`${realpathSync(store)}-pulling-`); }),
+    (dir) => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
+  );
+  const raw = join(pulled, "raw");
+  yield* attempt(() => mkdirSync(raw));
 
   const unknown = unknownProjectEntries((yield* client.listDir(remote)).map((e) => e.name));
   const samples: string[] = [];
@@ -63,12 +66,15 @@ export const snapshotProject = Effect.fnUntraced(function* (client: Sp404Client,
   }
   return yield* attempt(() => {
     const conf = existsSync(join(raw, "PADCONF.BIN")) ? parsePadconf(readFileSync(join(raw, "PADCONF.BIN"))) : null;
-    writeFileSync(join(root, "README.md"), renderProject(name, root, conf, samples, unknown));
-    writeFileSync(join(root, "samples.txt"), samples.sort().join("\n") + (samples.length ? "\n" : ""));
+    writeFileSync(join(pulled, "README.md"), renderProject(name, pulled, conf, samples, unknown));
+    writeFileSync(join(pulled, "samples.txt"), samples.sort().join("\n") + (samples.length ? "\n" : ""));
+    chmodSync(pulled, 0o755); // mkdtemp makes it private
+    rmSync(root, { recursive: true, force: true });
+    renameSync(pulled, root);
     const commit = gitCommit(store, opts.message ?? `${name}: snapshot ${new Date().toISOString()}`);
     return { dir: root, files, unknown, commit, conf };
   });
-});
+}, Effect.scoped);
 
 export function renderProject(name: string, root: string, conf: ProjectConf | null, samples: string[], unknown: string[]): string {
   const raw = join(root, "raw");

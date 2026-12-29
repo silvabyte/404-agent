@@ -11,7 +11,7 @@ export interface Port {
   /** Throws if the device is gone, or the port was closed. */
   write(bytes: Uint8Array): void;
   onData(cb: (bytes: Uint8Array) => void): void;
-  /** Called once if the device goes away on its own. */
+  /** Called once if the device goes away on its own, or at once if it already has. */
   onLost(cb: (why: string) => void): void;
   /** Done once the device is free for someone else. */
   close(): Promise<void>;
@@ -24,8 +24,15 @@ export function openPort(path: string): Port {
   // Non-blocking also means a port that another program has says so (EBUSY), instead of waiting for it.
   const fd = openSync(path, constants.O_RDWR | constants.O_NONBLOCK | constants.O_NOCTTY);
   const listeners: Array<(b: Uint8Array) => void> = [];
-  let lost: ((why: string) => void) | undefined;
+  let onLost: ((why: string) => void) | undefined;
+  /** Why the device went away. It can go before anyone listens for it. */
+  let lost: string | undefined;
   let open = true;
+  const lose = (why: string) => {
+    if (!open || lost !== undefined) return;
+    lost = why;
+    onLost?.(why);
+  };
   // Has its own copy of `fd`, which cancel() closes.
   const reader = Bun.file(fd).stream().getReader();
   const read = async (): Promise<string> => {
@@ -36,7 +43,7 @@ export function openPort(path: string): Port {
       for (const l of listeners) l(bytes);
     }
   };
-  void read().catch(messageOf).then((why) => { if (open) lost?.(why); });
+  void read().catch(messageOf).then(lose);
   return {
     write: (bytes) => {
       const end = Date.now() + WRITE_MS;
@@ -46,13 +53,16 @@ export function openPort(path: string): Port {
         try {
           off += writeSync(fd, bytes, off, bytes.length - off);
         } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== "EAGAIN" || Date.now() > end) throw e;
+          if ((e as NodeJS.ErrnoException).code !== "EAGAIN" || Date.now() > end) {
+            lose(messageOf(e));
+            throw e;
+          }
           Bun.sleepSync(1);
         }
       }
     },
     onData: (cb) => { listeners.push(cb); },
-    onLost: (cb) => { lost = cb; },
+    onLost: (cb) => { onLost = cb; if (lost !== undefined) cb(lost); },
     close: async () => {
       if (!open) return;
       open = false;

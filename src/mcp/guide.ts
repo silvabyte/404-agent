@@ -85,5 +85,6 @@ ${DOOMOS_SHORTCUTS.map((s) => `  - ${s}`).join("\n")}
 ## Limits
 - You see pad hits, not audio. Don't claim to have heard anything.
 - If status shows no serial or no MIDI, tell the person: plug USB-C straight in (no hub), run \`404-agent doctor\`, turn on PAD Note Out.
+- The unit can be unplugged or turned off at any time, and it reconnects on its own when it's back (connection events show both). A change cut short fails, but may be half done: undo takes it back.
 `;
 }

@@ -149,6 +149,7 @@ Use `--firmware doomos`. Pad hits, playback, reading and snapshots work the same
 | Problem | Fix |
 |---|---|
 | `doctor` finds no serial port | Plug in without a hub and power the unit on. |
+| You unplugged the 404 or turned it off | Plug it back in and turn it on. 404-agent reconnects within a few seconds. If a change was cut short, undo takes it back. |
 | Permission denied on `/dev/ttyACM*` | `sudo usermod -aG uucp $USER`, then log in again. |
 | The port keeps disappearing | ModemManager is probing it. Stop it: `sudo systemctl disable --now ModemManager`. |
 | No MIDI device | Check `amidi -l` lists the SP-404MKII. Over SSH, run `sudo usermod -aG audio $USER`. |

@@ -75,6 +75,8 @@ export class Sp404Client {
   private statusWaiters: Array<Deferred.Deferred<DeviceStatus, DeviceError>> = [];
   private controlWaiters: ControlWaiter[] = [];
   private errors: Array<{ t: number; code: number }> = [];
+  /** Everything being waited for. If the link breaks no answer comes, so they fail then instead of at their timeouts. */
+  private waiting = new Set<Deferred.Deferred<any, DeviceError>>();
   private started = false;
   last: DeviceStatus | undefined;
   /** Why the link broke, if it did. Nothing sent after that arrives: open a new one. */
@@ -98,14 +100,18 @@ export class Sp404Client {
 
   private settle(): Effect.Effect<void> {
     return this.inTurn(Effect.void).pipe(
-      Effect.andThen(Effect.suspend(() => (this.lost ? Effect.void : Effect.sleep(Math.max(0, this.lastSend + this.opts.closeDelayMs - Date.now()))))),
+      Effect.andThen(Effect.suspend(() => (this.lost !== undefined ? Effect.void : Effect.sleep(Math.max(0, this.lastSend + this.opts.closeDelayMs - Date.now()))))),
     );
   }
 
   onStatus(cb: Listener<DeviceStatus>) { this.statusListeners.push(cb); }
   onHit(cb: Listener<PadHit>) { this.hitListeners.push(cb); }
   onDeviceError(cb: Listener<number>) { this.errorListeners.push(cb); }
-  onLost(cb: Listener<string>) { this.lostListeners.push(cb); }
+  /** Called once if the link breaks, or at once if it already has. */
+  onLost(cb: Listener<string>) {
+    if (this.lost !== undefined) cb(this.lost);
+    else this.lostListeners.push(cb);
+  }
 
   /** Start the status poll (keep-alive). */
   start(): Effect.Effect<void> {
@@ -128,14 +134,34 @@ export class Sp404Client {
       const reply = Deferred.makeUnsafe<DeviceStatus, DeviceError>();
       this.statusWaiters.push(reply);
       return this.sendControl(STATUS_POLL).pipe(
-        Effect.andThen(Deferred.await(reply)),
-        Effect.timeoutOrElse({ duration: this.opts.timeoutMs, orElse: () => fail("no status reply: is the unit on and connected?") }),
+        Effect.andThen(this.answer(reply, this.opts.timeoutMs, "no status reply: is the unit on and connected?")),
         Effect.ensuring(Effect.sync(() => { this.statusWaiters = this.statusWaiters.filter((w) => w !== reply); })),
       );
     });
   }
 
+  private gone() {
+    return new DeviceError({ message: `lost the 404 (${this.lost}). It was unplugged or turned off` });
+  }
+
+  /** Wait for an answer, for as long as the link lasts. */
+  private answer<A>(reply: Deferred.Deferred<A, DeviceError>, ms: number, late: string): Effect.Effect<A, DeviceError> {
+    return Effect.suspend(() => {
+      this.waiting.add(reply);
+      // Lost between asking and waiting. An answer that made it still counts.
+      if (this.lost !== undefined) Deferred.doneUnsafe(reply, Effect.fail(this.gone()));
+      return Deferred.await(reply).pipe(
+        Effect.timeoutOrElse({ duration: ms, orElse: () => fail(late) }),
+        Effect.ensuring(Effect.sync(() => { this.waiting.delete(reply); })),
+      );
+    });
+  }
+
   private send(m: Message): Effect.Effect<void, DeviceError> {
+    return Effect.suspend(() => (this.lost !== undefined ? Effect.fail(this.gone()) : this.write(m)));
+  }
+
+  private write(m: Message): Effect.Effect<void, DeviceError> {
     return Effect.try({
       try: () => {
         this.lastSend = Date.now();
@@ -143,7 +169,7 @@ export class Sp404Client {
       },
       catch: (e) => {
         this.markLost(messageOf(e));
-        return new DeviceError({ message: `lost the unit: ${messageOf(e)}` });
+        return this.gone();
       },
     });
   }
@@ -151,6 +177,7 @@ export class Sp404Client {
   private markLost(why: string) {
     if (this.lost !== undefined) return;
     this.lost = why;
+    for (const w of [...this.waiting]) Deferred.doneUnsafe(w, Effect.fail(this.gone()));
     for (const l of this.lostListeners) l(why);
   }
 
@@ -216,8 +243,7 @@ export class Sp404Client {
         Deferred.doneUnsafe(answer, done);
       };
       return send.pipe(
-        Effect.andThen(Deferred.await(answer)),
-        Effect.timeoutOrElse({ duration: this.opts.timeoutMs, orElse: () => fail(`timed out waiting for ${what}`) }),
+        Effect.andThen(this.answer(answer, this.opts.timeoutMs, `timed out waiting for ${what}`)),
         Effect.ensuring(Effect.sync(() => { this.pending = null; })),
       );
     });
@@ -411,8 +437,7 @@ export class Sp404Client {
       const waiter: ControlWaiter = { match, reply: Deferred.makeUnsafe() };
       this.controlWaiters.push(waiter);
       return this.sendControl(payload).pipe(
-        Effect.andThen(Deferred.await(waiter.reply)),
-        Effect.timeoutOrElse({ duration: timeoutMs, orElse: () => fail(`timed out waiting for the unit to answer ${what}`) }),
+        Effect.andThen(this.answer(waiter.reply, timeoutMs, `timed out waiting for the unit to answer ${what}`)),
         Effect.ensuring(Effect.sync(() => { this.controlWaiters = this.controlWaiters.filter((w) => w !== waiter); })),
       );
     });

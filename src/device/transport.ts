@@ -10,7 +10,7 @@ export interface Transport {
   /** Throws if the pipe is broken. */
   write(bytes: Uint8Array): void;
   onData(cb: (bytes: Uint8Array) => void): void;
-  /** Called if the pipe breaks on its own: the cable came out, or the unit was turned off. */
+  /** Called if the pipe breaks on its own (the cable came out, or the unit was turned off), or at once if it already has. */
   onLost?(cb: (why: string) => void): void;
   close(): Promise<void>;
 }
@@ -41,13 +41,17 @@ function serialPort(path: string): Transport {
   return openPort(path);
 }
 
+/** What's in a folder of devices. They come and go, and the folder with them. */
+export function namesIn(dir: string): string[] {
+  try { return readdirSync(dir); } catch { return []; }
+}
+
 export interface FoundSerial { path: string; product: string }
 
 /** Find the unit's CDC serial port via sysfs (VID 0582, PID 02E7). Also lists DM-404 via USB/IP, which reports the same IDs. */
 export function findSerialPorts(sysTty = "/sys/class/tty"): FoundSerial[] {
-  if (!existsSync(sysTty)) return [];
   const out: FoundSerial[] = [];
-  for (const name of readdirSync(sysTty)) {
+  for (const name of namesIn(sysTty)) {
     if (!/^ttyACM\d+$/.test(name)) continue;
     try {
       // .../ttyACM0/device -> interface dir; the USB device dir is its parent.

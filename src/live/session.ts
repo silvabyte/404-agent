@@ -9,7 +9,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Scope, Semaphore } from "effect";
-import { attempt, DeviceUnavailable, Problem, type DeviceError, type UnitError } from "../errors";
+import { attempt, DeviceError, DeviceUnavailable, messageOf, Problem, type UnitError } from "../errors";
 import type { PadHit, Sp404Client } from "../device/client";
 import type { FakeSp404 } from "../device/fake";
 import { grooveReport, timing, transcribe, type GrooveReport, type Reference } from "../analysis/groove";
@@ -32,7 +32,7 @@ import { planSettings, type SettingsEdit } from "../formats/project";
 import { GLOBAL_TARGET } from "../protocol/control";
 import { assertWritable, normalizeToolPath } from "../device/safety";
 import { frames as pcmFrames, pcmToSmp, type Pcm } from "../audio/pcm";
-import { loadProject, openDevice, openMidiPort, type Device, type DeviceOptions, type ProjectContext } from "./device";
+import { loadProject, openDevice, openMidiPort, pluggedIn, type Device, type DeviceOptions, type ProjectContext } from "./device";
 
 export interface SessionOptions extends DeviceOptions {
   /** Where local files (captures, exported patterns) go. */
@@ -76,6 +76,11 @@ interface Playback { fiber: Fiber.Fiber<void>; what: string; grid: PlayedGrid }
 /** The open unit and everything running on it. Closing `scope` closes both ports. */
 interface Open<T> { value: T; scope: Scope.Closeable }
 
+/** How often to look for a unit that isn't there, and the least time between two tries at opening it. */
+const RETRY_MS = 2000;
+/** The status poll finds pad hits when there's no MIDI to do it, so then it's faster. */
+const POLL_MS = { midi: 500, noMidi: 100 };
+
 /** The session the tools work on. */
 export class Session extends Context.Service<Session, LiveSession>()("404-agent/live/Session") {
   /** A session that closes with its layer. It connects when someone calls start(). */
@@ -89,6 +94,10 @@ export class LiveSession {
   private fakeUnit: FakeSp404 | null = null;
   private lastAttempt = 0;
   private connecting: Deferred.Deferred<void> | null = null;
+  /** Reconnects between start() and close(). */
+  private keeper: Fiber.Fiber<void> | null = null;
+  /** What's been logged since the last connection opened or broke, so that trying again and again doesn't repeat it. */
+  private said = new Set<string>();
   /** Opening waits until closing is done (it takes seconds on a real unit): two links on one port steal each other's replies. */
   private ports = Semaphore.makeUnsafe(1);
   private clockTicks: number[] = [];
@@ -127,7 +136,12 @@ export class LiveSession {
   private get midi(): MidiPort | null { return this.midiPort?.value ?? null; }
   get client(): Sp404Client | null { return this.device?.client ?? null; }
   get fake(): FakeSp404 | null { return this.device?.fake ?? null; }
-  get firmware() { return this.device?.firmware ?? (this.opts.firmware === "auto" ? "unknown" : this.opts.firmware); }
+  get firmware() {
+    if (this.opts.firmware !== "auto") return this.opts.firmware;
+    const found = this.device?.firmware ?? "unknown";
+    // A unit that's still starting up may not answer the check made on connecting. Its project shows it too.
+    return found === "unknown" && this.project?.nonStock.length ? "doomos" : found;
+  }
   get padNames(): string[] { return this.project?.padNames ?? new Array(160).fill(""); }
 
   padName(pad: number): string { return this.padNames[pad]?.trim() ?? ""; }
@@ -137,16 +151,30 @@ export class LiveSession {
   /** Done once the first connection attempt (from start) is over. Tools wait for it. */
   ready: Effect.Effect<void> = Effect.void;
 
-  /** Connect to whatever is there. A missing unit is fine: the session stays up and retries on use. */
+  /**
+   * Connect to whatever is there, and reconnect until close(). A missing unit is fine: it can be plugged in or turned
+   * on later, and unplugged or turned off at any point.
+   */
   start(): Effect.Effect<void> {
     return Effect.suspend(() => {
       const started = (this.started = Deferred.makeUnsafe<void>());
       this.ready = Deferred.await(started);
+      this.keeper ??= Effect.runFork(this.keepConnected());
       return this.connect().pipe(
         Effect.andThen(Effect.sync(() => { if (this.fake && this.opts.fakePlay) this.fake.startPlayer(); })),
         Effect.ensuring(Deferred.succeed(started, undefined)),
       );
     });
+  }
+
+  /** Open what's missing once it's there again. */
+  private keepConnected(): Effect.Effect<void> {
+    const look = Effect.suspend(() => {
+      if (this.client && this.midi) return Effect.void;
+      const there = pluggedIn(this.opts, this.fakeUnit);
+      return (!this.client && there.serial) || (!this.midi && there.midi) ? this.connect() : Effect.void;
+    });
+    return Effect.forever(Effect.andThen(Effect.sleep(RETRY_MS), look));
   }
 
   /** Callers that come while it's connecting share the attempt, so one of them going away doesn't stop it. */
@@ -161,6 +189,12 @@ export class LiveSession {
   }
 
   private readonly log = (m: string) => this.opts.log?.(m);
+  /** Log why something didn't open, once. */
+  private readonly logOnce = (m: string) => {
+    if (this.said.has(m)) return;
+    this.said.add(m);
+    this.log(m);
+  };
 
   private doConnect(): Effect.Effect<void> {
     return this.ports.withPermit(Effect.gen({ self: this }, function* () {
@@ -182,8 +216,8 @@ export class LiveSession {
   private connectSerial(): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
       const old = this.serial;
-      const opened = yield* this.open(openDevice({ ...this.opts, serial: "optional", log: this.log }, this.fakeUnit ?? undefined)).pipe(
-        Effect.catch((e) => Effect.sync(() => { this.log(`(${e.message})`); return null; })),
+      const opened = yield* this.open(openDevice({ ...this.opts, serial: "optional", log: this.logOnce }, this.fakeUnit ?? undefined)).pipe(
+        Effect.catch((e) => Effect.sync(() => { this.logOnce(`(${e.message})`); return null; })),
       );
       if (!opened) return;
       this.serial = opened;
@@ -201,39 +235,53 @@ export class LiveSession {
       });
       c.onHit((h) => { if (!this.midi) this.pushHit(h); });
       c.onDeviceError((code) => this.events.push({ type: "device-error", code }));
-      c.onLost((why) => this.lose("serial", why));
-      yield* c.setPollInterval(this.midi ? 500 : 100);
-      yield* c.start();
+      this.said.clear();
       this.events.push({ type: "connection", state: "serial-connected", detail: opened.value.serialPath ?? undefined });
+      // It may be gone already.
+      c.onLost((why) => this.lose("serial", opened, why));
+      if (c.lost !== undefined) return;
+      yield* c.setPollInterval(this.midi ? POLL_MS.midi : POLL_MS.noMidi);
+      yield* c.start();
     });
   }
 
   private connectMidi(): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
-      const opened = yield* this.open(openMidiPort({ midi: this.opts.midi, log: this.log }, this.fake));
+      // Never a real unit's port for a simulated one.
+      if (this.opts.fake && !this.fakeUnit) return;
+      const opened = yield* this.open(openMidiPort({ midi: this.opts.midi, log: this.logOnce }, this.fakeUnit));
       const port = opened.value;
       if (!port) return;
-      this.midiPort = { value: port, scope: opened.scope };
+      const mine = (this.midiPort = { value: port, scope: opened.scope });
+      this.said.clear();
+      this.events.push({ type: "connection", state: "midi-connected", detail: port.name });
       const parser = new MidiParser();
       port.onMessage((b) => {
         const now = Date.now();
         for (const ev of parser.push(b)) this.onMidi(ev, now);
       });
-      port.onLost?.((why) => this.lose("midi", why));
-      if (this.client) yield* this.client.setPollInterval(500);
-      this.events.push({ type: "connection", state: "midi-connected", detail: port.name });
+      port.onLost?.((why) => this.lose("midi", mine, why));
+      if (this.midi && this.client) yield* this.client.setPollInterval(POLL_MS.midi);
     });
   }
 
-  /** The cable came out or the unit went off. Let go of the dead port, so the next call opens a new one. */
-  private lose(which: "serial" | "midi", why: string) {
-    const was = which === "serial" ? this.serial : this.midiPort;
-    if (!was) return;
-    if (which === "serial") this.serial = null;
-    else this.midiPort = null;
+  /** The cable came out or the unit went off. Let go of the dead port, so that a new one can be opened. */
+  private lose(which: "serial" | "midi", was: Open<unknown>, why: string) {
+    // An old port can't take the one opened since down with it.
+    if (was !== (which === "serial" ? this.serial : this.midiPort)) return;
+    this.said.clear();
+    if (which === "serial") {
+      this.serial = null;
+      // Read the project again next time: it may have changed meanwhile.
+      this.lastSel = null;
+    } else {
+      this.midiPort = null;
+      Effect.runFork(this.stop());
+      if (this.client) Effect.runFork(this.client.setPollInterval(POLL_MS.noMidi));
+    }
     this.log(`(lost the ${which === "serial" ? "serial" : "MIDI"} connection: ${why})`);
     this.events.push({ type: "connection", state: `${which}-lost`, detail: why });
-    Effect.runFork(Scope.close(was.scope, Exit.void));
+    Effect.runFork(this.ports.withPermit(Scope.close(was.scope, Exit.void)));
   }
 
   private onMidi(ev: ReturnType<MidiParser["push"]>[number], now: number) {
@@ -292,18 +340,18 @@ export class LiveSession {
     return Effect.suspend(() => (this.project ? this.refreshProject(this.project.project) : Effect.void));
   }
 
-  /** Reconnect if something is missing (unit plugged in later), at most every 2 s. */
+  /** Reconnect now if something is missing, rather than when keepConnected next looks. At most every 2 s. */
   ensure(): Effect.Effect<void> {
     return Effect.andThen(this.refreshSimulated(), Effect.suspend(() => {
       if (this.client && this.midi) return Effect.void;
-      if (Date.now() - this.lastAttempt < 2000) return this.connecting ? Deferred.await(this.connecting) : Effect.void;
+      if (Date.now() - this.lastAttempt < RETRY_MS) return this.connecting ? Deferred.await(this.connecting) : Effect.void;
       return this.connect();
     }));
   }
 
   requireClient(): Effect.Effect<Sp404Client, DeviceUnavailable> {
     return Effect.suspend(() => this.client ? Effect.succeed(this.client) : Effect.fail(new DeviceUnavailable({
-      message: this.opts.fake ? "simulated unit not connected" : "the SP-404MKII isn't connected. Ask the person to plug it in with USB-C (no hub), power it on, and run `404-agent doctor`.",
+      message: this.opts.fake ? "simulated unit not connected" : "the SP-404MKII isn't connected. Ask the person to plug it in with USB-C (no hub) and power it on. It connects on its own within a few seconds. If it doesn't, run `404-agent doctor`.",
     })));
   }
 
@@ -311,6 +359,11 @@ export class LiveSession {
     return Effect.suspend(() => this.midi ? Effect.succeed(this.midi) : Effect.fail(new DeviceUnavailable({
       message: "the unit's USB MIDI port isn't open. Check that `amidi -l` lists the SP-404MKII and no other program is using it.",
     })));
+  }
+
+  /** Send MIDI. It only fails if the port is gone. */
+  private send(port: MidiPort, bytes: Uint8Array): Effect.Effect<void, DeviceError> {
+    return Effect.try({ try: () => port.send(bytes), catch: (e) => new DeviceError({ message: `lost the 404's MIDI port (${messageOf(e)}). It was unplugged or turned off` }) });
   }
 
   /** Tempo from MIDI clock, if the unit has sent clock in the last second. */
@@ -451,8 +504,8 @@ export class LiveSession {
       for (const h of parsed.sort((a, b) => a.atMs - b.atMs)) {
         const wait = t0 + h.atMs - Date.now();
         if (wait > 1) yield* Effect.sleep(wait);
-        yield* attempt(() => port.send(noteOn(...h.note, h.velocity)));
-        const release = yield* Effect.forkDetach(Effect.andThen(Effect.sleep(80), Effect.ignore(attempt(() => port.send(noteOff(...h.note))))));
+        yield* this.send(port, noteOn(...h.note, h.velocity));
+        const release = yield* Effect.forkDetach(Effect.andThen(Effect.sleep(80), Effect.ignore(this.send(port, noteOff(...h.note)))));
         this.releasing.add(release);
         release.addObserver(() => this.releasing.delete(release));
       }
@@ -520,7 +573,7 @@ export class LiveSession {
     return Effect.gen({ self: this }, function* () {
       yield* this.ensure();
       const port = yield* this.requireMidi();
-      yield* attempt(() => { for (const b of msgs.map(encodeMidi)) port.send(b); });
+      yield* Effect.forEach(yield* attempt(() => msgs.map(encodeMidi)), (b) => this.send(port, b), { discard: true });
       this.events.push({ type: "agent", action: "midi", detail: msgs });
       return msgs.length;
     });
@@ -542,7 +595,7 @@ export class LiveSession {
     return Effect.gen({ self: this }, function* () {
       yield* this.ensure();
       const port = yield* this.requireMidi();
-      yield* attempt(() => port.send(encodeMidi({ type: "cc", channel, controller, value })));
+      yield* this.send(port, yield* attempt(() => encodeMidi({ type: "cc", channel, controller, value })));
     });
   }
 
@@ -748,6 +801,9 @@ export class LiveSession {
   /** Let go of the unit, once a change under way is finished. start() opens it again. */
   close(): Effect.Effect<void> {
     return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
+      // Not waited for: if it's connecting, that's the next line.
+      this.keeper?.interruptUnsafe();
+      this.keeper = null;
       if (this.connecting) yield* Deferred.await(this.connecting);
       yield* this.history.settled();
       yield* this.ports.withPermit(Effect.gen({ self: this }, function* () {

@@ -53,7 +53,7 @@ export const createServer = (version: string): Effect.Effect<McpServer, never, S
   const kit: Kit = {
     session, computer,
     audio: new PadAudio(session),
-    project: (given) => given ? Effect.succeed(given) : session.requireClient().pipe(Effect.flatMap((c) => c.status()), Effect.map((s) => s.project + 1)),
+    project: (given) => given ? Effect.succeed(given) : session.ensure().pipe(Effect.andThen(session.requireClient()), Effect.flatMap((c) => c.status()), Effect.map((s) => s.project + 1)),
     tool: registrar(server, session),
   };
   // The order agents see them in.

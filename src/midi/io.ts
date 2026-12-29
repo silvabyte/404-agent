@@ -2,9 +2,10 @@
  * MIDI ports without native dependencies: Linux ALSA rawmidi character devices
  * (/dev/snd/midiC<card>D<dev>). The unit's class-compliant USB MIDI shows up as one.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { Data, Effect, type Scope } from "effect";
 import { openPort } from "../device/port";
+import { namesIn } from "../device/transport";
 import { messageOf } from "../errors";
 
 export interface MidiPort {
@@ -12,7 +13,7 @@ export interface MidiPort {
   onMessage(cb: (bytes: Uint8Array) => void): void;
   /** Throws if the port is gone. */
   send(bytes: Uint8Array): void;
-  /** Called if the port goes away on its own. */
+  /** Called if the port goes away on its own, or at once if it already has. */
   onLost?(cb: (why: string) => void): void;
   close(): Promise<void>;
 }
@@ -21,7 +22,6 @@ export interface FoundMidi { path: string; card: number; name: string }
 
 /** List rawmidi devices with their ALSA card names. */
 export function listRawMidi(procCards = "/proc/asound/cards", devSnd = "/dev/snd"): FoundMidi[] {
-  if (!existsSync(devSnd)) return [];
   const names = new Map<number, string>();
   if (existsSync(procCards)) {
     for (const line of readFileSync(procCards, "utf8").split("\n")) {
@@ -29,7 +29,7 @@ export function listRawMidi(procCards = "/proc/asound/cards", devSnd = "/dev/snd
       if (m) names.set(Number(m[1]), `${m[2]!.trim()} ${m[3]!.trim()}`);
     }
   }
-  return readdirSync(devSnd)
+  return namesIn(devSnd)
     .map((f) => /^midiC(\d+)D(\d+)$/.exec(f))
     .filter((m): m is RegExpExecArray => !!m)
     .map((m) => ({ path: `${devSnd}/${m[0]}`, card: Number(m[1]), name: names.get(Number(m[1])) ?? "unknown" }));

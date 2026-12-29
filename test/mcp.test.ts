@@ -574,12 +574,13 @@ describe("mcp server", () => {
   test("the cable comes out and goes back in: the agent is told, and carries on with its undo history", async () => {
     const { call, session } = await connect();
     await call("set_pad", { pad: "A1", settings: { level: 50 } });
-    session.fake!.unplug();
+    const unit = session.fake!;
+    unit.unplug();
     const lost = await call("read_pad", { pad: "A1" });
     expect(lost.isError).toBe(true);
     expect(lost.text).toContain("Unit unavailable");
     expect((await call("events", { since: 0, types: ["connection"] })).text).toContain('"state":"serial-lost"');
-    // Any call opens it again, once it's been a moment since the last try.
+    unit.plug();
     for (let i = 0; i < 50 && (await call("status")).data.connection.serial === null; i++) await Bun.sleep(100);
     expect((await call("read_pad", { pad: "A1" })).data.level).toBe(50);
     await call("undo");
@@ -594,6 +595,7 @@ describe("mcp server", () => {
     writes.push = (...w) => { unit.unplug(); return Array.prototype.push.apply(writes, w); };
     expect((await call("write_file", { path, text: "second" })).isError).toBe(true);
     writes.push = Array.prototype.push;
+    unit.plug();
     for (let i = 0; i < 50 && (await call("status")).data.connection.serial === null; i++) await Bun.sleep(100);
     expect((await call("read_file", { path })).text).not.toContain("first");
     await call("undo");
