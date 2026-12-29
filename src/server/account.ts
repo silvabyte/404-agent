@@ -152,7 +152,7 @@ export class Account {
 
   putGrant(hash: string, g: Grant): void {
     this.sql.all("DELETE FROM grants WHERE expires_at < ?", Date.now());
-    this.sql.all("INSERT INTO grants (hash, data, expires_at) VALUES (?, ?, ?)", hash, JSON.stringify(g), Date.now() + GRANT_MS);
+    this.sql.all("INSERT OR REPLACE INTO grants (hash, data, expires_at) VALUES (?, ?, ?)", hash, JSON.stringify(g), Date.now() + GRANT_MS);
   }
   /** Good once. */
   takeGrant(hash: string): Grant | null {
