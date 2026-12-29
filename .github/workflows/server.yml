@@ -51,6 +51,7 @@ jobs:
           dashboard=()
           if [ -n "$ACCESS_TEAM" ] && [ -n "$ACCESS_AUD" ] && [ -n "$OWNER_EMAIL" ]; then
             dashboard=(--domain stats.404agent.dev --var DASHBOARD_HOST:stats.404agent.dev --var "ACCESS_TEAM:$ACCESS_TEAM" --var "ACCESS_AUD:$ACCESS_AUD")
+            echo "DASHBOARD=https://stats.404agent.dev" >> "$GITHUB_ENV"
           else
             echo "::notice::No dashboard: ACCESS_TEAM, ACCESS_AUD and OWNER_EMAIL aren't all set."
           fi
@@ -63,14 +64,19 @@ jobs:
           for i in $(seq 100); do
             # A few in a row: right after a deploy, some of Cloudflare's machines still have the old one.
             if [ "$(curl -s https://mcp.404agent.dev/health | jq -r .version 2>/dev/null)" = "$want" ]; then good=$((good + 1)); else good=0; fi
-            [ $good -ge 5 ] && exit 0
+            [ $good -ge 5 ] && break
             sleep 3
           done
+          if [ $good -ge 5 ]; then
+            [ -z "${DASHBOARD:-}" ] && exit 0
+            # A new hostname takes a while to get its certificate.
+            for i in $(seq 100); do curl -s -m 10 -o /dev/null "$DASHBOARD" && exit 0; sleep 3; done
+            echo "::error::$DASHBOARD doesn't answer"
+            exit 1
+          fi
           echo "::error::https://mcp.404agent.dev/health doesn't show $want"
           exit 1
       - name: Check that strangers can't see the usage
-        env:
-          DASHBOARD: ${{ vars.ACCESS_TEAM && vars.ACCESS_AUD && 'https://stats.404agent.dev' || '' }}
         run: server/private.sh https://mcp.404agent.dev https://404-agent-mcp.mat-a5f.workers.dev
       - name: Use it like a person would
         run: bun server/smoke.ts https://mcp.404agent.dev
