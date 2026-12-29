@@ -396,7 +396,7 @@ async function runWhat() {
   const wait = (ms) => sleep(still ? 0 : ms);
   wlcd.classList.remove("ok"); $(".l1", wlcd).textContent = "bus 1  lo-fi"; $(".l2", wlcd).textContent = "on"; wsaved.innerHTML = "";
   wlog.innerHTML = who("claude code") + `<div class="you"><span class="txt"></span><span class="caret"></span></div>`;
-  if (!(await typeOut($(".txt", wlog), "something changed and the beat sounds crushed. what did I just do?", live))) return;
+  if (!(await typeOut($(".txt", wlog), "whoops, I hit something. what did I just do?", live))) return;
   $(".caret", wlog)?.remove();
   addLine(wlog, "call", `read what the unit sent in the last minute <span class="r">${SENT.length} events</span>`);
   await wait(500); if (!live()) return;
@@ -405,7 +405,7 @@ async function runWhat() {
   await wait(400); if (!live()) return;
   ev.classList.add("marked");
   await wait(700); if (!live()) return;
-  addLine(wlog, "reply", "you switched on Lo-fi on bus 1, then turned CTRL 2 up to 112.");
+  addLine(wlog, "reply", "you switched on Lo-fi on bus 1, then turned up CTRL 2.");
   await wait(1400); if (!live()) return;
   const you2 = document.createElement("div"); you2.className = "you two"; you2.innerHTML = `<span class="txt"></span><span class="caret"></span>`;
   wlog.appendChild(you2);

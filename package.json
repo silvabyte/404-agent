@@ -28,7 +28,6 @@
     "test": "bun test",
     "typecheck": "tsc --noEmit -p .",
     "check": "tsc --noEmit -p . && bun test",
-    "demo": "bun src/cli.ts watch --fake --fake-play --firmware doomos --duration 15",
     "mcp": "bun src/cli.ts mcp"
   },
   "engines": {
