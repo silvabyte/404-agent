@@ -3,7 +3,7 @@
  * a server gets less, so a leaked key can play with the 404 but can't take over the computer:
  *   - nothing hidden (~/.ssh, ~/.config, ~/.bashrc)
  *   - saves go to new files, in the home folder or a mounted drive
- *   - ffmpeg filters that only process sound
+ *   - ffmpeg filters that only process sound (loudnorm is left out: it can write a stats file)
  */
 import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -20,7 +20,7 @@ export interface LocalFiles {
 
 export const anyFiles: LocalFiles = { read: (p) => p, write: (p) => p, filters: () => {} };
 
-const SOUND_FILTERS = new Set(("acompressor acontrast acrossover acrusher adeclick adeclip adecorrelate adelay aecho aemphasis aexciter afade afftdn aformat agate alimiter allpass aloop anlmdn apad aphaser apulsator aresample areverse asetnsamples asetpts asetrate asoftclip asubboost asubcut asupercut asuperpass asuperstop atempo atrim bandpass bandreject bass channelmap chorus compand crossfeed crystalizer dcshift deesser dynaudnorm earwax equalizer extrastereo flanger haas highpass highshelf loudnorm lowpass lowshelf mcompand pan rubberband silenceremove speechnorm stereotools stereowiden superequalizer tiltshelf treble tremolo vibrato virtualbass volume").split(" "));
+const SOUND_FILTERS = new Set(("acompressor acontrast acrossover acrusher adeclick adeclip adecorrelate adelay aecho aemphasis aexciter afade afftdn aformat agate alimiter allpass aloop anlmdn apad aphaser apulsator aresample areverse asetnsamples asetpts asetrate asoftclip asubboost asubcut asupercut asuperpass asuperstop atempo atrim bandpass bandreject bass channelmap chorus compand crossfeed crystalizer dcshift deesser dynaudnorm earwax equalizer extrastereo flanger haas highpass highshelf lowpass lowshelf mcompand pan rubberband silenceremove speechnorm stereotools stereowiden superequalizer tiltshelf treble tremolo vibrato virtualbass volume").split(" "));
 
 export function remoteFiles(own: string, home = homedir(), roots = [home, "/media", "/mnt", "/run/media", "/tmp"]): LocalFiles {
   /** Follow links in the part that exists, so a link can't point somewhere it shouldn't. */
@@ -46,6 +46,8 @@ export function remoteFiles(own: string, home = homedir(), roots = [home, "/medi
     },
     filters: (chain) => {
       if (/['"\\]/.test(chain)) throw new Error("leave quotes and backslashes out of filters");
+      // ffmpeg reads "/option=FILE" as "take the value from this file".
+      if (/(^|[=:,;\]\s])\//.test(chain)) throw new Error("filters can't read values from files");
       // Commas inside brackets, as in volume=enable=between(t,1,2), would be read as filter names and refused.
       for (const f of chain.split(/[,;]/)) {
         const name = f.trim().replace(/^(\[[^\]]*\]\s*)+/, "").split(/[=@\s[]/)[0]!;

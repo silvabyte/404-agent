@@ -38,6 +38,12 @@ export interface ChangeInfo { id: number; label: string; commit: string; changed
 
 interface Stacks { nextId: number; undo: Entry[]; redo: Entry[] }
 
+/**
+ * A path with .git (or .gitattributes, or FAT's git~1) in it. Copied into a git repo, a .git folder from the unit would bring its own config,
+ * and git runs commands from that.
+ */
+export const hasGitName = (path: string) => path.split("/").some((s) => /^(\.git|git~)/i.test(s));
+
 const MAX_UNDO = 1000;
 
 export class History {
@@ -46,7 +52,7 @@ export class History {
   constructor(readonly dir: string, private io: UnitIO) {}
 
   private git(args: string[], input?: string) {
-    return spawnSync("git", ["-C", this.dir, "-c", "user.name=404-agent", "-c", "user.email=404-agent@localhost", "-c", "commit.gpgsign=false", ...args], { encoding: "buffer", input, maxBuffer: 1 << 30 });
+    return spawnSync("git", ["-C", this.dir, "-c", "user.name=404-agent", "-c", "user.email=404-agent@localhost", "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "buffer", input, maxBuffer: 1 << 30 });
   }
 
   private gitText(args: string[]): string {
@@ -99,6 +105,7 @@ export class History {
 
   private mirrorPath(key: string) {
     if (key.split("/").some((s) => s === ".." || s === "." || !s)) throw new Error(`bad history key ${key}`);
+    if (hasGitName(key)) throw new Error(`${key}: files with git names can't be changed`);
     return join(this.dir, key);
   }
 

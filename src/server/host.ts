@@ -75,6 +75,7 @@ export function serve(o: HostOptions) {
           describe: () => a.describe(),
           revoke: (k) => a.revoke(k),
           allKeys: () => a.allKeys(),
+          movedTo: () => a.movedTo(),
           absorb: (k) => a.absorb(k),
           moveTo: (to) => a.moveTo(to),
           putGrant: (h, g) => open(id).account.putGrant(h, g),

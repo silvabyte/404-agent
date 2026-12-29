@@ -29,7 +29,7 @@ const say = (text: string): ToolResult => ({ content: [{ type: "text", text }], 
 async function explain(f: CallFailure, account: string, c: RelayContext): Promise<ToolResult> {
   if (f.failed === "dropped") return say(f.message);
   if (f.failed === "offline") return say(`The computer with the 404 (${f.computer}) is offline. Turn it on. If it's on, run this on it: 404-agent link`);
-  const where = `link ${await makeCode(c, account)}${c.origin === DEFAULT_SERVER ? "" : ` --server ${c.origin}`}`;
+  const where = `link ${await makeCode(c, account, "agent")}${c.origin === DEFAULT_SERVER ? "" : ` --server ${c.origin}`}`;
   return say(`No computer is linked yet. On the computer the 404 is plugged into (Linux), run:\n\n  ${INSTALL} ${where}\n\nIf 404-agent is already installed there: 404-agent ${where}\n\nThe code works once, for 15 minutes. Then try again.`);
 }
 
@@ -46,6 +46,7 @@ export async function serveMcp(account: Account, request: Request, who: Who, c: 
     account.setApp(who.key.id, app);
     c.later(Promise.resolve(c.directory.connected(who.account, app)));
   }
+  const client = account.app(who.key.id) ?? who.key.name;
   const endpoint = mcpEndpoint({
     version: c.version,
     firmware: () => account.computer()?.state.unit.firmware ?? "unknown",
@@ -56,7 +57,7 @@ export async function serveMcp(account: Account, request: Request, who: Who, c: 
       if (key) c.running.set(key, stop);
       const r = await account.call(tool, args, { ...o, signal: stop.signal }).finally(() => { if (key) c.running.delete(key); });
       const result = "failed" in r ? await explain(r, who.account, c) : r;
-      c.later(Promise.resolve(c.directory.called({ account: who.account, client: account.app(who.key.id) ?? who.key.name, tool: TOOLS.has(tool) ? tool : "other", ok: !result.isError, ms: Date.now() - t0 })));
+      c.later(Promise.resolve(c.directory.called({ account: who.account, client, tool: TOOLS.has(tool) ? tool : "other", ok: !result.isError, ms: Date.now() - t0 })));
       return result;
     },
   });

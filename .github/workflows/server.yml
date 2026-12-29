@@ -5,8 +5,6 @@
 name: Server
 
 on:
-  push:
-    branches: [hosted-mcp]
   workflow_run:
     workflows: [Release]
     types: [completed]

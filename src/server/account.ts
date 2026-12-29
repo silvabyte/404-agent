@@ -30,7 +30,7 @@ interface Pending {
 
 const MAX_KEYS = 200;
 const GRANT_MS = 5 * 60_000;
-const ACK_MS = 8_000;
+const ACK_MS = 20_000;
 const CALL_MS = 10 * 60_000;
 
 const SCHEMA = [
@@ -126,6 +126,7 @@ export class Account {
   }
 
   closeAll(): void {
+    for (const id of [...this.pending.keys()]) this.settle(id, { failed: "dropped", message: "This account was deleted." });
     for (const s of this.sockets()) s.close(CLOSED.revoked, "the account is gone");
   }
 
@@ -135,6 +136,7 @@ export class Account {
   allKeys(): KeyRow[] {
     return this.sql.all<KeyRow>(`SELECT ${COLUMNS} FROM keys`);
   }
+  movedTo(): string | null { return this.meta("moved"); }
   absorb(keys: KeyRow[]): void {
     for (const k of keys) this.insert(k);
   }

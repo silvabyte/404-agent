@@ -4,6 +4,10 @@
  */
 import { today, type Sql } from "./store";
 
+/** Who asked for a code. An agent's only links the first computer (http.ts). */
+export type CodeMaker = "agent" | "computer";
+export interface Code { account: string; maker: CodeMaker }
+
 export interface Call { account: string; client: string; tool: string; ok: boolean; ms: number }
 
 export interface Report {
@@ -22,7 +26,7 @@ const DAY = 86_400_000;
 export class Directory {
   constructor(private sql: Sql) {
     for (const s of [
-      "CREATE TABLE IF NOT EXISTS codes (hash TEXT PRIMARY KEY, account TEXT NOT NULL, expires_at INTEGER NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS link_codes (hash TEXT PRIMARY KEY, account TEXT NOT NULL, maker TEXT NOT NULL, expires_at INTEGER NOT NULL)",
       "CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, linked_at INTEGER, last_call_at INTEGER, version TEXT)",
       "CREATE TABLE IF NOT EXISTS usage (day TEXT NOT NULL, account TEXT NOT NULL, client TEXT NOT NULL, tool TEXT NOT NULL, calls INTEGER NOT NULL, errors INTEGER NOT NULL, ms INTEGER NOT NULL, PRIMARY KEY (day, account, client, tool))",
       "CREATE TABLE IF NOT EXISTS connects (day TEXT NOT NULL, account TEXT NOT NULL, client TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (day, account, client))",
@@ -31,20 +35,23 @@ export class Directory {
 
   // ---------------------------------------------------------------- link codes
 
-  putCode(hash: string, account: string): void {
-    this.sql.all("DELETE FROM codes WHERE expires_at < ?", Date.now());
+  putCode(hash: string, account: string, maker: CodeMaker): void {
+    this.sql.all("DELETE FROM link_codes WHERE expires_at < ?", Date.now());
     // The newest few per account stay good, so asking twice doesn't break the first answer.
-    this.sql.all("DELETE FROM codes WHERE account = ? AND hash NOT IN (SELECT hash FROM codes WHERE account = ? ORDER BY expires_at DESC LIMIT 9)", account, account);
-    this.sql.all("INSERT OR REPLACE INTO codes (hash, account, expires_at) VALUES (?, ?, ?)", hash, account, Date.now() + CODE_MS);
+    this.sql.all("DELETE FROM link_codes WHERE account = ? AND hash NOT IN (SELECT hash FROM link_codes WHERE account = ? ORDER BY expires_at DESC LIMIT 9)", account, account);
+    this.sql.all("INSERT OR REPLACE INTO link_codes (hash, account, maker, expires_at) VALUES (?, ?, ?, ?)", hash, account, maker, Date.now() + CODE_MS);
   }
   /** Good once. */
-  takeCode(hash: string): string | null {
-    const row = this.sql.all<{ account: string; expires_at: number }>("SELECT account, expires_at FROM codes WHERE hash = ?", hash)[0];
-    this.sql.all("DELETE FROM codes WHERE hash = ?", hash);
-    return row && row.expires_at > Date.now() ? row.account : null;
+  takeCode(hash: string): Code | null {
+    const row = this.sql.all<Code & { expires_at: number }>("SELECT account, maker, expires_at FROM link_codes WHERE hash = ?", hash)[0];
+    this.sql.all("DELETE FROM link_codes WHERE hash = ?", hash);
+    return row && row.expires_at > Date.now() ? { account: row.account, maker: row.maker } : null;
   }
 
   // ---------------------------------------------------------------- usage
+
+  /** A call can finish after its account was deleted or joined into another. */
+  private has(account: string): boolean { return this.sql.all("SELECT 1 FROM accounts WHERE id = ?", account).length > 0; }
 
   created(account: string, at = Date.now()): void {
     this.sql.all("INSERT OR IGNORE INTO accounts (id, created_at) VALUES (?, ?)", account, at);
@@ -53,9 +60,11 @@ export class Directory {
     this.sql.all("UPDATE accounts SET linked_at = COALESCE(linked_at, ?), version = ? WHERE id = ?", at, version, account);
   }
   connected(account: string, client: string, at = Date.now()): void {
+    if (!this.has(account)) return;
     this.sql.all("INSERT INTO connects (day, account, client, count) VALUES (?, ?, ?, 1) ON CONFLICT DO UPDATE SET count = count + 1", today(at), account, client);
   }
   called(c: Call, at = Date.now()): void {
+    if (!this.has(c.account)) return;
     this.sql.all("INSERT INTO usage (day, account, client, tool, calls, errors, ms) VALUES (?, ?, ?, ?, 1, ?, ?) ON CONFLICT DO UPDATE SET calls = calls + 1, errors = errors + excluded.errors, ms = ms + excluded.ms",
       today(at), c.account, c.client, c.tool, c.ok ? 0 : 1, Math.round(c.ms));
     this.sql.all("UPDATE accounts SET last_call_at = ? WHERE id = ?", at, c.account);
@@ -63,7 +72,7 @@ export class Directory {
 
   /** A deleted account leaves nothing behind. */
   removed(account: string): void {
-    for (const t of ["usage", "connects", "codes"]) this.sql.all(`DELETE FROM ${t} WHERE account = ?`, account);
+    for (const t of ["usage", "connects", "link_codes"]) this.sql.all(`DELETE FROM ${t} WHERE account = ?`, account);
     this.sql.all("DELETE FROM accounts WHERE id = ?", account);
   }
 
