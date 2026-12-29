@@ -34,13 +34,12 @@ async function until(what: string, test: () => Promise<boolean>) {
   for (let i = 0; i < 40; i++) { if (await test()) return ok(what, true); await Bun.sleep(500); }
   ok(what, false, "(timed out)");
 }
-const stats = async () => (await fetch(`${server}/stats.json`, { headers: { authorization: `Basic ${btoa(`mat:${process.env.STATS_KEY}`)}` } })).json() as Promise<{ totals: { accounts: number; calls: number } }>;
+const stats = async () => (await fetch(`${server}/stats.json`, { headers: { authorization: `Basic ${btoa(`mat:${process.env.STATS_KEY}`)}` } })).json() as Promise<{ accounts: Array<{ id: string; calls: number }> }>;
 
 let link: ReturnType<typeof Bun.spawn> | undefined;
 try {
   const health = (await (await fetch(`${server}/health`)).json()) as { ok: boolean; version: string };
   ok(`${server} is up`, health.ok, health);
-  const before = process.env.STATS_KEY ? await stats() : null;
 
   // An app that only has the address: 401, then its own sign-in, then an account nobody had to fill in a form for.
   const refused = await fetch(`${server}/mcp`, { method: "POST", body: "{}" });
@@ -57,8 +56,10 @@ try {
   ok("the Connect page shows the app", (await (await fetch(`${as.authorization_endpoint}?${ask}`)).text()).includes("Connect Smoke test to your 404"));
   const back = await fetch(as.authorization_endpoint!, { method: "POST", body: ask, headers: { origin: server }, redirect: "manual" });
   const code = new URL(back.headers.get("location") ?? "http://none").searchParams.get("code") ?? "";
-  const { access_token } = (await (await fetch(as.token_endpoint!, { method: "POST", body: new URLSearchParams({ grant_type: "authorization_code", code, client_id, redirect_uri, code_verifier }) })).json()) as { access_token: string };
-  ok("pressing Connect makes an account and gives the app a key", access_token?.startsWith("sp404_"));
+  ok("pressing Connect sends the app a code", code, code ? "" : `${back.status} ${(await back.text()).slice(0, 300)}`);
+  const token = await fetch(as.token_endpoint!, { method: "POST", body: new URLSearchParams({ grant_type: "authorization_code", code, client_id, redirect_uri, code_verifier }) });
+  const { access_token, ...rest } = (await token.json()) as { access_token: string };
+  ok("it makes an account and gives the app a key", access_token?.startsWith("sp404_"), `${token.status} ${JSON.stringify(rest)}`);
 
   const app = await connect(access_token, "smoke-app");
   ok("it gets the tools", (await app.client.listTools()).tools.length > 35);
@@ -86,7 +87,11 @@ try {
 
   await agent.client.close();
   await app.client.close();
-  if (before) ok("the stats count it", (await stats()).totals.calls >= before.totals.calls + 6);
+  if (process.env.STATS_KEY) {
+    // This account's own line: the totals move with everybody else.
+    const mine = (await stats()).accounts.find((a) => a.id === key.split("_")[1]);
+    ok("the stats count it", mine && mine.calls >= 6, mine ?? "not in the stats");
+  }
 } finally {
   link?.kill();
   await link?.exited;
