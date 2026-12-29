@@ -288,35 +288,38 @@ export class LiveSession {
   }
 
   /**
-   * A known beat grid for these hits: MIDI clock with a start, or what this server last played
-   * (if the hits fall while it played, at the same tempo). Then timing is absolute, not just
-   * against the person's own average.
+   * The take to measure and a known beat grid for it, if there is one: MIDI clock with a start, or
+   * what this server last played at the same tempo. Then timing is absolute, not just against the
+   * person's own average. A take played to a click is cut to the click's span (count-in and any
+   * hits after it left out); along with a demo, most hits must fall while it played.
    */
-  reference(hits: PadHit[], bpm?: number): Reference | null {
+  take(seconds: number, bpm?: number): { hits: PadHit[]; ref: Reference | null; outside: number } {
+    const hits = this.hits(seconds);
+    const none = { hits, ref: null, outside: 0 };
     const clock = this.clockBpm();
-    if (clock && this.clockStart !== undefined && !bpm) return { bpm: clock, startMs: this.clockStart, against: "MIDI clock" };
+    if (clock && this.clockStart !== undefined && !bpm) return { hits, ref: { bpm: clock, startMs: this.clockStart, against: "MIDI clock" }, outside: 0 };
     const g = this.played;
-    if (!g || !hits.length || (bpm && Math.abs(bpm - g.bpm) > 0.5)) return null;
-    // Allow a beat of slack either side: an early first hit, a late last one.
-    const beat = 60000 / g.bpm;
-    const inside = hits.filter((h) => h.t >= g.fromMs - beat && h.t <= g.toMs + beat).length;
-    if (inside < hits.length * 0.8) return null;
-    return { bpm: g.bpm, startMs: g.stepZeroMs, against: g.click ? "the click" : "the demo" };
+    if (!g || !hits.length || (bpm && Math.abs(bpm - g.bpm) > 0.5)) return none;
+    // Half a beat of slack either side: an early first hit, a late last one.
+    const half = 30000 / g.bpm;
+    const inside = hits.filter((h) => h.t >= g.stepZeroMs - half && h.t <= g.toMs + half);
+    const ref: Reference = { bpm: g.bpm, startMs: g.stepZeroMs, against: g.click ? "the click" : "the demo" };
+    if (g.click) return inside.length >= 4 && inside.length >= hits.length * 0.25 ? { hits: inside, ref, outside: hits.length - inside.length } : none;
+    return inside.length >= hits.length * 0.8 ? { hits, ref, outside: 0 } : none;
   }
 
-  analyze(seconds = 16, bpm?: number): GrooveReport {
-    const hits = this.hits(seconds);
-    const ref = this.reference(hits, bpm);
-    return grooveReport(hits, { padNames: this.padNames, bpm, ...(ref ? { reference: ref } : { clockBpm: this.clockBpm() }) });
+  analyze(seconds = 16, bpm?: number): GrooveReport & { hitsOutsideTheClick?: number } {
+    const { hits, ref, outside } = this.take(seconds, bpm);
+    const r = grooveReport(hits, { padNames: this.padNames, bpm, ...(ref ? { reference: ref } : { clockBpm: this.clockBpm() }) });
+    return outside ? { ...r, hitsOutsideTheClick: outside } : r;
   }
 
   /**
-   * Compare the last `seconds` of playing with a target pattern (a practice drill). Tempo: the one
-   * given (what the target was demonstrated at), else MIDI clock, else the project's.
+   * Compare the last `seconds` of playing with a target pattern (a practice drill). Tempo: what
+   * this server played along with it, else the one given, else MIDI clock, else the project's.
    */
-  compare(seconds: number, target: Pattern, bpm?: number): DrillReport & { tempoSource: string } {
-    const hits = this.hits(seconds);
-    const ref = this.reference(hits, bpm);
+  compare(seconds: number, target: Pattern, bpm?: number): DrillReport & { tempoSource: string; hitsOutsideTheClick?: number } {
+    const { hits, ref, outside } = this.take(seconds, bpm);
     const clock = bpm || ref ? undefined : this.clockBpm();
     const tempo = ref?.bpm ?? bpm ?? clock ?? this.project?.tempo;
     if (!tempo) throw new Error("tempo unknown: pass bpm");
@@ -326,13 +329,12 @@ export class LiveSession {
       padNames: this.padNames,
     });
     const source = ref ? (ref.against === "MIDI clock" ? "clock" : "playback") : bpm ? "given" : clock ? "clock" : "project";
-    return { tempoSource: source, ...report };
+    return { tempoSource: source, ...(outside ? { hitsOutsideTheClick: outside } : {}), ...report };
   }
 
   /** Quantise the last `seconds` of playing into a pattern and save it locally as .BIN + .mid. */
   capture(seconds = 16, bpm?: number, bars = 0, name?: string): { pattern: Pattern; bpm: number; files: { bin: string; mid: string } } {
-    const hits = this.hits(seconds);
-    const ref = this.reference(hits, bpm);
+    const { hits, ref } = this.take(seconds, bpm);
     const report = grooveReport(hits, { bpm, ...(ref ? { reference: ref } : { clockBpm: this.clockBpm() }) });
     if (!report.tempo || hits.length < 6) throw new Error(`not enough to capture: ${hits.length} hit(s) in the last ${seconds} s${report.tempo ? "" : ". Pass bpm"}`);
     // A reference's exact tempo, so its grid doesn't drift over a long take.

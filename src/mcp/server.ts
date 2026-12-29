@@ -348,6 +348,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       seconds: s1(len.totalMs),
       ...(countIn ? { countInSeconds: s1(len.countInMs) } : {}),
       droppedNotes: dropped,
+      ...(clickPad !== undefined ? { next: `To score the take: compare_playing with listenSeconds ${Math.min(50, Math.ceil(Math.round(len.totalMs) / 1000) + 1)}` } : {}),
     }, renderGrid(p, names()));
   }));
 

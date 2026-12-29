@@ -394,16 +394,20 @@ describe("mcp server", () => {
     const host = session.fake!.padsPlayedByHost;
     host.length = 0;
     const r = await call("play_pattern", { notes, bars: 1, bpm: 120, loops: 2, clickPad: "A4", muted: true });
-    expect(r.data).toMatchObject({ bpm: 120, loops: 2, seconds: 6, countInSeconds: 2 });
+    expect(r.data).toMatchObject({ bpm: 120, loops: 2, seconds: 6, countInSeconds: 2, next: "To score the take: compare_playing with listenSeconds 7" });
     // The person comes in on the one after the count-in, 20 ms behind the click, and plays two loops.
     const started = session.events.since(0, { types: ["agent"] }).find((e) => (e as { action: string }).action === "playback-started")!.t;
     for (const loop of [0, 1]) for (const n of notes) {
       setTimeout(() => session.fake!.hit(n.pad === "A1" ? 0 : n.pad === "A2" ? 1 : 2), started + 2000 + (loop * 16 + n.step) * 125 + 20 - Date.now());
     }
+    // Two warm-up hits during the count-in: not part of the take.
+    for (const at of [500, 1000]) setTimeout(() => session.fake!.hit(2), started + at - Date.now());
     await Bun.sleep(started + 6300 - Date.now());
     // Only the click sounded: four beats of count-in on A4, none of the pattern.
     expect(host).toEqual([3, 3, 3, 3]);
-    const c = await call("compare_playing", { notes, bars: 1, seconds: 6 });
+    // A window longer than the take is cut to the click.
+    const c = await call("compare_playing", { notes, bars: 1, seconds: 10 });
+    expect(c.data.hitsOutsideTheClick).toBe(2);
     expect(c.data.tempoSource).toBe("playback");
     expect(c.data.score.percent).toBe(100);
     expect(c.data.timing.against).toBe("the click");
@@ -421,6 +425,7 @@ describe("mcp server", () => {
     const later = await call("analyze_playing", { seconds: 2, bpm: 120 });
     expect(later.data.timing.against).toBe("your own average");
     expect(later.data.timing.meanOffsetMs).toBeUndefined();
+    expect(later.data.timing.note).toContain("can't tell if the whole take was early or late");
   }, 20000);
 
   test("long listens report progress, and stop when the client cancels", async () => {

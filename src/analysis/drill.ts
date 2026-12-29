@@ -8,7 +8,7 @@
  */
 import type { PadHit } from "../device/client";
 import { padLabel } from "../formats/pads";
-import { gridFit, sixteenthMs, type Against, type Reference } from "./groove";
+import { gridFit, OWN_AVERAGE_NOTE, sixteenthMs, type Against, type Reference } from "./groove";
 
 export interface TargetNote { step: number; pad: number; velocity?: number }
 export interface Target { notes: TargetNote[]; steps: number; /** Default 16 (4/4). */ stepsPerBar?: number }
@@ -30,7 +30,7 @@ export interface DrillReport {
    * so offsets are against the person's own average: they show parts ahead of or behind each other,
    * and spread, but not whether the whole take leaned early or late (meanOffsetMs is left out).
    */
-  timing: { against: Against; meanOffsetMs?: number; spreadMs: number } | null;
+  timing: { against: Against; meanOffsetMs?: number; spreadMs: number; note?: string } | null;
   perPad: Array<{ pad: string; name: string; expected: number; hit: number; missed: number; extra: number; meanOffsetMs: number | null }>;
   mostMissed: Array<{ step: number; pad: string; missed: number; of: number }>;
   extras: Array<{ step: number; pad: string; count: number }>;
@@ -135,7 +135,7 @@ export function compareToTarget(hits: PadHit[], target: Target, bpm: number, opt
     ...(shift ? { offBySteps: shift } : {}),
     score: { percent: Math.round((100 * hit) / Math.max(1, expected + extraHits.length)), expected, hit, missed: expected - hit, extra: extraHits.length },
     timing: devs.length
-      ? { against: ref?.against ?? "your own average", ...(ref ? { meanOffsetMs: r1(mean) } : {}), spreadMs: r1(Math.sqrt(avg(devs.map((d) => (d - mean) ** 2)))) }
+      ? { against: ref?.against ?? "your own average", ...(ref ? { meanOffsetMs: r1(mean) } : {}), spreadMs: r1(Math.sqrt(avg(devs.map((d) => (d - mean) ** 2)))), ...(ref ? {} : { note: OWN_AVERAGE_NOTE }) }
       : null,
     perPad,
     mostMissed: cellList.filter((c) => c.expected > c.hit).sort((a, b) => b.expected - b.hit - (a.expected - a.hit) || a.step - b.step).slice(0, 5)

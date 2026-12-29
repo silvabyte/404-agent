@@ -206,6 +206,9 @@ export interface Reference { bpm: number; startMs: number; against: "MIDI clock"
 /** What timing offsets are measured against. */
 export type Against = Reference["against"] | "your own average";
 
+/** Said with timing that has no reference, so offsets aren't read as early or late. */
+export const OWN_AVERAGE_NOTE = "Offsets compare pads with each other. Without a click, demo or MIDI clock, this can't tell if the whole take was early or late.";
+
 export interface GrooveReport {
   hits: number;
   spanSeconds: number;
@@ -218,6 +221,7 @@ export interface GrooveReport {
   timing: {
     against: Against;
     meanOffsetMs?: number;
+    note?: string;
     spreadMs: number;
     swingPercent: number | null;
     perPad: Array<{ pad: string; name: string; hits: number; meanOffsetMs: number }>;
@@ -273,7 +277,7 @@ export function grooveReport(hits: PadHit[], opts: { padNames?: string[]; bpm?: 
     tempo,
     timing: t && {
       against: ref?.against ?? "your own average",
-      ...(ref ? { meanOffsetMs: r1(t.meanOffsetMs) } : {}),
+      ...(ref ? { meanOffsetMs: r1(t.meanOffsetMs) } : { note: OWN_AVERAGE_NOTE }),
       spreadMs: r1(t.jitterMs),
       swingPercent: t.swingPercent,
       perPad: t.perPad.map((p) => ({ pad: padLabel(p.pad), name: nm(p.pad), hits: p.n, meanOffsetMs: r1(p.meanOffsetMs) })),
