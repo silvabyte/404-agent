@@ -56,7 +56,7 @@
     <p class="claim">an AI production assistant for your <mark>SP-404MKII</mark>.</p>
     <p class="lede">
       ask for a sound, a chop, a pattern or an effect, and it happens on the unit.<br>
-      use claude code, claude desktop, opencode or another AI agent.<br>
+      from claude code, claude desktop, opencode or any other AI agent.<br>
       every change is saved, so you can <mark class="ok">undo anything</mark>.
     </p>
 
@@ -98,7 +98,7 @@
   <section class="sec" id="prompt">
     <div class="side">
       <h2>you ask.<br>the 404 does it.</h2>
-      <p>say it the way you'd say it to someone standing at the unit. the assistant works out the steps and does them on your 404.</p>
+      <p>say it the way you'd say it to a friend at the unit. the assistant works out the steps and does them.</p>
       <p class="small">sounds, chops, pad settings, patterns, chains, effects, whole kits.</p>
     </div>
     <div>
@@ -126,11 +126,11 @@
     <div class="side">
       <h2>what did<br>I just do?</h2>
       <p>something on the 404 changed and you don't know what. ask.</p>
-      <p>the assistant reads what the unit just sent: pad hits, bank changes, effect buttons, knob moves. it tells you what happened, then puts it back if you want.</p>
+      <p>the assistant reads what the unit just sent (pads, banks, effect buttons, knobs), tells you what happened, and puts it back if you want.</p>
     </div>
     <div>
       <div class="top-r">
-        <p class="say">the beat suddenly sounds crushed.</p>
+        <p class="say">you hit something mid-beat.</p>
         <div class="ctl"><button id="wreplay">replay</button></div>
       </div>
       <div class="dbg">
@@ -148,10 +148,9 @@
   <section class="sec big" id="undo">
     <div class="side">
       <h2>every change<br>is saved.</h2>
-      <p>while the assistant is connected, every change it makes to your 404 is saved, before and after. so <mark class="ok">try things</mark>.</p>
-      <p>undo is one sentence. it still works days later, after a restart.</p>
-      <p>tweaked something on the unit by hand? that's saved too, before the assistant changes it again. undo never eats your work.</p>
-      <p class="small">effects: undo puts back what the assistant set. the unit can't report its own effect settings.</p>
+      <p>every change the assistant makes to your 404 is saved, before and after. so <mark class="ok">try things</mark>.</p>
+      <p>undo is one sentence. it works days later, after a restart.</p>
+      <p>tweaked something by hand? that's saved too, before the assistant touches it again.</p>
     </div>
     <div>
       <div class="undo-top">
@@ -172,15 +171,15 @@
   <section class="sec" id="agents">
     <div class="side">
       <h2>use the AI<br>you already use.</h2>
-      <p>404-agent plugs into any AI app that supports MCP, the standard way AI apps connect to tools. one command sets it up.</p>
+      <p>works with any AI app that supports MCP. one command sets it up.</p>
     </div>
     <div>
       <table class="kv">
         <tr><td>claude code</td><td><code>404-agent setup claude</code></td></tr>
         <tr><td>opencode</td><td><code>404-agent setup opencode</code></td></tr>
-        <tr><td>claude desktop and other apps</td><td><code>404-agent setup json</code> prints the settings to paste in</td></tr>
+        <tr><td>claude desktop and other apps</td><td><code>404-agent setup json</code>, then paste</td></tr>
         <tr><td>firmware</td><td>stock 5.52, or DOOM OS with <code>--firmware doomos</code></td></tr>
-        <tr><td>computer</td><td>linux. plug the 404 straight in with USB-C, no hub.</td></tr>
+        <tr><td>computer</td><td>linux, with the 404 plugged straight in over USB-C</td></tr>
       </table>
       <p class="say">or start from a ready-made first message:</p>
       <div class="starters">
@@ -189,20 +188,6 @@
         <div><code>teach</code><span>it shows you, then checks your go.</span></div>
         <div><code>practice</code><span>a pattern, a click, a score. go again.</span></div>
         <div><code>coach</code><span>one short note at a time while you play.</span></div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ============================================================ firmware -->
-  <section class="sec" id="safe">
-    <div class="side">
-      <h2>hands off<br>the firmware.</h2>
-      <p>it never writes or deletes firmware or bootloader files, whoever asks. everything else is fair game, and saved.</p>
-    </div>
-    <div>
-<div class="ls">
-        <div class="r"><span class="w">you</span><span class="f">delete SP404MKII_APP1.bin from the card.</span></div>
-        <div class="r"><span class="w">404</span><span><span class="no">Refused:</span> <span class="x">"SD:SP404MKII_APP1.bin"</span> is a firmware or bootloader file. <span class="nw">404-agent</span> never writes or deletes those.</span></div>
       </div>
     </div>
   </section>

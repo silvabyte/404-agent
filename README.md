@@ -16,7 +16,7 @@ git clone https://github.com/silvabyte/404-agent.git && cd 404-agent && bun inst
 bun src/cli.ts setup claude --fake --fake-play     # or: setup opencode
 ```
 
-Run the command it prints (Claude Code) or paste the config into `~/.config/opencode/opencode.json` (OpenCode). Then start your agent and ask: *"Use sp404-sim: what am I playing, and is anything off?"* The simulated unit plays a beat with rushed hi-hats.
+Run the command it prints (Claude Code) or paste the config into `~/.config/opencode/opencode.json` (OpenCode). Then start your agent and ask: *"Use sp404-sim: make a dusty 808 kick on A5, then undo it."*
 
 ## Use your 404
 
@@ -33,12 +33,10 @@ Run the command it prints (Claude Code) or paste the config into `~/.config/open
    You should see a serial port and a MIDI device marked `<- using`. If not, see [Troubleshooting](#troubleshooting).
 5. **Connect your agent:**
    ```sh
-   bun src/cli.ts setup claude --firmware doomos     # or: setup opencode; --firmware stock
+   bun src/cli.ts setup claude --firmware stock     # DOOM OS: --firmware doomos. OpenCode: setup opencode
    ```
    Run what it prints, or paste it into your OpenCode config.
-6. Start your agent and play.
-
-If you added `sp404` with `--allow-writes` before, remove it (`claude mcp remove sp404 -s user`) and add it again. That flag is gone.
+6. Start your agent and ask for something.
 
 ## What to ask
 
@@ -57,19 +55,17 @@ Ready-made first messages: `produce`, `jam`, `teach`, `practice` and `coach`. In
 Every change is saved to a local git repo before and after, so you can undo it, even after a restart.
 
 - Ask the agent to undo or redo, or run `404-agent undo [N]`, `404-agent redo [N]` or `404-agent changes`.
-- The history lives in `~/.404-agent/history`. The simulated unit keeps its own state and history in `~/.404-agent/sim-*`; `404-agent sim-reset` starts it over. An agent and `404-agent call` running side by side share it, like a real unit.
+- The history lives in `~/.404-agent/history`. The simulated unit has its own in `~/.404-agent/sim-*`; `404-agent sim-reset` starts it over.
 - Changes you make on the unit by hand are saved the next time 404-agent touches that state.
-- Effects: undo can only restore values the agent set. The unit can't report its effect settings.
+- Effects: undo restores the settings the agent made. The unit can't report its own effect settings.
 
 ## Safety
 
-404-agent never writes or deletes firmware or bootloader files (`SP404MKII_APP*`, `QSPI.bin`, factory images and similar). Everything else is fair game, with undo.
+404-agent never writes or deletes firmware or bootloader files (`SP404MKII_APP*`, `QSPI.bin`, factory images and similar).
 
 ## DOOM OS
 
-Use `--firmware doomos`. Pad hits, playing, reading and backups work the same as on stock.
-
-DOOM OS keeps its own data for each project. Snapshots keep that data as is. After writing a pattern, the agent checks with you that DOOM OS shows it right. If something looks wrong, undo.
+Use `--firmware doomos`. Pad hits, playback, reading and snapshots work the same as on stock, and snapshots keep DOOM OS's own project data. After writing a pattern, the agent checks with you that DOOM OS shows it right. If something looks wrong, undo.
 
 ## Troubleshooting
 
@@ -125,11 +121,11 @@ Every tool your agent gets also runs from the shell, with the same undo:
 echo '{"seconds":8}' | 404-agent call analyze_playing -
 ```
 
-`call` prints the result and exits 1 if the tool failed. Add `--json` for the raw MCP result. `play_pattern` plays to the end before `call` exits (Ctrl-C stops it), and long listens show a countdown on the terminal.
+`call` prints the result and exits 1 if the tool failed. Add `--json` for the raw MCP result. `call play_pattern` plays to the end; Ctrl-C stops it.
 
 ## Claude Desktop and other apps
 
-`404-agent setup json` prints the settings to paste into your app's MCP config. In OpenCode, tools show up as `sp404_<tool>` and the guide is the `sp404://guide` resource.
+`404-agent setup json` prints the settings to paste into your app's MCP config.
 
 ## Development
 

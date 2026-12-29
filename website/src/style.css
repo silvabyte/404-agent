@@ -338,14 +338,6 @@ mark.ok::before { background: var(--ok); }
 .starters code { display: block; color: var(--acc); margin-bottom: 6px; font-size: 14.5px; }
 .starters span { color: var(--dim); font-size: 12.5px; line-height: 1.55; display: block; }
 
-.ls { padding: 18px 20px; background: var(--bg-2); border: 1px solid #1d1d1d; font-size: 13.5px; line-height: 1.95; overflow-wrap: anywhere; }
-.ls .r { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 12px; }
-.ls .r + .r { margin-top: 14px; }
-.ls .nw { white-space: nowrap; }
-.ls .w { color: var(--faint); font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; }
-.ls .f { color: var(--fg); }
-.ls .x { color: var(--faint); text-decoration: line-through; text-decoration-color: var(--acc); }
-.ls .no { color: var(--acc); }
 
 
 /* ---------------------------------------------------------------- film */
@@ -411,8 +403,7 @@ mark.ok::before { background: var(--ok); }
   .kv tr:first-child td:first-child { border-top: 1px solid var(--line); }
   .log { font-size: 13px; padding: 14px; }
   .log .you { font-size: 14.5px; }
-  .term, .ls { font-size: 12px; padding: 14px; }
-  .ls .r { grid-template-columns: 34px minmax(0, 1fr); gap: 8px; }  /* refusals wrap; nothing is cut off the right edge */
+  .term { font-size: 12px; padding: 14px; }
   .log .ev { font-size: 12px; padding: 6px 0 6px 10px; margin-left: 14px; }
   .log .ev .ts { margin-right: 8px; }
   .log .ev .hot::after { left: -10px; }
