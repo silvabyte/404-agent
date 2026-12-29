@@ -67,7 +67,7 @@ export function encodeMidi(m: MidiOut): Uint8Array {
 }
 
 /** When this server played something, and at what tempo. Times are ms epoch. */
-interface PlayedGrid { bpm: number; fromMs: number; stepZeroMs: number; toMs: number; click: boolean }
+interface PlayedGrid { bpm: number; fromMs: number; stepZeroMs: number; toMs: number; click: boolean; against: "the click" | "the demo" }
 
 export class LiveSession {
   readonly events = new EventLog();
@@ -305,7 +305,7 @@ export class LiveSession {
     // Half a beat of slack either side: an early first hit, a late last one.
     const half = 30000 / g.bpm;
     const inside = hits.filter((h) => h.t >= g.stepZeroMs - half && h.t <= g.toMs + half);
-    const ref: Reference = { bpm: g.bpm, startMs: g.stepZeroMs, against: g.click ? "the click" : "the demo" };
+    const ref: Reference = { bpm: g.bpm, startMs: g.stepZeroMs, against: g.against };
     if (g.click) return inside.length >= 4 && inside.length >= hits.length * 0.25 ? { hits: inside, ref, outside: hits.length - inside.length } : none;
     return inside.length >= hits.length * 0.8 ? { hits, ref, outside: 0 } : none;
   }
@@ -389,7 +389,9 @@ export class LiveSession {
     await this.stop();
     const abort = new AbortController();
     const len = auditionLength(p, bpm, loops, click.clickPad === undefined ? 0 : click.countIn);
-    const grid: PlayedGrid = { bpm, fromMs: Date.now(), stepZeroMs: Date.now() + len.countInMs, toMs: Date.now() + len.totalMs, click: click.clickPad !== undefined };
+    const grid: PlayedGrid = { bpm, fromMs: Date.now(), stepZeroMs: Date.now() + len.countInMs, toMs: Date.now() + len.totalMs, click: click.clickPad !== undefined,
+      // What the person hears through the take: the click, or the pattern itself after a count-in.
+      against: click.clickPad !== undefined && (click.muted || click.click) ? "the click" : "the demo" };
     this.played = grid;
     const done = audition(port, p, bpm, loops, this.opts.midiMap, abort.signal, {
       ...click,
