@@ -8,35 +8,30 @@ Works with stock firmware 5.52 and with DOOM OS. Runs on Linux, with the 404 plu
 
 Website: [404agent.dev](https://404agent.dev)
 
-## Try it without a 404
+## Get started
 
-```sh
-sudo pacman -S --needed bun git ffmpeg
-git clone https://github.com/silvabyte/404-agent.git && cd 404-agent && bun install
-bun src/cli.ts setup claude --fake --fake-play     # or: setup opencode
-```
-
-Run the command it prints (Claude Code) or paste the config into `~/.config/opencode/opencode.json` (OpenCode). Then start your agent and ask: *"Use sp404-sim: make a dusty 808 kick on A5, then undo it."*
-
-## Use your 404
-
-1. **Let your user open the unit's serial port** (one time, then log out and back in):
+1. **Install it** (on Arch):
+   ```sh
+   sudo pacman -S --needed bun git ffmpeg
+   git clone https://github.com/silvabyte/404-agent.git && cd 404-agent && bun install
+   ```
+2. **Let your user open the unit's serial port** (one time, then log out and back in):
    ```sh
    sudo usermod -aG uucp $USER
    ```
-2. **Plug the 404 straight into the computer** with USB-C. Don't use a hub. Then power it on.
-3. **On the 404, turn on pad notes:** `UTILITY > SYSTEM > MIDI > PAD Note Out: ON`.
-4. **Check it:**
+3. **Plug the 404 straight into the computer** with USB-C. Don't use a hub. Then power it on.
+4. **On the 404, turn on pad notes:** `UTILITY > SYSTEM > MIDI > PAD Note Out: ON`.
+5. **Check it:**
    ```sh
    bun src/cli.ts doctor
    ```
    You should see a serial port and a MIDI device marked `<- using`. If not, see [Troubleshooting](#troubleshooting).
-5. **Connect your agent:**
+6. **Connect your agent:**
    ```sh
    bun src/cli.ts setup claude --firmware stock     # DOOM OS: --firmware doomos. OpenCode: setup opencode
    ```
    Run what it prints, or paste it into your OpenCode config.
-6. Start your agent and ask for something.
+7. Start your agent and ask for something.
 
 ## What to ask
 
@@ -55,7 +50,7 @@ Ready-made first messages: `produce`, `jam`, `teach`, `practice` and `coach`. In
 Every change is saved to a local git repo before and after, so you can undo it, even after a restart.
 
 - Ask the agent to undo or redo, or run `404-agent undo [N]`, `404-agent redo [N]` or `404-agent changes`.
-- The history lives in `~/.404-agent/history`. The simulated unit has its own in `~/.404-agent/sim-*`; `404-agent sim-reset` starts it over.
+- The history lives in `~/.404-agent/history`.
 - Changes you make on the unit by hand are saved the next time 404-agent touches that state.
 - Effects: undo restores the settings the agent made. The unit can't report its own effect settings.
 
@@ -76,7 +71,7 @@ Use `--firmware doomos`. Pad hits, playback, reading and snapshots work the same
 | The port keeps disappearing | ModemManager is probing it. Stop it: `sudo systemctl disable --now ModemManager`. |
 | No MIDI device | Check `amidi -l` lists the SP-404MKII. Over SSH, run `sudo usermod -aG audio $USER`. |
 | MIDI port `EBUSY` | Close the other program using it (a DAW in raw MIDI mode, `amidi --dump`, `a2jmidid`). |
-| No velocity on pad hits | Turn on PAD Note Out (step 3). |
+| No velocity on pad hits | Turn on PAD Note Out (step 4). |
 | Your 404 uses MIDI Mode B | Add `--midi-mode B`. |
 | Loading mp3/flac fails | `sudo pacman -S ffmpeg`. |
 
@@ -90,7 +85,7 @@ sudo udevadm control --reload && sudo udevadm trigger
 
 ## Command line
 
-Run `bun link` to get `404-agent` on your PATH, or use `bun src/cli.ts`. Add `--fake` to any command to use the simulated unit.
+Run `bun link` to get `404-agent` on your PATH, or use `bun src/cli.ts`.
 
 ```sh
 404-agent doctor              # find the unit and check access
@@ -104,7 +99,6 @@ Run `bun link` to get `404-agent` on your PATH, or use `bun src/cli.ts`. Add `--
 404-agent show --pattern A1   # print a pattern as a step grid
 404-agent ls                  # browse the unit's files (SD: for the card)
 404-agent config set firmware doomos   # save a setting
-404-agent sim-reset           # start the simulated unit over
 ```
 
 Files go to `~/.404-agent/` (set `SP404_AGENT_HOME` to change it).
@@ -131,17 +125,14 @@ echo '{"seconds":8}' | 404-agent call analyze_playing -
 
 ```sh
 bun run check   # typecheck and tests
-bun run demo    # watch the simulated player for 15 s
 ```
-
-The [DM-404](https://github.com/nickpetty/dm-404) emulator can also stand in for a unit. Attach its serial port with `usbip`. Bridge its MIDI with `snd-virmidi` and `aconnect`, then pass `--midi /dev/snd/midiC<card>D0`.
 
 ```
 src/mcp/        MCP tools, the sp404://guide resource, starter prompts, in-process client for `call`
 src/live/       the live session: serial + MIDI link, events, playback
 src/analysis/   timing, swing and dynamics; practice drills; sample transients and tempo
 src/protocol/   the unit's serial protocol
-src/device/     unit client, serial transport, firmware write guard, simulated unit
+src/device/     unit client, serial transport, firmware write guard, fake unit for the tests
 src/history/    git-backed undo and redo
 src/audio/      WAV/SMP conversion, ffmpeg, built-in synth
 src/formats/    patterns, pads, project settings and other file formats

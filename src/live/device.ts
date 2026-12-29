@@ -61,7 +61,7 @@ export async function openDevice(o: DeviceOptions, fake?: FakeSp404): Promise<De
     if (mode !== "off") { transport = fake.connect(); serialPath = "(simulated)"; }
   } else if (mode !== "off") {
     if (!hardwareSupported()) {
-      const msg = `a real unit needs Linux. Use --fake to try the simulated unit.`;
+      const msg = "404-agent needs Linux to reach the 404.";
       if (mode === "required") throw new DeviceUnavailable(msg);
       log(msg);
     } else {
