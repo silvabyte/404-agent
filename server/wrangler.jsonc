@@ -1,0 +1,26 @@
+// The 404-agent MCP server on Cloudflare. The free plan is fine.
+// As it stands, `bunx wrangler deploy` puts a copy on your own account at <name>.<you>.workers.dev.
+// CI deploys https://mcp.404agent.dev with the same file (.github/workflows/server.yml adds the account and domain).
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "404-agent-mcp",
+  "main": "../src/server/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
+  "workers_dev": true,
+  "durable_objects": {
+    "bindings": [
+      { "name": "ACCOUNTS", "class_name": "AccountObject" },
+      { "name": "DIRECTORY", "class_name": "DirectoryObject" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AccountObject", "DirectoryObject"] }],
+  "ratelimits": [
+    // New accounts and typed codes, per address and minute.
+    { "name": "LIMIT_ACCOUNTS", "namespace_id": "4041", "simple": { "limit": 20, "period": 60 } },
+    // MCP requests, per agent key and minute.
+    { "name": "LIMIT_CALLS", "namespace_id": "4042", "simple": { "limit": 600, "period": 60 } }
+  ],
+  // Errors only. No request logs: they would hold addresses.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } }
+}

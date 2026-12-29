@@ -11,6 +11,8 @@ export interface Config {
   port?: string;
   midi?: string;
   midiMode?: MidiMode;
+  /** The MCP server this computer links to. Default: https://mcp.404agent.dev */
+  server?: string;
 }
 
 const file = () => join(HOME, "config.json");

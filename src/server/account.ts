@@ -1,0 +1,233 @@
+/**
+ * One account: its keys (agents, browsers, computers), and the relay that carries tool calls to the computer
+ * the 404 is plugged into. An account has no name, email or password. It's made the first time it's needed.
+ *
+ * Tool inputs and results pass through and are never stored.
+ */
+import { CLOSED, type FromComputer, type ToComputer, type ToolResult } from "./protocol";
+import { newId, SIGNATURE_WINDOW_SECONDS, verify, type SignedRequest } from "./signing";
+import type { LinkSocket, LinkState, Sql } from "./store";
+
+export type KeyKind = "agent" | "browser" | "computer";
+export interface KeyInfo { id: string; kind: KeyKind; name: string; createdAt: number; lastUsedAt: number | null }
+/** `secret` is the SHA-256 of a bearer key, or a computer's public key. */
+export interface KeyRow extends KeyInfo { secret: string }
+export interface Grant { clientName: string; redirectUri: string; clientId: string; challenge: string }
+/** `moved`: the account was joined into another one; ask there. */
+export type Auth = { key: KeyInfo } | { moved: string } | null;
+
+export interface CallOptions { signal?: AbortSignal; onProgress?: (p: { progress: number; total?: number; message?: string }) => void }
+
+/** No computer could take the call. The server turns it into instructions for the agent. */
+export type CallFailure = { failed: "unlinked" } | { failed: "offline"; computer: string } | { failed: "dropped"; message: string };
+
+interface Pending {
+  socket: LinkSocket;
+  finish: (r: ToolResult | CallFailure) => void;
+  onProgress: CallOptions["onProgress"];
+  ack: ReturnType<typeof setTimeout>;
+}
+
+const MAX_KEYS = 200;
+const GRANT_MS = 5 * 60_000;
+const ACK_MS = 8_000;
+const CALL_MS = 10 * 60_000;
+
+const SCHEMA = [
+  "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS keys (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, secret TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_used_at INTEGER)",
+  "CREATE TABLE IF NOT EXISTS nonces (nonce TEXT PRIMARY KEY, at INTEGER NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS grants (hash TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL)",
+];
+
+const COLUMNS = "id, kind, name, secret, created_at AS createdAt, last_used_at AS lastUsedAt";
+const info = ({ secret: _s, ...k }: KeyRow): KeyInfo => k;
+
+export class Account {
+  private pending = new Map<string, Pending>();
+
+  constructor(private sql: Sql, private sockets: () => LinkSocket[], private timing = { ackMs: ACK_MS, callMs: CALL_MS }) {}
+
+  /** Reads never create anything, so guessing account ids costs no storage. */
+  private exists(): boolean {
+    return this.sql.all("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").length > 0;
+  }
+
+  private meta(key: string): string | null {
+    return this.exists() ? this.sql.all<{ value: string }>("SELECT value FROM meta WHERE key = ?", key)[0]?.value ?? null : null;
+  }
+
+  create(id: string): void {
+    for (const s of SCHEMA) this.sql.all(s);
+    this.sql.all("INSERT OR IGNORE INTO meta (key, value) VALUES ('id', ?)", id);
+  }
+
+  // ---------------------------------------------------------------- keys
+
+  addKey(kind: KeyKind, name: string, secret: string): KeyInfo {
+    if (!this.exists()) throw new Error("no such account");
+    if (this.sql.all<{ n: number }>("SELECT COUNT(*) AS n FROM keys")[0]!.n >= MAX_KEYS) throw new Error("this account has too many keys. Remove some with 404-agent account remove NAME.");
+    const row: KeyRow = { id: newId(), kind, name: name.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 60) || kind, secret, createdAt: Date.now(), lastUsedAt: null };
+    this.insert(row);
+    return info(row);
+  }
+
+  private insert(k: KeyRow) {
+    this.sql.all("INSERT OR IGNORE INTO keys (id, kind, name, secret, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?)", k.id, k.kind, k.name, k.secret, k.createdAt, k.lastUsedAt);
+  }
+
+  private used(k: KeyRow): Auth {
+    const now = Date.now();
+    if (!k.lastUsedAt || now - k.lastUsedAt > 60_000) this.sql.all("UPDATE keys SET last_used_at = ? WHERE id = ?", now, k.id);
+    return { key: info(k) };
+  }
+
+  /** Check a bearer key by its hash. */
+  authBearer(hash: string): Auth {
+    if (!this.exists()) return null;
+    const moved = this.meta("moved");
+    if (moved) return { moved };
+    const k = this.sql.all<KeyRow>(`SELECT ${COLUMNS} FROM keys WHERE secret = ? AND kind != 'computer'`, hash)[0];
+    return k ? this.used(k) : null;
+  }
+
+  /** Check a computer's signature, its clock and that the nonce is new. */
+  async authSigned(r: SignedRequest): Promise<Auth> {
+    if (!this.exists()) return null;
+    const moved = this.meta("moved");
+    if (moved) return { moved };
+    if (Math.abs(Date.now() / 1000 - r.timestamp) > SIGNATURE_WINDOW_SECONDS) return null;
+    const k = this.sql.all<KeyRow>(`SELECT ${COLUMNS} FROM keys WHERE id = ? AND kind = 'computer'`, r.keyId)[0];
+    if (!k || !(await verify(k.secret, r.message, r.signature))) return null;
+    // Only recorded once the signature checks out, so nobody else can fill the table.
+    this.sql.all("DELETE FROM nonces WHERE at < ?", Date.now() - 2 * SIGNATURE_WINDOW_SECONDS * 1000);
+    if (this.sql.all("SELECT 1 FROM nonces WHERE nonce = ?", r.nonce).length) return null;
+    this.sql.all("INSERT INTO nonces (nonce, at) VALUES (?, ?)", r.nonce, Date.now());
+    return this.used(k);
+  }
+
+  describe(): { id: string; keys: KeyInfo[]; computers: Array<LinkState> } {
+    return {
+      id: this.meta("id") ?? "",
+      keys: this.sql.all<KeyRow>(`SELECT ${COLUMNS} FROM keys ORDER BY created_at`).map(info),
+      computers: this.sockets().map((s) => s.state),
+    };
+  }
+
+  /** Remove keys by id or name. They stop working at once. */
+  revoke(idOrName: string): KeyInfo[] {
+    const rows = this.sql.all<KeyRow>(`SELECT ${COLUMNS} FROM keys WHERE id = ? OR lower(name) = lower(?)`, idOrName, idOrName);
+    for (const k of rows) {
+      this.sql.all("DELETE FROM keys WHERE id = ?", k.id);
+      for (const s of this.sockets()) if (s.state.keyId === k.id) s.close(CLOSED.revoked, "removed from the account");
+    }
+    return rows.map(info);
+  }
+
+  closeAll(): void {
+    for (const s of this.sockets()) s.close(CLOSED.revoked, "the account is gone");
+  }
+
+  // ---------------------------------------------------------------- joining two accounts
+
+  /** Every key, to hand to the account this one is joining. */
+  allKeys(): KeyRow[] {
+    return this.sql.all<KeyRow>(`SELECT ${COLUMNS} FROM keys`);
+  }
+  absorb(keys: KeyRow[]): void {
+    for (const k of keys) this.insert(k);
+  }
+  /** From here on, this account only points at `to`. Its agents keep their keys. */
+  moveTo(to: string): void {
+    this.sql.all("INSERT OR REPLACE INTO meta (key, value) VALUES ('moved', ?)", to);
+    this.sql.all("DELETE FROM keys");
+    // Its computers reconnect and land on the new account.
+    for (const s of this.sockets()) s.close(CLOSED.silent, "account joined another");
+  }
+
+  // ---------------------------------------------------------------- OAuth codes
+
+  putGrant(hash: string, g: Grant): void {
+    this.sql.all("DELETE FROM grants WHERE expires_at < ?", Date.now());
+    this.sql.all("INSERT INTO grants (hash, data, expires_at) VALUES (?, ?, ?)", hash, JSON.stringify(g), Date.now() + GRANT_MS);
+  }
+  /** Good once. */
+  takeGrant(hash: string): Grant | null {
+    if (!this.exists()) return null;
+    const row = this.sql.all<{ data: string; expires_at: number }>("SELECT data, expires_at FROM grants WHERE hash = ?", hash)[0];
+    this.sql.all("DELETE FROM grants WHERE hash = ?", hash);
+    return row && row.expires_at > Date.now() ? (JSON.parse(row.data) as Grant) : null;
+  }
+
+  // ---------------------------------------------------------------- the relay
+
+  /** A computer dialled in. The same computer's older socket (a dropped connection) is closed. */
+  opened(socket: LinkSocket): void {
+    for (const s of this.sockets()) if (s !== socket && s.state.keyId === socket.state.keyId && s.state.since < socket.state.since) s.close(CLOSED.replaced, "connected again");
+  }
+
+  closed(socket: LinkSocket): void {
+    for (const [id, p] of this.pending) if (p.socket.state.keyId === socket.state.keyId && p.socket.state.since === socket.state.since) this.settle(id, { failed: "dropped", message: "The computer with the 404 disconnected before it answered. Try again." });
+  }
+
+  message(socket: LinkSocket, text: string): void {
+    let m: FromComputer;
+    try { m = JSON.parse(text) as FromComputer; } catch { return; }
+    const p = "id" in m ? this.pending.get(m.id) : undefined;
+    switch (m.type) {
+      case "hello": socket.state = { ...socket.state, version: String(m.version).slice(0, 20), unit: m.unit }; return;
+      case "unit": socket.state = { ...socket.state, unit: m.unit }; return;
+      case "ack": clearTimeout(p?.ack); return;
+      case "progress": p?.onProgress?.({ progress: m.progress, total: m.total, message: m.message }); return;
+      case "result": this.settle(m.id, m.result); return;
+      case "error": this.settle(m.id, { failed: "dropped", message: m.message }); return;
+    }
+  }
+
+  private settle(id: string, r: ToolResult | CallFailure) {
+    const p = this.pending.get(id);
+    if (!p) return;
+    this.pending.delete(id);
+    clearTimeout(p.ack);
+    p.finish(r);
+  }
+
+  /** The computer to use: one with a 404 plugged in if there is one, else the last to connect. */
+  computer(): LinkSocket | undefined {
+    return [...this.sockets()].sort((a, b) => Number(b.state.unit.connected) - Number(a.state.unit.connected) || b.state.since - a.state.since)[0];
+  }
+
+  wake(): void {
+    this.post(this.computer(), { type: "wake" });
+  }
+
+  private post(s: LinkSocket | undefined, m: ToComputer): boolean {
+    try { s?.send(JSON.stringify(m)); return !!s; } catch { return false; }
+  }
+
+  /** Run a tool on the linked computer. */
+  call(name: string, args: Record<string, unknown>, o: CallOptions = {}): Promise<ToolResult | CallFailure> {
+    const socket = this.computer();
+    if (!socket) {
+      const known = this.sql.all<{ name: string }>("SELECT name FROM keys WHERE kind = 'computer' ORDER BY last_used_at DESC LIMIT 1")[0];
+      return Promise.resolve(known ? { failed: "offline", computer: known.name } : { failed: "unlinked" });
+    }
+    const id = newId();
+    return new Promise((resolve) => {
+      const abort = () => { this.post(socket, { type: "cancel", id }); this.settle(id, { failed: "dropped", message: "cancelled" }); };
+      const timer = setTimeout(() => { this.post(socket, { type: "cancel", id }); this.settle(id, { failed: "dropped", message: "The 404 took too long to answer. Try again." }); }, this.timing.callMs);
+      // A socket can look open long after a laptop lid closed.
+      const ack = setTimeout(() => {
+        this.settle(id, { failed: "offline", computer: socket.state.name });
+        socket.close(CLOSED.silent, "no answer");
+      }, this.timing.ackMs);
+      this.pending.set(id, {
+        socket, ack, onProgress: o.onProgress,
+        finish: (r) => { clearTimeout(timer); o.signal?.removeEventListener("abort", abort); resolve(r); },
+      });
+      if (o.signal?.aborted) return abort();
+      o.signal?.addEventListener("abort", abort);
+      if (!this.post(socket, { type: "call", id, name, args })) this.settle(id, { failed: "offline", computer: socket.state.name });
+    });
+  }
+}
