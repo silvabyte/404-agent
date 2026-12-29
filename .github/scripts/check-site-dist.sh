@@ -5,7 +5,7 @@ fail() { echo "::error::$*"; exit 1; }
 
 [ -s dist/media/promo.mp4 ] || fail "dist/media/promo.mp4 is missing: the film didn't make it into the build"
 [ -s dist/media/promo.jpg ] || fail "dist/media/promo.jpg (the film's poster) is missing"
-grep -q 'src="/media/promo.mp4"' dist/index.html || fail "index.html has no film section"
+grep -q 'src="/media/promo.mp4?v=' dist/index.html || fail "index.html has no film section"
 grep -q '<link rel="canonical" href="https://404agent.dev/">' dist/index.html || fail "index.html has no canonical link to https://404agent.dev/"
 grep -q '<meta property="og:image" content="https://404agent.dev/og.jpg">' dist/index.html || fail "og:image isn't https://404agent.dev/og.jpg"
 
