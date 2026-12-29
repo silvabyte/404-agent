@@ -20,7 +20,8 @@ export function mono(p: Pcm): Float32Array {
   return out;
 }
 
-const db = (x: number) => (x > 0 ? Math.round(10 * Math.log10(x) * 10) / 10 : -Infinity);
+/** Power to dB, rounded, with silence at -120 (JSON has no -Infinity). */
+const db = (x: number) => Math.max(-120, x > 0 ? Math.round(10 * Math.log10(x) * 10) / 10 : -120);
 
 export interface Onset {
   frame: number;
@@ -93,27 +94,30 @@ export function equalChops(start: number, end: number, slices: number): number[]
 }
 
 /**
- * Slice starts at the loudest transients in [start, end), first slice always at `start`.
- * If there are fewer transients than slices, the longest slices are split evenly (`filled`).
+ * Slice starts at transients: each cut snaps to the loudest transient near its equal division
+ * (within half a slice, losing 6 dB per slice of distance), so the slices stay spread out even
+ * when every hit is equally loud. The first slice always starts at `start`. A cut with no
+ * transient nearby stays on its equal division (`filled`).
  */
 export function transientChops(onsets: Onset[], start: number, end: number, slices: number, minGapFrames = 2400): { points: number[]; filled: number } {
-  const inside = onsets.filter((o) => o.frame > start + minGapFrames / 2 && o.frame < end - minGapFrames / 2);
+  const len = (end - start) / slices;
   const picked: number[] = [start];
-  for (const o of [...inside].sort((a, b) => b.peakDb - a.peakDb)) {
-    if (picked.length >= slices) break;
-    if (picked.every((p) => Math.abs(p - o.frame) >= minGapFrames)) picked.push(o.frame);
-  }
   let filled = 0;
-  while (picked.length < slices) {
-    picked.sort((a, b) => a - b);
-    const bounds = [...picked, end];
-    let at = 0, len = -1;
-    for (let i = 0; i < picked.length; i++) if (bounds[i + 1]! - bounds[i]! > len) { len = bounds[i + 1]! - bounds[i]!; at = i; }
-    if (len < 2) break;
-    picked.push(bounds[at]! + Math.round(len / 2));
-    filled++;
+  for (let i = 1; i < slices; i++) {
+    const target = start + Math.round(len * i);
+    const prev = picked.at(-1)!;
+    const gap = Math.min(minGapFrames, len / 2);
+    let best: { frame: number; score: number } | null = null;
+    for (const o of onsets) {
+      const d = Math.abs(o.frame - target);
+      if (d > len / 2 || o.frame - prev < gap || end - o.frame < gap) continue;
+      const score = o.peakDb - 6 * (d / len);
+      if (!best || score > best.score) best = { frame: o.frame, score };
+    }
+    if (best) picked.push(best.frame);
+    else { picked.push(Math.max(target, prev + 1)); filled++; }
   }
-  return { points: picked.sort((a, b) => a - b), filled };
+  return { points: picked, filled };
 }
 
 export interface TempoGuess { bpm: number; beats: number | null; confidence: number; from: "loop-length" | "transients" }
@@ -183,7 +187,7 @@ export function analyzeSample(p: Pcm): SampleReport {
     frames: n,
     channels: p.channels,
     peakDb: db(peak * peak),
-    rmsDb: n ? db(sum / n) : -Infinity,
+    rmsDb: n ? db(sum / n) : -120,
     silence: { leadingFrames: lead, trailingFrames: trail },
     transients: onsets.length,
     onsets: onsets.slice(0, 32).map((o) => ({ frame: o.frame, ms: Math.round((o.frame / p.rate) * 10000) / 10, peakDb: o.peakDb })),

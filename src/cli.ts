@@ -3,7 +3,7 @@
  * 404-agent: a live connection between your SP-404MKII and the agent you already use.
  * `404-agent mcp` serves it over MCP (stdio); the other commands are plumbing for humans.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
@@ -51,6 +51,7 @@ More
   history                List backups
   audition FILE.BIN      Play a pattern file on the unit (--bpm N, --loops N)
   config set KEY VALUE   Save firmware, port, midi or midiMode (no args: show settings)
+  sim-reset              Start the simulated unit and its history over
 
 Options
   --fake                 Use a simulated unit (add --fake-play for a simulated player)
@@ -100,8 +101,15 @@ function die(msg: string): never {
 
 const log = (m: string) => console.error(m);
 
+/** One simulated unit (and history) per firmware mode: a DOOM OS one carries DOOM OS data. */
+function simName(base: string): string {
+  return firmwareSetting === "doomos" ? `${base}-doomos` : base;
+}
+
 const deviceOptions = (serial: DeviceOptions["serial"] = "required"): DeviceOptions => ({
   fake: !!flags.fake,
+  // The simulated unit is kept between runs, like its change history.
+  fakeStateDir: flags.fake ? join(HOME, simName("sim-unit")) : undefined,
   firmware: firmwareSetting,
   port: flags.port ?? config.port,
   midi: flags.midi ?? config.midi,
@@ -134,7 +142,7 @@ function newSession(): LiveSession {
 
 /** The simulated unit gets its own history so it never mixes with the real one. */
 function historyDir(): string {
-  return dir(flags.fake ? "sim-history" : "history");
+  return dir(flags.fake ? simName("sim-history") : "history");
 }
 
 // ---------------------------------------------------------------- commands
@@ -309,6 +317,11 @@ async function cmdUndoRedo(which: "undo" | "redo", n?: string) {
   process.exit(0);
 }
 
+function cmdSimReset() {
+  for (const d of ["sim-unit", "sim-history", "sim-unit-doomos", "sim-history-doomos"]) rmSync(join(HOME, d), { recursive: true, force: true });
+  console.log("The simulated unit and its history start fresh next time.");
+}
+
 function cmdConfig(args: string[]) {
   const [op, key, value] = args;
   if (op !== "set" || !key || value === undefined) {
@@ -436,6 +449,7 @@ const commands: Record<string, () => Promise<void> | void> = {
   tools: () => cmdTools(rest[0]),
   call: () => cmdCall(rest[0], rest[1]),
   setup: () => cmdSetup(rest[0]),
+  "sim-reset": cmdSimReset,
 };
 
 if (removed[cmd]) die(removed[cmd]);

@@ -58,6 +58,21 @@ describe("cli --fake", () => {
     expect(JSON.parse(run(["call", "list_effects", '{"target":"input"}', "--json", "--fake"], h).out).content[0].text).toContain("2 Vocoder");
   });
 
+  test("--fake keeps the simulated unit between runs, so undo across calls is exact", () => {
+    const h = mkdtempSync(join(tmpdir(), "404-agent-sim-"));
+    const level = () => JSON.parse(run(["call", "read_pad", '{"pad":"A1"}', "--fake"], h).out).level;
+    run(["call", "set_pad", '{"pad":"A1","settings":{"level":50}}', "--fake"], h);
+    run(["call", "set_pad", '{"pad":"A1","settings":{"level":60}}', "--fake"], h);
+    expect(level()).toBe(60);
+    const u = run(["undo", "--fake"], h);
+    expect(u.out).toContain("undid #2");
+    expect(u.out).not.toContain("note:");
+    expect(level()).toBe(50);
+    expect(run(["sim-reset"], h).code).toBe(0);
+    expect(level()).toBe(127);
+    expect(run(["changes", "--fake"], h).out).toContain("Undo stack (0");
+  });
+
   test("setup prints the config for Claude Code, OpenCode or any MCP client", () => {
     const claude = run(["setup", "claude", "--firmware", "doomos"], home).out;
     expect(claude).toMatch(/claude mcp add -s user sp404 -- \S+ \S+cli\.ts mcp --firmware doomos/);
@@ -114,10 +129,11 @@ describe("cli --fake", () => {
     } finally {
       await client.close();
     }
-    // The simulated unit's history lives apart from the real unit's, and the CLI reads it.
-    expect(existsSync(join(home, "sim-history", ".git"))).toBe(true);
+    // The simulated unit's history lives apart from the real unit's (one per firmware mode), and the CLI reads it.
+    expect(existsSync(join(home, "sim-history-doomos", ".git"))).toBe(true);
+    expect(existsSync(join(home, "sim-unit-doomos", "unit.json"))).toBe(true);
     expect(existsSync(join(home, "history"))).toBe(false);
-    const ch = run(["changes", "--fake"], home);
+    const ch = run(["changes", "--fake", "--firmware", "doomos"], home);
     expect(ch.out).toContain("Undo stack (0");
     expect(ch.out).toContain("#1  set level on pad A1 in project 1");
   }, 20000);

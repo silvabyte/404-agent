@@ -71,26 +71,45 @@ describe("sample analysis", () => {
     expect(equalChops(100, 400, 3)).toEqual([100, 200, 300]);
   });
 
-  test("transient chops take the strongest hits and fill in when there are too few", () => {
+  test("transient chops snap even divisions to nearby hits, and stay spread on even loops", () => {
     const frames = twoBars.samples.length / 2;
     const on = detectOnsets(twoBars);
     const four = transientChops(on, 0, frames, 4);
     expect(four.points.length).toBe(4);
     expect(four.points[0]).toBe(0);
     expect(four.filled).toBe(0);
-    // Kicks are stronger than hats, so the picks land on beats.
-    for (const p of four.points.slice(1)) expect(hits.some((h) => h.kind === "kick" && Math.abs(h.at - p) <= 144)).toBe(true);
+    // Each cut lands on the hit at its quarter of the loop (beats 3, 5 and 7: kicks).
+    four.points.slice(1).forEach((p, i) => expect(Math.abs(p - hits[(i + 1) * 4]!.at)).toBeLessThanOrEqual(144));
     const sixteen = transientChops(on, 0, frames, 16);
     expect(sixteen.points.length).toBe(16);
     expect(sixteen.filled).toBe(0);
+    sixteen.points.forEach((p, i) => expect(Math.abs(p - hits[i]!.at)).toBeLessThanOrEqual(144));
+    // Hits that are all the same level don't bunch up at the start.
+    const even = loop(4, Array.from({ length: 16 }, (_, i) => ({ at: i * 12000, kind: "kick" as const })));
+    const eight = transientChops(detectOnsets(even), 0, 192000, 8);
+    eight.points.forEach((p, i) => expect(Math.abs(p - i * 24000)).toBeLessThanOrEqual(144));
+  });
+
+  test("a cut with no hit nearby stays on its even division", () => {
     const sparse = loop(2, [{ at: 0, kind: "kick" }, { at: 48000, kind: "kick" }]);
-    const filled = transientChops(detectOnsets(sparse), 0, 96000, 4);
-    // One real hit (the second kick); the two gaps either side are split in half.
-    const [a, b, c, d] = filled.points;
-    expect(a).toBe(0);
-    expect(Math.abs(c! - 48000)).toBeLessThanOrEqual(144);
-    expect(b).toBe(Math.round(c! / 2));
-    expect(d).toBe(c! + Math.round((96000 - c!) / 2));
-    expect(filled.filled).toBe(2);
+    const r = transientChops(detectOnsets(sparse), 0, 96000, 4);
+    expect(r.points[0]).toBe(0);
+    expect(r.points[1]).toBe(24000);
+    expect(Math.abs(r.points[2]! - 48000)).toBeLessThanOrEqual(144);
+    expect(r.points[3]).toBe(72000);
+    expect(r.filled).toBe(2);
+  });
+
+  test("a louder hit a little off the division beats a quiet one right on it", () => {
+    const pcm = loop(2, [{ at: 0, kind: "kick" }, { at: 48000, kind: "hat", gain: 0.3 }, { at: 52000, kind: "kick" }]);
+    const r = transientChops(detectOnsets(pcm), 0, 96000, 2);
+    expect(Math.abs(r.points[1]! - 52000)).toBeLessThanOrEqual(144);
+  });
+
+  test("silence reports a -120 dB floor, not -Infinity", () => {
+    const r = analyzeSample({ rate: RATE, channels: 1, samples: new Int16Array(4800) });
+    expect(r.peakDb).toBe(-120);
+    expect(r.rmsDb).toBe(-120);
+    expect(JSON.parse(JSON.stringify(r)).peakDb).toBe(-120);
   });
 });

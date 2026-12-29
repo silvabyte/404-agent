@@ -33,7 +33,8 @@ describe("drill comparison", () => {
     expect(r.score).toEqual({ percent: 100, expected: 24, hit: 24, missed: 0, extra: 0 });
     expect(r.loops).toBe(1.9); // the last hit is on step 30 of 32
     expect(r.startedAtStep).toBe(0);
-    expect(Math.abs(r.timing!.meanOffsetMs)).toBeLessThan(1);
+    expect(r.timing).toMatchObject({ against: "your own average" });
+    expect(r.timing!.meanOffsetMs).toBeUndefined();
     expect(r.grid).toContain("|X-X- X-X- X-X- X-X-|");
   });
 
@@ -60,6 +61,14 @@ describe("drill comparison", () => {
     const snare = r.perPad.find((p) => p.pad === "A2")!.meanOffsetMs!;
     const hat = r.perPad.find((p) => p.pad === "A3")!.meanOffsetMs!;
     expect(snare - hat).toBeGreaterThan(25);
+    expect(r.score.percent).toBe(100);
+  });
+
+  test("with MIDI clock, a take that leans late says so", () => {
+    const hits = play({ bpm: 90, steps: 32, lateMs: () => 25 });
+    const r = compareToTarget(hits, { notes: target, steps: 16 }, 90, { phaseMs: 1_000_000 });
+    expect(r.timing!.against).toBe("MIDI clock");
+    expect(r.timing!.meanOffsetMs).toBeCloseTo(25, 0);
     expect(r.score.percent).toBe(100);
   });
 

@@ -377,7 +377,11 @@ describe("mcp server", () => {
     for (const pad of ["C1", "C2", "C3"]) expect((await call("read_pad", { pad })).data.empty).toBe(true);
     expect((await call("load_kit", { folder: join(home, "nope") })).text).toContain("no such folder");
     expect((await call("load_kit", { folder: kit, startPad: "J15" })).text).toContain("past J16");
-    expect((await call("load_kit", { pads: [{ pad: "E1", file: join(kit, "1 kick.wav") }, { pad: "e1", file: join(kit, "1 kick.wav") }] })).text).toContain("only be loaded once");
+    expect((await call("load_kit", { pads: [{ pad: "E1", file: join(kit, "1 kick.wav") }, { pad: "e1", file: "/nonexistent.wav" }] })).text).toBe("pad E1 is listed twice");
+    // Kit-wide settings can't hold per-file things like a name or points in frames.
+    const strict = await call("load_kit", { folder: kit, settings: { start: 100 } });
+    expect(strict.isError).toBe(true);
+    expect(strict.text).toContain("start");
   });
 
   test("events listenMs collects everything heard in that time", async () => {

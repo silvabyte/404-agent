@@ -390,10 +390,19 @@ export class LiveSession {
     this.requireMidi().send(encodeMidi({ type: "cc", channel, controller, value }));
   }
 
+  /** Save the simulated unit if it's kept between runs. Never fails a change. */
+  private persist() {
+    try {
+      this.device?.persist();
+    } catch (e) {
+      this.opts.log?.(`(could not save the simulated unit: ${(e as Error).message})`);
+    }
+  }
+
   /** Run a change under version control and log it on the timeline. */
   private async change<R>(label: string, keys: string[], apply: () => Promise<R>): Promise<{ result: R; change: ChangeInfo }> {
     await this.ensure();
-    const r = await this.history.change(label, keys, apply);
+    const r = await this.history.change(label, keys, apply).finally(() => this.persist());
     this.events.push({ type: "agent", action: "change", detail: { id: r.change.id, label, commit: r.change.commit } });
     if (this.project && keys.some((k) => k.includes(`PROJECT_${String(this.project!.project).padStart(2, "0")}`))) await this.refreshProject(this.project.project);
     return r;
@@ -466,7 +475,8 @@ export class LiveSession {
   async loadSamples(project1: number, items: Array<{ pad: number; pcm: Pcm; name: string; bpm?: number; edit?: PadEdit; source: string }>, label?: string) {
     if (!items.length) throw new Error("nothing to load");
     const pads = items.map((i) => i.pad);
-    if (new Set(pads).size !== pads.length) throw new Error("each pad can only be loaded once per change");
+    const twice = pads.find((p, i) => pads.indexOf(p) !== i);
+    if (twice !== undefined) throw new Error(`pad ${padLabel(twice)} is listed twice`);
     const keys = items.flatMap((i) => [fileKey(smpPath(project1, i.pad)), padKey(project1, i.pad)]);
     const r = await this.change(label ?? `load ${items.length} sounds onto ${items.map((i) => padLabel(i.pad)).join(", ")} in project ${project1}`, keys, async () => {
       const c = this.requireClient();
@@ -582,7 +592,7 @@ export class LiveSession {
 
   async undo(steps = 1) {
     await this.ensure();
-    const r = await this.history.undo(steps);
+    const r = await this.history.undo(steps).finally(() => this.persist());
     if (r.length) this.events.push({ type: "agent", action: "undo", detail: r.map((x) => ({ id: x.id, label: x.label })) });
     if (this.project) await this.refreshProject(this.project.project);
     return r;
@@ -590,7 +600,7 @@ export class LiveSession {
 
   async redo(steps = 1) {
     await this.ensure();
-    const r = await this.history.redo(steps);
+    const r = await this.history.redo(steps).finally(() => this.persist());
     if (r.length) this.events.push({ type: "agent", action: "redo", detail: r.map((x) => ({ id: x.id, label: x.label })) });
     if (this.project) await this.refreshProject(this.project.project);
     return r;

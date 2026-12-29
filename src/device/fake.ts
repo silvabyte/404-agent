@@ -17,6 +17,8 @@ import { decodeSettings, encodeSettingsReply, ID_BANK_PROTECT, ID_BANK_TEMPO, ID
 import { projectDir } from "../formats/pads";
 import { buildPattern, serializePattern } from "../formats/pattern";
 import { buildSmpHeader } from "../formats/smp";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { Transport } from "./transport";
 import type { MidiPort } from "../midi/io";
 
@@ -58,6 +60,44 @@ export class FakeSp404 {
 
   constructor(private opts: FakeOptions = {}) {
     if (opts.seed !== false) seedDemo(this, !!opts.doomos);
+  }
+
+  // ---- keeping the simulated unit between runs ----
+
+  /** Save the whole simulated unit to a folder (files as files, plus unit.json), so `--fake` keeps its state. */
+  saveTo(dir: string): void {
+    this.saveLive();
+    const tmp = `${dir}.saving-${process.pid}`;
+    rmSync(tmp, { recursive: true, force: true });
+    mkdirSync(join(tmp, "files"), { recursive: true });
+    for (const [k, v] of this.files) {
+      const p = join(tmp, "files", k.replace(":", "/"));
+      mkdirSync(dirname(p), { recursive: true });
+      writeFileSync(p, v);
+    }
+    writeFileSync(join(tmp, "unit.json"), JSON.stringify({ dirs: [...this.dirs], status: { ...this.status, position: null } }, null, 1) + "\n");
+    rmSync(dir, { recursive: true, force: true });
+    renameSync(tmp, dir);
+  }
+
+  /** A simulated unit saved with saveTo, or null if there isn't one. */
+  static loadFrom(dir: string, opts: FakeOptions = {}): FakeSp404 | null {
+    const meta = join(dir, "unit.json");
+    if (!existsSync(meta)) return null;
+    const unit = new FakeSp404({ ...opts, seed: false });
+    const m = JSON.parse(readFileSync(meta, "utf8")) as { dirs: string[]; status: DeviceStatus };
+    unit.dirs = new Set(m.dirs);
+    unit.status = { ...unit.status, ...m.status, position: null };
+    const root = join(dir, "files");
+    const walk = (rel: string) => {
+      for (const e of readdirSync(join(root, rel), { withFileTypes: true })) {
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) walk(r);
+        else unit.putFile(r.replace("/", ":"), new Uint8Array(readFileSync(join(root, r))));
+      }
+    };
+    if (existsSync(root)) walk("");
+    return unit;
   }
 
   // ---- filesystem helpers ----

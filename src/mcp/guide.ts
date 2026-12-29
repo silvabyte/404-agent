@@ -51,6 +51,7 @@ export function guide(firmware: FirmwareMode): string {
 - compare_playing lines the target loop up with what the person played and scores it. Tell it the bpm you demonstrated at.
 - To hear a take, pass listenSeconds to compare_playing, analyze_playing or capture_playing: it waits while the person plays, then measures. events with listenMs returns everything heard in that time.
 - Hits are matched to the nearest 16th, so swing shows up as late off-beats.
+- Without MIDI clock, timing is against the person's own average: it shows parts ahead of or behind each other, not a whole take that leans early or late.
 
 ## Changes
 - Each change is saved before and after. If the person changed something by hand, that's saved first, so undo never loses their work.

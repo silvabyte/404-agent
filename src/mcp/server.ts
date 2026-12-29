@@ -20,7 +20,7 @@ import type { LiveSession, MidiOut } from "../live/session";
 import { guide, INSTRUCTIONS } from "./guide";
 import { decodeAudio, encodeWav, ffmpegToWav, frames as pcmFrames, parseWav, peakDb, smpToPcm, type Pcm } from "../audio/pcm";
 import { renderSynth, type SynthSpec } from "../audio/synth";
-import { BUS_FX, CHROMATIC, GROOVES, HUMANIZE, PAD_PARAMS, PLAY_MODES, type PadEdit } from "../formats/padblock";
+import { BUS_FX, CHROMATIC, GROOVES, HUMANIZE, PLAY_MODES, type PadEdit } from "../formats/padblock";
 import { BANKS } from "../formats/pads";
 import { FX_TARGETS, type FxTarget } from "../history/unit";
 import { smpPath } from "../history/keys";
@@ -68,7 +68,8 @@ const StepNote = z.object({
 });
 const Bars = z.number().int().min(1).max(64).describe("Pattern length in bars (4/4)");
 const Project = z.number().int().min(1).max(16).optional().describe("Project 1-16 (default: the unit's current project)");
-const Listen = z.number().min(1).max(60).optional().describe("Wait this long first, while the person plays; the window defaults to this");
+// Waits stay under 50 s: MCP SDK clients time requests out at 60 s by default.
+const Listen = z.number().min(1).max(50).optional().describe("Wait this long first, while the person plays; the window defaults to this");
 const listen = (s?: number) => (s ? Bun.sleep(s * 1000) : Promise.resolve());
 const EVENT_TYPES = ["pad", "midi", "transport", "selection", "agent", "device-error", "connection"] as const;
 
@@ -149,8 +150,8 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       "Pass the returned cursor as `since` to get only new events. waitMs returns at the next event; listenMs collects everything for that long.",
     inputSchema: z.object({
       since: z.number().int().min(0).optional().describe("Return events with seq greater than this (the cursor from the last call)"),
-      waitMs: z.number().int().min(0).max(60000).optional().describe("Long-poll: wait up to this long for a new event (default 0)"),
-      listenMs: z.number().int().min(1).max(60000).optional().describe("Or: collect all events for this long, e.g. while the person plays a take"),
+      waitMs: z.number().int().min(0).max(50000).optional().describe("Long-poll: wait up to this long for a new event (default 0)"),
+      listenMs: z.number().int().min(1).max(50000).optional().describe("Or: collect all events for this long, e.g. while the person plays a take"),
       types: z.array(z.enum(EVENT_TYPES)).optional().describe("Only these event types"),
       limit: z.number().int().min(1).max(2000).optional().describe("At most this many (the newest), default 200"),
     }),
@@ -490,10 +491,10 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
     bpm: z.number().min(40).max(200).optional().describe("The sample's own tempo"),
     timeStretch: z.number().min(50).max(150).optional().describe("Percent"),
     balance: z.number().int().min(13).max(115).optional().describe("Pan: 13 left, 64 centre, 115 right"),
-    muteGroup: z.number().int().min(0).max(10).optional(),
-    padLink: z.number().int().min(0).max(10).optional(),
+    muteGroup: z.number().int().min(0).max(10).optional().describe("0 off"),
+    padLink: z.number().int().min(0).max(10).optional().describe("0 off"),
     busFx: z.enum(BUS_FX).optional().describe("Which bus effect the pad goes through"),
-    roll: z.number().int().min(0).max(10).optional(),
+    roll: z.number().int().min(0).max(10).optional().describe("Roll rate index, 0 off (2 = 1/4)"),
     attack: z.number().int().min(0).max(127).optional(),
     hold: z.number().int().min(1).max(100).optional(),
     release: z.number().int().min(0).max(127).optional(),
@@ -532,29 +533,30 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   const AUDIO_EXT = /\.(wav|wave|aif|aiff|flac|mp3|ogg|m4a|aac|opus)$/i;
 
+  // Settings that make sense for every pad in a kit: not a name, and not points in frames (files differ in length).
+  const KitSettings = PadSettings.omit({ name: true, start: true, end: true, loopTop: true, chops: true }).strict();
+
   server.registerTool("load_kit", {
     title: "Put several sounds on pads",
     description:
-      "Load several sounds onto pads as one change (one undo puts them all back): a list of pads, or every audio file in a local folder (sorted by name) onto pads from startPad on.",
+      "Load several sounds onto pads as one change (one undo puts them all back): a list of pads, or every audio file in a local folder (sorted by name) onto pads from startPad on. Fine-tune pads afterwards with set_pad.",
     inputSchema: z.object({
       project: Project,
       pads: z.array(z.object({
         pad: PadLabel,
         file: z.string().optional(),
         synth: Synth.optional(),
-        filters: z.string().max(2000).optional(),
         name: z.string().max(23).optional(),
         bpm: z.number().min(40).max(200).optional(),
-        settings: PadSettings.optional(),
       })).max(160).optional(),
       folder: z.string().optional().describe("Or: a local folder of audio files"),
       startPad: PadLabel.optional().describe("With folder: the first pad, default A1"),
-      settings: PadSettings.optional().describe("With folder: settings for every pad"),
+      settings: KitSettings.optional().describe("Settings for every pad"),
     }),
     annotations: W,
   }, guarded(session, async (a) => {
     const proj = await currentProject(a.project);
-    type Item = { pad: string; file?: string; synth?: SynthSpec; filters?: string; name?: string; bpm?: number; settings?: z.infer<typeof PadSettings> };
+    type Item = { pad: string; file?: string; synth?: SynthSpec; name?: string; bpm?: number };
     let list: Item[];
     if (a.pads?.length) list = a.pads as Item[];
     else if (a.folder) {
@@ -563,13 +565,20 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       if (!files.length) return fail(`no audio files in ${a.folder}`);
       const first = parsePadLabel(a.startPad ?? "A1");
       if (first + files.length > 160) return fail(`${files.length} files from ${padLabel(first)} would run past J16`);
-      list = files.map((f, i) => ({ pad: padLabel(first + i), file: join(a.folder!, f), settings: a.settings }));
+      list = files.map((f, i) => ({ pad: padLabel(first + i), file: join(a.folder!, f) }));
     } else return fail("give pads or folder");
+    // Check pads before decoding any audio.
+    const seen = new Set<number>();
+    for (const it of list) {
+      const i = padIndex(it.pad);
+      if (seen.has(i)) return fail(`pad ${padLabel(i)} is listed twice`);
+      seen.add(i);
+    }
     const items = list.map((it) => {
       const { pcm, source } = sourceAudio(it);
       if (pcmFrames(pcm) < 480) throw new Error(`${it.pad.toUpperCase()}: that sound is under 10 ms; the unit rejects very short samples`);
       const name = it.name ?? (it.file ? basename(it.file).replace(/\.[^.]+$/, "") : "SYNTH");
-      return { pad: padIndex(it.pad), pcm, name: name.slice(0, 23), bpm: it.bpm, edit: it.settings as PadEdit | undefined, source };
+      return { pad: padIndex(it.pad), pcm, name: name.slice(0, 23), bpm: it.bpm, edit: a.settings as PadEdit | undefined, source };
     });
     const r = await session.loadSamples(proj, items);
     return ok({ project: proj, loaded: r.pads.map((p) => ({ pad: p.pad, name: (p.settings as { name?: string }).name, seconds: p.seconds })), ...changed(r) });
@@ -612,7 +621,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
   server.registerTool("chop_pad", {
     title: "Chop a pad's sample",
     description:
-      "Set a pad's chop points: equal slices, or slices at the loudest transients (gaps are split evenly). Works between the pad's start and end points. Undoable.",
+      "Set a pad's chop points: equal slices, or each cut snapped to the loudest transient near its even division. Works between the pad's start and end points. Undoable.",
     inputSchema: z.object({
       pad: PadLabel,
       slices: z.number().int().min(2).max(16).describe("How many slices"),
@@ -637,7 +646,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
       mode: how,
       chops: chop.points,
       seconds: chop.points.map((f) => Math.round((f / 48000) * 1000) / 1000),
-      ...(chop.filled ? { note: `found ${slices - chop.filled} transient(s) for ${slices} slices; split the longest gaps for the rest` } : {}),
+      ...(chop.filled ? { note: `${chop.filled} of ${slices - 1} cuts had no transient nearby and sit on even divisions` } : {}),
       ...changed(r),
     });
   }));
@@ -653,7 +662,7 @@ export function createServer(session: LiveSession, opts: ServerOptions): McpServ
 
   server.registerTool("set_pad", {
     title: "Change a pad's settings",
-    description: `Change any of a pad's settings (only the ones you give). Undoable. Ranges: ${Object.entries(PAD_PARAMS).map(([k, p]) => `${k} ${p.doc}`).join("; ")}.`,
+    description: "Change any of a pad's settings (only the ones you give). read_pad shows them all. Undoable.",
     inputSchema: z.object({ pad: PadLabel, project: Project, settings: PadSettings }),
     annotations: W,
   }, guarded(session, async ({ pad, project, settings }) => {

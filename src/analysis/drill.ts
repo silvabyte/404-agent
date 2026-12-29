@@ -19,8 +19,12 @@ export interface DrillReport {
   /** The target step the first hit landed on. */
   startedAtStep: number;
   score: { percent: number; expected: number; hit: number; missed: number; extra: number };
-  /** Hit notes only; negative = early. */
-  timing: { meanOffsetMs: number; spreadMs: number } | null;
+  /**
+   * Hit notes only; negative = early. Without MIDI clock the grid is fitted to the playing itself,
+   * so offsets are against the person's own average: they show parts ahead of or behind each other,
+   * and spread, but not whether the whole take leaned early or late (meanOffsetMs is left out).
+   */
+  timing: { against: "MIDI clock" | "your own average"; meanOffsetMs?: number; spreadMs: number } | null;
   perPad: Array<{ pad: string; name: string; expected: number; hit: number; missed: number; extra: number; meanOffsetMs: number | null }>;
   mostMissed: Array<{ step: number; pad: string; missed: number; of: number }>;
   extras: Array<{ step: number; pad: string; count: number }>;
@@ -110,7 +114,9 @@ export function compareToTarget(hits: PadHit[], target: Target, bpm: number, opt
     loops: r1((to - from + 1) / L),
     startedAtStep: mod(abs[0]!.step),
     score: { percent: Math.round((100 * hit) / Math.max(1, expected + extraHits.length)), expected, hit, missed: expected - hit, extra: extraHits.length },
-    timing: devs.length ? { meanOffsetMs: r1(mean), spreadMs: r1(Math.sqrt(avg(devs.map((d) => (d - mean) ** 2)))) } : null,
+    timing: devs.length
+      ? { against: opts.phaseMs === undefined ? "your own average" : "MIDI clock", ...(opts.phaseMs === undefined ? {} : { meanOffsetMs: r1(mean) }), spreadMs: r1(Math.sqrt(avg(devs.map((d) => (d - mean) ** 2)))) }
+      : null,
     perPad,
     mostMissed: cellList.filter((c) => c.expected > c.hit).sort((a, b) => b.expected - b.hit - (a.expected - a.hit) || a.step - b.step).slice(0, 5)
       .map((c) => ({ step: c.step, pad: padLabel(c.pad), missed: c.expected - c.hit, of: c.expected })),

@@ -204,8 +204,12 @@ export interface GrooveReport {
   hits: number;
   spanSeconds: number;
   tempo: { bpm: number; source: TempoSource } | null;
-  /** Offsets are against a 16th grid (swing-aware); negative = ahead of the grid. */
+  /**
+   * Offsets are against a 16th grid (swing-aware); negative = ahead of the grid. Without MIDI clock
+   * the grid is fitted to the playing, so they compare parts with each other, not with a click.
+   */
   timing: {
+    against: "MIDI clock" | "your own average";
     meanOffsetMs: number;
     spreadMs: number;
     swingPercent: number | null;
@@ -258,6 +262,7 @@ export function grooveReport(hits: PadHit[], opts: { padNames?: string[]; bpm?: 
     spanSeconds: hits.length ? r1((hits.at(-1)!.t - hits[0]!.t) / 1000) : 0,
     tempo,
     timing: t && {
+      against: tempo?.source === "clock" ? "MIDI clock" : "your own average",
       meanOffsetMs: r1(t.meanOffsetMs),
       spreadMs: r1(t.jitterMs),
       swingPercent: t.swingPercent,

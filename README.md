@@ -53,7 +53,7 @@ Ready-made first messages: `jam`, `coach`, `practice`, `teach` and `produce`. In
 Every change is saved to a local git repo before and after, so you can undo it, even after a restart.
 
 - Ask the agent to undo or redo, or run `404-agent undo [N]`, `404-agent redo [N]` or `404-agent changes`.
-- The history lives in `~/.404-agent/history` (`sim-history` for the simulated unit).
+- The history lives in `~/.404-agent/history`. The simulated unit keeps its own state and history in `~/.404-agent/sim-*`; `404-agent sim-reset` starts it over.
 - Changes you make on the unit by hand are saved the next time 404-agent touches that state.
 - Effects: undo can only restore values the agent set. The unit can't report its effect settings.
 
@@ -112,6 +112,7 @@ Run `bun link` to get `404-agent` on your PATH, or use `bun src/cli.ts`. Add `--
 404-agent show --pattern A1   # print a pattern as a step grid
 404-agent ls                  # browse the unit's files (SD: for the card)
 404-agent config set firmware doomos   # save a setting
+404-agent sim-reset           # start the simulated unit over
 ```
 
 Files go to `~/.404-agent/` (set `SP404_AGENT_HOME` to change it).

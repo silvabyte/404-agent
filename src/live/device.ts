@@ -22,6 +22,8 @@ export interface DeviceOptions {
   serial?: "required" | "optional" | "off";
   /** Diagnostics (stderr; never stdout, which carries MCP traffic). */
   log?: (msg: string) => void;
+  /** With fake: keep the simulated unit in this folder between runs. */
+  fakeStateDir?: string;
 }
 
 export class DeviceUnavailable extends Error {}
@@ -31,6 +33,8 @@ export interface Device {
   fake: FakeSp404 | null;
   firmware: FirmwareMode;
   serialPath: string | null;
+  /** Save the simulated unit, if it's kept between runs (no-op for a real unit). */
+  persist(): void;
   close(): Promise<void>;
 }
 
@@ -45,7 +49,8 @@ export async function openDevice(o: DeviceOptions, fake?: FakeSp404): Promise<De
   let transport: Transport | undefined;
   let serialPath: string | null = null;
   if (o.fake) {
-    fake ??= new FakeSp404({ doomos: o.firmware === "doomos", midiMap: o.midiMap });
+    const fo = { doomos: o.firmware === "doomos", midiMap: o.midiMap };
+    fake ??= (o.fakeStateDir ? FakeSp404.loadFrom(o.fakeStateDir, fo) : null) ?? new FakeSp404(fo);
     if (mode !== "off") { transport = fake.connect(); serialPath = "(simulated)"; }
   } else if (mode !== "off") {
     if (!hardwareSupported()) {
@@ -72,7 +77,8 @@ export async function openDevice(o: DeviceOptions, fake?: FakeSp404): Promise<De
   }
   const client = transport ? new Sp404Client(transport, { closeDelayMs: o.fake ? 0 : 3000, settleMs: o.fake ? 0 : 150 }) : null;
   const firmware = await resolveFirmware(o.firmware, client);
-  return { client, fake: fake ?? null, firmware, serialPath, close: async () => { await client?.close(); } };
+  const persist = () => { if (fake && o.fakeStateDir) fake.saveTo(o.fakeStateDir); };
+  return { client, fake: fake ?? null, firmware, serialPath, persist, close: async () => { persist(); await client?.close(); } };
 }
 
 /** Explicit setting wins. "auto" looks for non-stock data in the current project; it can't prove stock. */
