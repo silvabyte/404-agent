@@ -1,0 +1,12 @@
+#!/bin/sh
+# Removes Claude's attribution lines from the commit message (see AGENTS.md).
+# Turn on with: git config core.hooksPath .githooks
+set -e
+pattern='^[[:space:]]*(co-authored-by:.*[<@.]anthropic\.com>?|claude-session:.*|(🤖 *)?generated with \[?claude code.*)[[:space:]]*$'
+if grep -qiE "$pattern" "$1"; then
+  tmp=$(mktemp)
+  grep -viE "$pattern" "$1" > "$tmp" || true
+  git stripspace < "$tmp" > "$1"
+  rm -f "$tmp"
+  echo "commit-msg: removed Claude attribution (see AGENTS.md)" >&2
+fi
