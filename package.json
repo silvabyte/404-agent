@@ -1,6 +1,6 @@
 {
   "name": "404-agent",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "description": "Connect Claude Code (or any MCP client) to a Roland SP-404MKII over USB, with undo. Works with stock 5.52 and DOOM OS.",
   "license": "MIT",
