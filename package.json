@@ -1,6 +1,6 @@
 {
   "name": "404-agent",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "private": true,
   "description": "An AI production assistant for the Roland SP-404MKII: Claude Code, Claude Desktop, OpenCode or another MCP client edits the unit, and every change can be undone. Works with stock 5.52 and DOOM OS.",
   "license": "MIT",

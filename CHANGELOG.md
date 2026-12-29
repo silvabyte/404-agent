@@ -9,6 +9,8 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.5.0 (2026-12-29)
+
 ### Hosted server
 - **Connect an agent from anywhere.** `404-agent setup claude` now uses the server at https://mcp.404agent.dev. It passes each request to the computer your 404 is plugged into.
 - **No sign-up.** Your account is made the first time you connect. Each agent gets its own key: see them with `404-agent account`, remove one with `404-agent account remove NAME`.
@@ -21,6 +23,22 @@ line to a commit message to choose the bump; the default is a patch.
 
 ### Install
 - One command: `curl -fsSL https://404agent.dev/install.sh | sh`. Run it again to update.
+
+<details><summary>Commits</summary>
+
+### Server
+- Hosted MCP server with automatic accounts, a link to the 404's computer, and usage stats ([0146f56](https://github.com/silvabyte/404-agent/commit/0146f5614db80dfaaf2b063689e997a28bdb36a5))
+- Close the ways an agent's key could reach past the 404 ([471432f](https://github.com/silvabyte/404-agent/commit/471432f3dd0854c41c1c8bab688fb730e7e98b00))
+
+### Changes
+- Hosted server by default, install script, self-host docs, one app name in the stats ([8add6e8](https://github.com/silvabyte/404-agent/commit/8add6e8ec2abe99f48876128a3d9a8e366293dca))
+
+### Listening
+- No extra progress message when a timer fires early ([b0d0f83](https://github.com/silvabyte/404-agent/commit/b0d0f8385ecdce2ee305bfde50df521b50811be8))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.4.2...v0.5.0
 
 ## 0.4.2 (2026-12-29)
 
