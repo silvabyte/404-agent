@@ -80,6 +80,14 @@ export class FakeSp404 {
     renameSync(tmp, dir);
   }
 
+  /** Take over another simulated unit's storage and selection (what another process saved). */
+  adopt(other: FakeSp404): void {
+    this.files = other.files;
+    this.dirs = other.dirs;
+    this.status = { ...other.status, position: null };
+    this.live = null;
+  }
+
   /** A simulated unit saved with saveTo, or null if there isn't one. */
   static loadFrom(dir: string, opts: FakeOptions = {}): FakeSp404 | null {
     const meta = join(dir, "unit.json");

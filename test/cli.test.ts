@@ -148,6 +148,29 @@ describe("cli --fake", () => {
     expect(ch.out).toContain("#1  set level on pad A1 in project 1");
   }, 20000);
 
+  test("a running MCP server and a call in another process share one simulated unit", async () => {
+    const h = mkdtempSync(join(tmpdir(), "404-agent-share-"));
+    const transport = new StdioClientTransport({ command: "bun", args: [CLI, "mcp", "--fake"], env: { ...(process.env as Record<string, string>), SP404_AGENT_HOME: h }, stderr: "pipe" });
+    const client = new Client({ name: "cli-test", version: "0" });
+    await client.connect(transport);
+    const tool = async (name: string, args: Record<string, unknown>) => JSON.parse(((await client.callTool({ name, arguments: args })) as { content: Array<{ text: string }> }).content[0]!.text);
+    try {
+      await tool("set_pad", { pad: "A1", settings: { level: 40 } });
+      // Another process changes a different pad; the server sees it and keeps it.
+      expect(run(["call", "set_pad", '{"pad":"A2","settings":{"level":41}}', "--fake"], h).code).toBe(0);
+      expect((await tool("read_pad", { pad: "A2" })).level).toBe(41);
+      await tool("set_pad", { pad: "A3", settings: { level: 42 } });
+    } finally {
+      await client.close();
+    }
+    const level = (pad: string) => JSON.parse(run(["call", "read_pad", JSON.stringify({ pad }), "--fake"], h).out).level;
+    expect([level("A1"), level("A2"), level("A3")]).toEqual([40, 41, 42]);
+    // Undo across both processes walks back in order.
+    expect(run(["undo", "--fake"], h).out).toContain("undid #3");
+    expect(level("A3")).not.toBe(42);
+    expect(level("A2")).toBe(41);
+  }, 30000);
+
   test("undo/redo from the CLI", () => {
     const h = mkdtempSync(join(tmpdir(), "404-agent-undo-"));
     expect(run(["undo", "--fake"], h).out).toContain("nothing to undo");

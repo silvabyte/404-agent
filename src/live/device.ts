@@ -1,6 +1,8 @@
 /**
  * Opening the unit: the USB serial link (file API + status) and the USB MIDI port. Shared by the CLI and the MCP server. `fake` swaps in the simulated unit.
  */
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import { Sp404Client } from "../device/client";
 import { FakeSp404 } from "../device/fake";
 import { unknownProjectEntries } from "../device/firmware";
@@ -35,6 +37,11 @@ export interface Device {
   serialPath: string | null;
   /** Save the simulated unit, if it's kept between runs (no-op for a real unit). */
   persist(): void;
+  /**
+   * Pick up the simulated unit as another process last saved it (an MCP server and a `call` side
+   * by side), like a real unit, which has one state whoever talks to it. No-op for a real unit.
+   */
+  refresh(): void;
   close(): Promise<void>;
 }
 
@@ -77,8 +84,19 @@ export async function openDevice(o: DeviceOptions, fake?: FakeSp404): Promise<De
   }
   const client = transport ? new Sp404Client(transport, { closeDelayMs: o.fake ? 0 : 3000, settleMs: o.fake ? 0 : 150 }) : null;
   const firmware = await resolveFirmware(o.firmware, client);
-  const persist = () => { if (fake && o.fakeStateDir) fake.saveTo(o.fakeStateDir); };
-  return { client, fake: fake ?? null, firmware, serialPath, persist, close: async () => { persist(); await client?.close(); } };
+  const dir = fake && o.fakeStateDir;
+  const stamp = () => { try { const st = statSync(join(dir as string, "unit.json")); return `${st.mtimeMs}:${st.ino}`; } catch { return ""; } };
+  let seen = dir ? stamp() : "";
+  const persist = () => { if (dir) { fake!.saveTo(dir); seen = stamp(); } };
+  const refresh = () => {
+    if (!dir) return;
+    const now = stamp();
+    if (!now || now === seen) return;
+    const saved = FakeSp404.loadFrom(dir, { doomos: o.firmware === "doomos", midiMap: o.midiMap });
+    if (saved) fake!.adopt(saved);
+    seen = now;
+  };
+  return { client, fake: fake ?? null, firmware, serialPath, persist, refresh, close: async () => { refresh(); persist(); await client?.close(); } };
 }
 
 /** Explicit setting wins. "auto" looks for non-stock data in the current project; it can't prove stock. */

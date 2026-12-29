@@ -54,7 +54,7 @@ Ready-made first messages: `jam`, `coach`, `practice`, `teach` and `produce`. In
 Every change is saved to a local git repo before and after, so you can undo it, even after a restart.
 
 - Ask the agent to undo or redo, or run `404-agent undo [N]`, `404-agent redo [N]` or `404-agent changes`.
-- The history lives in `~/.404-agent/history`. The simulated unit keeps its own state and history in `~/.404-agent/sim-*`; `404-agent sim-reset` starts it over.
+- The history lives in `~/.404-agent/history`. The simulated unit keeps its own state and history in `~/.404-agent/sim-*`; `404-agent sim-reset` starts it over. An agent and `404-agent call` running side by side share it, like a real unit.
 - Changes you make on the unit by hand are saved the next time 404-agent touches that state.
 - Effects: undo can only restore values the agent set. The unit can't report its effect settings.
 

@@ -218,6 +218,7 @@ export class LiveSession {
 
   /** Reconnect if something is missing (unit plugged in later), at most every 2 s. */
   async ensure(): Promise<void> {
+    this.refreshSimulated();
     if (this.client && this.midi) return;
     if (Date.now() - this.lastAttempt < 2000) return this.connecting ?? undefined;
     await this.connect();
@@ -433,6 +434,15 @@ export class LiveSession {
   private async sendCc(channel: number, controller: number, value: number): Promise<void> {
     await this.ensure();
     this.requireMidi().send(encodeMidi({ type: "cc", channel, controller, value }));
+  }
+
+  /** Pick up what another --fake process saved. Never fails a call. */
+  private refreshSimulated() {
+    try {
+      this.device?.refresh();
+    } catch (e) {
+      this.opts.log?.(`(could not reload the simulated unit: ${(e as Error).message})`);
+    }
   }
 
   /** Save the simulated unit if it's kept between runs. Never fails a change. */
