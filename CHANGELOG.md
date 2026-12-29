@@ -9,7 +9,18 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.5.2 (2026-12-29)
+
 - A new computer signs up correctly even if the hosted server is updated at that moment.
+
+<details><summary>Commits</summary>
+
+### Server
+- A sign-up survives a lost reply during a deploy ([f4d4a48](https://github.com/silvabyte/404-agent/commit/f4d4a48c70c84ad3c13d3d5f5718ddac6a19eea7))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.5.1...v0.5.2
 
 ## 0.5.1 (2026-12-29)
 
