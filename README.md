@@ -1,8 +1,10 @@
 # 404-agent
 
-Connect Claude Code, OpenCode or any MCP client to a **Roland SP-404MKII** over USB. Your agent can then watch you play, drill you, play the unit, make and chop sounds, and change anything on it. Every change can be undone.
+An AI production assistant for the **Roland SP-404MKII**. Ask for a sound, a chop, a pattern or an effect, and it happens on the unit.
 
-Works with stock firmware 5.52 and with DOOM OS. Runs on Linux (Arch first).
+Use Claude Code, Claude Desktop, OpenCode or another AI agent. Every change is saved, so you can undo anything.
+
+Works with stock firmware 5.52 and with DOOM OS. Runs on Linux, with the 404 plugged in over USB-C.
 
 ## Try it without a 404
 
@@ -38,16 +40,15 @@ If you added `sp404` with `--allow-writes` before, remove it (`claude mcp remove
 
 ## What to ask
 
-- "Watch me play and tell me if I'm rushing."
-- "Drill me on pattern A1 and score each take."
-- "Count me in with the rim on A4 and tell me if I'm early or late."
 - "Make a dusty 808 kick on A5 and tune it down two semitones."
 - "Chop the loop on B1 at the hits into 8 and put SX Reverb on bus 3."
 - "Load every sample in ~/kits/dusty onto bank C."
 - "Write a half-time variation of pattern A1 and play it."
 - "That was worse. Undo it."
+- "Watch me play and tell me if I'm rushing."
+- "Drill me on pattern A1 and score each take."
 
-Ready-made first messages: `jam`, `coach`, `practice`, `teach` and `produce`. In Claude Code type `/mcp__sp404__jam`; in OpenCode, `/sp404:jam`. Add a focus after it, e.g. `/sp404:teach ghost notes`.
+Ready-made first messages: `produce`, `jam`, `teach`, `practice` and `coach`. In Claude Code type `/mcp__sp404__jam`; in OpenCode, `/sp404:jam`. Add a focus after it, e.g. `/sp404:teach ghost notes`.
 
 ## Undo
 
@@ -66,15 +67,7 @@ Every change is saved to a local git repo before and after, so you can undo it, 
 
 Use `--firmware doomos`. Pad hits, playing, reading and backups work the same as on stock.
 
-DOOM OS keeps its own data for each project. Snapshots keep that data as is. Nobody has tested how DOOM OS reacts when a pattern is changed outside it, so the agent checks with you after writing one. If something looks wrong, undo.
-
-## Not yet tested on a real unit
-
-All of this has run against the simulated unit only. If the real unit reports an error, the tool says so, and you can undo.
-
-- Loading samples, pad edits (truncate, normalize, move, chop points) and effect changes. Effect numbers come from Roland's manual.
-- Writing a pattern made from scratch
-- MIDI clock from the unit, MIDI mode B, and pad hits while you're in the DOOM OS screens
+DOOM OS keeps its own data for each project. Snapshots keep that data as is. After writing a pattern, the agent checks with you that DOOM OS shows it right. If something looks wrong, undo.
 
 ## Troubleshooting
 
@@ -132,9 +125,9 @@ echo '{"seconds":8}' | 404-agent call analyze_playing -
 
 `call` prints the result and exits 1 if the tool failed. Add `--json` for the raw MCP result. `play_pattern` plays to the end before `call` exits (Ctrl-C stops it), and long listens show a countdown on the terminal.
 
-## Other MCP clients
+## Claude Desktop and other apps
 
-`404-agent setup json` prints the usual `mcpServers` block. In OpenCode, tools show up as `sp404_<tool>` and the guide is the `sp404://guide` resource.
+`404-agent setup json` prints the settings to paste into your app's MCP config. In OpenCode, tools show up as `sp404_<tool>` and the guide is the `sp404://guide` resource.
 
 ## Development
 
