@@ -15,6 +15,7 @@ pre{background:var(--bg2);border:1px solid var(--line);padding:12px;overflow-x:a
 button{font:inherit;font-weight:600;background:var(--acc);color:#0a0a0a;border:0;padding:12px 22px;cursor:pointer;margin:8px 0 20px}
 input{font:inherit;width:100%;background:var(--bg2);color:var(--fg);border:1px solid var(--line);padding:10px}
 label{display:block;margin:20px 0 6px}:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.answer{font-size:32px}details{border-top:1px solid var(--line);padding:12px 0}details:first-of-type{margin-top:40px}summary{cursor:pointer}details .scroll{margin-top:12px}
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:20px 0}
 .tile{background:var(--bg2);border:1px solid var(--line);padding:14px}.tile b{display:block;font-size:28px;line-height:1.2}.tile span{color:var(--dim);font-size:13px}
 .bars{position:relative;display:flex;align-items:flex-end;gap:2px;height:150px;border-bottom:1px solid var(--dim)}
@@ -28,7 +29,7 @@ label{display:block;margin:20px 0 6px}:focus-visible{outline:2px solid var(--acc
 th,td{text-align:right;padding:5px 12px 5px 0;border-bottom:1px solid var(--line);white-space:nowrap}
 th:first-child,td:first-child{text-align:left}th{color:var(--dim);font-weight:400}td{font-variant-numeric:tabular-nums}`;
 
-const page = (title: string, body: string, wide = false) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)}</title><style>${CSS}</style></head><body><main${wide ? ' class="wide"' : ""}>${body}</main></body></html>`;
+const page = (title: string, body: string, wide = false, after = "") => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)}</title><style>${CSS}</style></head><body><main${wide ? ' class="wide"' : ""}>${body}</main>${after}</body></html>`;
 
 export const homePage = (origin: string) => page("404-agent MCP server", `
 <h1>404-agent</h1>
@@ -60,19 +61,56 @@ const table = (head: string[], rows: Array<Array<string | number>>) => rows.leng
   ? `<div class="scroll"><table><tr>${head.map((h) => `<th scope="col">${esc(h)}</th>`).join("")}</tr>${rows.map((r) => `<tr>${r.map((c) => `<td>${esc(typeof c === "number" ? n(c) : c)}</td>`).join("")}</tr>`).join("")}</table></div>`
   : `<p class="dim">Nothing yet.</p>`;
 
+const dayTable = (days: Report["daily"]) => table(["Day", "New accounts", "Active accounts", "Connections", "Calls", "Errors"], [...days].reverse().filter((d) => d.newAccounts || d.connects || d.calls).map((d) => [d.day, d.newAccounts, d.activeAccounts, d.connects, d.calls, d.errors]));
+type Day = Report["daily"][number];
+const tile = (v: number, label: string) => `<div class="tile"><b>${n(v)}</b><span>${label}</span></div>`;
+const count = (v: number, one: string) => `${n(v)} ${one}${v === 1 ? "" : "s"}`;
+function bars(days: Day[], value: (d: Day) => number): string {
+  const max = Math.max(1, ...days.map(value));
+  return `<div class="bars">${days.map((d) => `<div class="bar" tabindex="0">${value(d) ? `<i style="height:${Math.max(1.5, (value(d) / max) * 100).toFixed(1)}%"></i>` : ""}<span class="tip">${d.day}: ${count(d.activeAccounts, "account")}, ${count(d.calls, "call")}</span></div>`).join("")}</div>
+<div class="axis"><span>${days[0]!.day}</span><span>${days.at(-1)!.day}</span></div>`;
+}
+
+function ago(ms: number): string {
+  const min = Math.floor(ms / 60_000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${count(min, "minute")} ago`;
+  return min < 48 * 60 ? `${count(Math.floor(min / 60), "hour")} ago` : `${count(Math.floor(min / 1440), "day")} ago`;
+}
+
+/** Swap in fresh numbers and leave open sections open. When the sign-in has run out, reload to sign in again. */
+const LIVE = `setInterval(async()=>{if(document.hidden)return;let r;try{r=await fetch(location.href,{redirect:"manual"})}catch{return}
+if(r.type==="opaqueredirect"||r.status===403)return location.reload();if(!r.ok)return;
+const next=new DOMParser().parseFromString(await r.text(),"text/html").querySelector("main"),now=document.querySelector("main");
+now.querySelectorAll("details").forEach((d,i)=>{const e=next.querySelectorAll("details")[i];if(e)e.open=d.open});now.replaceWith(next)},30000)`;
+
+/** The owner's page: is anybody using it? The answer comes first, the rest is folded away. */
+export function dashboardPage(r: Report, nonce: string): string {
+  const t = r.totals, week = r.daily.slice(-7), sum = (f: (d: Day) => number) => week.reduce((s, d) => s + f(d), 0);
+  const change = t.active7 - t.activeWeekBefore;
+  const more = change ? `${n(Math.abs(change))} ${change > 0 ? "more" : "fewer"} than the week before.` : "Same as the week before.";
+  return page("404-agent: is anyone using it?", `
+<h1 class="answer">${t.active7 ? `Yes. ${count(t.active7, "account")} used 404-agent this week.` : "No. Nobody used 404-agent this week."}</h1>
+<p>${more} ${t.lastCallAt ? `Last used ${ago(Date.parse(r.generatedAt) - t.lastCallAt)}.` : "Never used yet."}</p>
+<div class="tiles">${tile(sum((d) => d.newAccounts), "new accounts this week")}${tile(sum((d) => d.calls), "tool calls this week")}${tile(sum((d) => d.errors), "of those calls failed")}${tile(t.linked, "accounts with a 404 linked, all time")}</div>
+<h2>Accounts using it per day (highest: ${n(Math.max(...r.daily.map((d) => d.activeAccounts)))})</h2>
+${bars(r.daily, (d) => d.activeAccounts)}
+<details><summary>AI apps, 30 days</summary>${table(["App", "Accounts", "Connections", "Calls"], r.clients.map((c) => [c.client, c.accounts, c.connects, c.calls]))}</details>
+<details><summary>Tools, 30 days</summary>${table(["Tool", "Accounts", "Calls", "Errors", "Average ms"], r.tools.map((x) => [x.tool, x.accounts, x.calls, x.errors, x.avgMs]))}</details>
+<details><summary>Day by day</summary>${dayTable(r.daily)}</details>
+<p class="dim">Updated ${r.generatedAt.slice(11, 16)} UTC. Refreshes every 30 seconds. This week is the last 7 days.</p>`, true, `<script nonce="${esc(nonce)}">${LIVE}</script>`);
+}
+
 export function statsPage(r: Report): string {
-  const max = Math.max(1, ...r.daily.map((d) => d.calls));
   const t = r.totals;
-  const tile = (v: number, label: string) => `<div class="tile"><b>${n(v)}</b><span>${label}</span></div>`;
   return page("404-agent usage", `
 <h1>404-agent usage</h1>
 <p class="dim">Last ${r.daily.length} days, in UTC. <a href="?days=7">7</a> · <a href="?days=30">30</a> · <a href="?days=90">90</a></p>
 <div class="tiles">${tile(t.active7, "accounts active this week")}${tile(t.active30, "active in 30 days")}${tile(t.accounts, "accounts made")}${tile(t.linked, "linked a computer")}${tile(t.used, "used a tool")}${tile(t.calls, "tool calls, all time")}</div>
 <h2>Tool calls per day (highest: ${n(Math.max(...r.daily.map((d) => d.calls)))})</h2>
-<div class="bars">${r.daily.map((d) => `<div class="bar" tabindex="0">${d.calls ? `<i style="height:${Math.max(1.5, (d.calls / max) * 100).toFixed(1)}%"></i>` : ""}<span class="tip">${d.day}: ${n(d.calls)} calls, ${n(d.activeAccounts)} accounts</span></div>`).join("")}</div>
-<div class="axis"><span>${r.daily[0]!.day}</span><span>${r.daily.at(-1)!.day}</span></div>
+${bars(r.daily, (d) => d.calls)}
 <h2>AI apps</h2>${table(["App", "Accounts", "Connections", "Calls"], r.clients.map((c) => [c.client, c.accounts, c.connects, c.calls]))}
 <h2>Tools</h2>${table(["Tool", "Accounts", "Calls", "Errors", "Average ms"], r.tools.map((x) => [x.tool, x.accounts, x.calls, x.errors, x.avgMs]))}
 <h2>Accounts, latest first</h2>${table(["Account", "Made", "Linked", "Last used", "Version", "Calls"], r.accounts.map((a) => [a.id.slice(0, 8), day(a.createdAt), day(a.linkedAt), day(a.lastCallAt), a.version ?? "-", a.calls]))}
-<h2>Days</h2>${table(["Day", "New accounts", "Active accounts", "Connections", "Calls", "Errors"], [...r.daily].reverse().filter((d) => d.newAccounts || d.connects || d.calls).map((d) => [d.day, d.newAccounts, d.activeAccounts, d.connects, d.calls, d.errors]))}`, true);
+<h2>Days</h2>${dayTable(r.daily)}`, true);
 }
