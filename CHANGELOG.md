@@ -9,6 +9,8 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.5.5 (2026-12-30)
+
 - Move the 404 between computers and your agents follow it. Link each computer once: `404-agent account code` on one, `404-agent link CODE` on the other.
 - Agents that start `404-agent mcp` themselves follow it too, once you run `404-agent link` on their computer. With `--local` they stay on that computer's own USB, and `setup --local` now adds that.
 - Setup needs no logout or restart any more. `404-agent access` lets your user open the 404 at once, also over SSH. It asks for your password once, and setup runs it for you. It also keeps ModemManager off the port.
@@ -22,6 +24,18 @@ line to a commit message to choose the bump; the default is a patch.
 - Load samples and kits from the 404's SD card, and search it by name with `find_files`. `list_files` can go past 300 entries.
 - DOOM OS: agents know how to load its drum kits and what's on their pads. They ask once whether written patterns show up right, and remember your answer.
 - `doctor` no longer ends with `EBADF: bad file descriptor, close` (fixed in 0.5.4, and tested from now on). It also uses the port set with `--port`.
+
+<details><summary>Commits</summary>
+
+### Tests
+- A closed port is closed once ([876c71d](https://github.com/silvabyte/404-agent/commit/876c71db197342de3c9998c1eb7b90b8fbd46748))
+
+### Link
+- Agents follow the 404 between computers, and setup needs no logout ([d303cf9](https://github.com/silvabyte/404-agent/commit/d303cf9fae3aa43f7b23bd2deeeebfa45b4533fd))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.5.4...v0.5.5
 
 ## 0.5.4 (2026-12-30)
 
