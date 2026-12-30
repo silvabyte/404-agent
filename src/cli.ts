@@ -59,6 +59,8 @@ Your own server
   serve                  Run the server yourself (--port 4404, --host 127.0.0.1, --url https://...)
   config set server URL  Use it on this computer
   stats                  Show the server's usage (--days 30, --key KEY)
+  stats export           Print every row behind it, as JSON
+  stats forget app NAME  Delete an app's counts and print them (or: account ID)
 
 Scripts
   tools [NAME]           List the tools an agent gets, or show one tool's inputs
@@ -128,6 +130,8 @@ const { values: flags, positionals } = parseArgs({
 const config: Config = loadConfig();
 const firmwareSetting = (flags.firmware ?? process.env.SP404_FIRMWARE ?? config.firmware ?? "auto") as FirmwareMode | "auto";
 if (!["stock", "doomos", "auto", "unknown"].includes(firmwareSetting)) quit("--firmware must be stock, doomos or auto");
+// A simulated 404 is never somebody using theirs.
+if (flags.fake) process.env.SP404_AGENT_TEST = "1";
 const midiMode = (flags["midi-mode"] ?? config.midiMode ?? "A").toUpperCase();
 if (midiMode !== "A" && midiMode !== "B") quit("--midi-mode must be A or B");
 const midiMap: MidiMapOptions = { mode: midiMode as MidiMode };
@@ -639,14 +643,23 @@ const cmdServe = Effect.fnUntraced(function* (): Command {
   yield* Effect.never;
 });
 
-const cmdStats = Effect.fnUntraced(function* (): Command {
+const cmdStats = Effect.fnUntraced(function* (op?: string, kind?: string, name?: string): Command {
   const file = join(HOME, "stats-key");
   const key = flags.key ?? process.env.STATS_KEY ?? (existsSync(file) ? readFileSync(file, "utf8").trim() : null);
   if (!key) return yield* die(`stats need the server's stats key. Pass --key, or save it in ${file}`);
   const ask = <A>(f: (signal: AbortSignal) => Promise<A>) => Effect.tryPromise({ try: f, catch: (e) => new CliError({ message: messageOf(e) }) });
-  const r = yield* ask((signal) => fetch(`${server}/stats.json?days=${encodeURIComponent(flags.days ?? "30")}`, { headers: { authorization: `Basic ${btoa(`stats:${key}`)}` }, signal }));
-  if (!r.ok) return yield* die(r.status === 401 ? "that stats key is wrong" : `${server} answered ${r.status}`);
-  const s = (yield* ask(() => r.json())) as import("./server/directory").Report;
+  const get = Effect.fnUntraced(function* (path: string, method = "GET"): Command<unknown> {
+    const r = yield* ask((signal) => fetch(`${server}${path}`, { method, headers: { authorization: `Basic ${btoa(`stats:${key}`)}` }, signal }));
+    if (!r.ok) return yield* die(r.status === 401 ? "that stats key is wrong" : `${server} answered ${r.status}`);
+    return yield* ask(() => r.json());
+  });
+  if (op === "export") return console.log(JSON.stringify(yield* get("/stats/export"), null, 2));
+  if (op === "forget") {
+    if ((kind !== "app" && kind !== "account") || !name) return yield* die("forget takes app NAME or account ID");
+    return console.log(JSON.stringify(yield* get(`/stats.json?${new URLSearchParams({ [kind]: name })}`, "DELETE"), null, 2));
+  }
+  if (op) return yield* die("stats takes export or forget");
+  const s = (yield* get(`/stats.json?days=${encodeURIComponent(flags.days ?? "30")}`)) as import("./server/directory").Report;
   if (flags.json) return console.log(JSON.stringify(s, null, 2));
   const t = s.totals;
   console.log(`${server}, last ${s.daily.length} days\n`);
@@ -697,7 +710,7 @@ const commands: Record<string, () => Effect.Effect<number | void, Failure, Scope
   unlink: () => cmdUnlink,
   account: () => cmdAccount(rest[0], rest[1]),
   serve: cmdServe,
-  stats: cmdStats,
+  stats: () => cmdStats(...rest),
   "sim-reset": () => cmdSimReset,
 };
 

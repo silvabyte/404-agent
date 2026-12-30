@@ -63,7 +63,7 @@ for (const lose of ["request", "reply"] as const) {
   test(`a new computer signs up, adds an agent and joins another account when each ${lose} is lost once`, async () => {
     // A code is good once. If the reply with it is lost, the person is told it was used and gets another.
     const { url, directory } = server(lose, lose === "reply" ? ["takeCode"] : []);
-    const pc = () => new LocalAccount(url, join(tmp, `pc-${++n}`, "account.json"));
+    const pc = () => new LocalAccount(url, join(tmp, `pc-${++n}`, "account.json"), false);
     const a = pc(), b = pc();
     await run(a.ensure());
     await run(b.ensure());

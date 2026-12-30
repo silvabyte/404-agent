@@ -8,15 +8,17 @@ import { Effect, Fiber, Layer } from "effect";
 import { CATALOGUE, catalogue } from "../scripts/catalogue";
 import { LocalAccount } from "../src/link/account";
 import { Link } from "../src/link/link";
+import { marks } from "../src/link/mark";
 import { askRelease, listen } from "../src/link/release";
 import { unitFile } from "../src/link/service";
 import { Session } from "../src/live/session";
 import { remoteFiles } from "../src/mcp/files";
 import { localClient } from "../src/mcp/local";
 import { computerLayer, createServer } from "../src/mcp/server";
+import type { Rows } from "../src/server/directory";
 import { serve, type Host } from "../src/server/host";
 import { okRedirect, sameRedirect } from "../src/server/oauth";
-import { newKeyPair, sha256, sign, toBase64Url } from "../src/server/signing";
+import { bearerAccount, newKeyPair, sha256, sign, toBase64Url } from "../src/server/signing";
 import { open, run } from "./run";
 import { secondsAgo, until } from "./wait";
 
@@ -30,7 +32,8 @@ beforeAll(async () => { ({ value: srv, close: stop } = await open(serve({ port: 
 afterAll(async () => { await Promise.all(cleanup.map((c) => c().catch(() => {}))); await stop(); });
 
 let n = 0;
-const computer = () => new LocalAccount(srv.url, join(tmp, `pc-${++n}`, "account.json"));
+/** `counted`: somebody's, not a test's. */
+const computer = (o: { counted?: boolean } = {}) => new LocalAccount(srv.url, join(tmp, `pc-${++n}`, "account.json"), !o.counted);
 
 /** Run the link for a computer, on a simulated 404. */
 async function link(a: LocalAccount, o: { idleMs?: number } = {}) {
@@ -53,9 +56,9 @@ async function link(a: LocalAccount, o: { idleMs?: number } = {}) {
   return { link: l, session, ended, stop: opened.close };
 }
 
-async function agent(token: string, name = "test-app", url = srv.url) {
+async function agent(token: string, name = "test-app", url = srv.url, headers: Record<string, string> = {}) {
   const client = new Client({ name, version: "1" });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`${url}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${url}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}`, ...headers } } }));
   cleanup.push(() => client.close());
   const call = async (tool: string, args: Record<string, unknown> = {}, opts = {}) => {
     const r = (await client.callTool({ name: tool, arguments: args }, opts)) as { content: Array<{ text: string }>; isError?: boolean };
@@ -66,13 +69,13 @@ async function agent(token: string, name = "test-app", url = srv.url) {
 const report = async () => (await (await fetch(`${srv.url}/stats.json`, { headers: { authorization: `Basic ${btoa(`mat:${STATS}`)}` } })).json()) as import("../src/server/directory").Report;
 
 /** An app connecting with only the URL, as a browser would do it. */
-async function oauth(o: { cookie?: string; code?: string; app?: string } = {}) {
+async function oauth(o: { cookie?: string; code?: string; app?: string; headers?: Record<string, string> } = {}) {
   const redirect = "http://localhost:5555/callback";
   const reg = (await (await fetch(`${srv.url}/oauth/register`, { method: "POST", body: JSON.stringify({ client_name: o.app ?? "Claude", redirect_uris: [redirect] }) })).json()) as { client_id: string };
   const verifier = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = toBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
   const q = new URLSearchParams({ response_type: "code", client_id: reg.client_id, redirect_uri: redirect, code_challenge: challenge, code_challenge_method: "S256", state: "s1" });
-  const headers: Record<string, string> = o.cookie ? { cookie: o.cookie } : {};
+  const headers: Record<string, string> = { ...o.headers, ...(o.cookie ? { cookie: o.cookie } : {}) };
   const page = await (await fetch(`${srv.url}/oauth/authorize?${q}`, { headers })).text();
   if (o.code) q.set("code", o.code);
   const done = await fetch(`${srv.url}/oauth/authorize`, { method: "POST", body: q.toString(), headers: { ...headers, origin: srv.url }, redirect: "manual" });
@@ -350,7 +353,7 @@ describe("usage", () => {
     expect((await fetch(`${srv.url}/stats`)).status).toBe(401);
     expect((await fetch(`${srv.url}/stats`, { headers: { authorization: `Basic ${btoa("mat:wrong")}` } })).status).toBe(401);
     const before = await report();
-    const a = computer();
+    const a = computer({ counted: true });
     await run(a.ensure());
     const { link: l } = await link(a);
     const { call } = await agent(await run(a.agentKey("Claude Code")), "Counted App");
@@ -377,6 +380,58 @@ describe("usage", () => {
     expect(after.totals).toEqual(before.totals);
     expect(after.clients.some((c) => c.client === "Counted App")).toBe(false);
     expect(await run(a.ensure())).toEqual({ created: true });
+  });
+
+  test("the owner can take an app's or an account's counts out, and gets back every row that's gone", async () => {
+    const as = (password: string) => ({ authorization: `Basic ${btoa(`:${password}`)}` });
+    const ask = async (method: string, path: string, headers = as(STATS)) => { const r = await fetch(srv.url + path, { method, headers }); return { status: r.status, body: r.ok ? await r.json() : null }; };
+    const rows = async () => (await ask("GET", "/stats/export")).body as Rows;
+    const a = computer({ counted: true });
+    await run(a.ensure());
+    const id = (await run(a.info())).id, token = await run(a.agentKey("x")), noise = await run(a.agentKey("y"));
+    // No computer is linked, so these calls fail. They count all the same.
+    await (await agent(token, "Kept App")).call("status");
+    const loud = await agent(noise, "Noisy App");
+    for (const tool of ["status", "status", "read_pad"]) await loud.call(tool);
+    const before = await rows();
+
+    for (const [method, path] of [["GET", "/stats/export"], ["DELETE", "/stats.json?app=Noisy+App"]] as const)
+      for (const headers of [{}, as("wrong"), { authorization: `Bearer ${token}` }]) expect((await ask(method, path, headers as never)).status).toBe(401);
+    for (const path of ["/stats.json", "/stats.json?app=", `/stats.json?app=Noisy+App&account=${id}`]) expect((await ask("DELETE", path)).status).toBe(400);
+    expect(await rows()).toEqual(before);
+
+    const gone = (await ask("DELETE", "/stats.json?app=Noisy+App")).body as Rows;
+    expect(gone.usage.map((u) => [u.account, u.tool, u.calls])).toEqual(expect.arrayContaining([[id, "status", 2], [id, "read_pad", 1]]));
+    const after = await rows();
+    expect(after.accounts).toEqual(before.accounts);
+    for (const t of ["usage", "connects"] as const) {
+      expect(after[t]).toEqual(before[t].filter((r) => r.client !== "Noisy App") as never);
+      expect(gone[t]).toHaveLength(before[t].length - after[t].length);
+    }
+
+    // Nobody's keys are touched. An account that's used again counts again.
+    expect(((await ask("DELETE", `/stats.json?account=${id}`)).body as Rows).accounts).toMatchObject([{ id }]);
+    expect(JSON.stringify(await rows())).not.toContain(id);
+    await (await agent(token, "Kept App")).call("status");
+    expect((await report()).accounts.find((x) => x.id === id)).toMatchObject({ calls: 1 });
+  });
+
+  test("an account a test makes in the browser isn't counted, unless somebody's own counted account joins it", async () => {
+    const before = (await report()).totals;
+    const bot = computer();
+    await run(bot.ensure());
+    const app = await oauth({ app: "Bot", headers: marks(true) });
+    const { access_token } = (await (await app.exchange()).json()) as { access_token: string };
+    await (await agent(access_token, "Bot", srv.url, marks(true))).call("status");
+    expect((await report()).totals).toEqual(before);
+
+    const person = await oauth({ app: "Person" });
+    const { access_token: theirs } = (await (await person.exchange()).json()) as { access_token: string };
+    const told = (await (await agent(theirs, "Person")).call("status")).text;
+    await run(bot.join(/404-agent link (\S+)/.exec(told)![1]!));
+    expect((await report()).totals).toMatchObject({ accounts: before.accounts + 1, calls: before.calls + 1 });
+    expect((await report()).accounts.find((x) => x.id === bearerAccount(theirs))).toBeUndefined();
+    expect((await report()).clients.find((c) => c.client === "Person")).toMatchObject({ accounts: 1, calls: 1 });
   });
 });
 

@@ -10,7 +10,9 @@ ask() { # what, url, the status it must have, curl arguments
   if [[ $got =~ ^($want)$ ]]; then echo "ok  $got $url ($what)"; else echo "FAILED: $url gave $got, not $want ($what)"; bad=1; fi
 }
 for server in "$@"; do
-  for path in /stats /stats.json /stats/ '/stats.json?days=365'; do
+  ask "no password, deleting" "$server/stats.json?app=x" 401 -X DELETE
+  ask "wrong password, deleting" "$server/stats.json?app=x" '401|429' -X DELETE -u x:wrong
+  for path in /stats /stats.json /stats/ '/stats.json?days=365' /stats/export; do
     ask "no password" "$server$path" 401
     ask "wrong password" "$server$path" '401|429' -u x:wrong
     ask "made-up sign-in" "$server$path" 401 -H 'cf-access-jwt-assertion: a.b.c'

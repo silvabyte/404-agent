@@ -10,6 +10,8 @@
  *   POST /v1/link              use such a code from a computer
  *   GET /v1/computer           a computer's WebSocket
  *   /stats, /stats.json        usage (password: the server's STATS_KEY)
+ *   GET /stats/export          every row behind it
+ *   DELETE /stats.json         forget an app's or an account's counts (?app=NAME, ?account=ID); answers with the rows
  *
  * The owner's dashboard has a hostname to itself (Settings.dashboard). None of the above is there, and it is nowhere else.
  */
@@ -19,6 +21,7 @@ import type { Auth } from "./account";
 import type { Code } from "./directory";
 import { pkceMatches, readAuthorize, redirectWith, register, resourceMetadata, serverMetadata } from "./oauth";
 import { connectPage, dashboardPage, homePage, problemPage, statsPage } from "./pages";
+import { isTest } from "./protocol";
 import { Accounts, Directories, fault, Limits, makeCode, ServerFault, Settings, type AccountApi, type Who } from "./services";
 import { bearerAccount, newBearer, newId, PUBLIC_KEY, readCode, readSigned, sha256 } from "./signing";
 
@@ -98,10 +101,11 @@ const current = Effect.fnUntraced(function* (account: string): Route<string> {
   return account;
 });
 
-const newAccount = Effect.fnUntraced(function* (): Route<string> {
+/** One made by a test isn't counted, until a real app connects to it. */
+const newAccount = Effect.fnUntraced(function* (request: Request): Route<string> {
   const id = newId();
   yield* (yield* Accounts).get(id).create(id);
-  yield* (yield* Directories).created(id);
+  if (!isTest(request)) yield* (yield* Directories).created(id);
   return id;
 });
 
@@ -147,7 +151,7 @@ const handle = Effect.fnUntraced(function* (request: Request, ip: string): Route
 
   if (path === "/mcp") return yield* mcp(asked);
   if (path.startsWith("/oauth/")) return yield* oauth(asked);
-  if (path === "/stats" || path === "/stats.json") return yield* stats(asked);
+  if (path === "/stats" || path === "/stats.json" || path === "/stats/export") return yield* stats(asked);
   if (path.startsWith("/v1/")) return yield* api(asked);
   return problem(404, "Nothing here.");
 });
@@ -179,7 +183,7 @@ const api = Effect.fnUntraced(function* ({ request, path, ip }: Asked): Route<Re
   if (path === "/v1/accounts" && method === "POST") {
     if (typeof body.publicKey !== "string" || !PUBLIC_KEY.test(body.publicKey)) return problem(400, "publicKey must be an Ed25519 public key, base64url.");
     if (!(yield* allow("accounts", ip))) return problem(429, BUSY, { "retry-after": "60" });
-    const account = yield* newAccount();
+    const account = yield* newAccount(request);
     return json(201, { account, key: yield* accounts.get(account).addKey("computer", name, body.publicKey) });
   }
 
@@ -267,7 +271,7 @@ const oauth = Effect.fnUntraced(function* ({ request, url, origin, path, ip }: A
       // Codes for this page come from a computer. One an agent was given isn't the person's to type here.
       if (found?.maker !== "computer") return yield* consent(request, form, USED_CODE);
       account = yield* current(found.account);
-    } else account = known?.account ?? (yield* newAccount());
+    } else account = known?.account ?? (yield* newAccount(request));
     if (known?.account !== account) {
       const token = newBearer(account);
       yield* accounts.get(account).addKey("browser", "Browser", yield* sha256(token));
@@ -335,6 +339,15 @@ const stats = Effect.fnUntraced(function* ({ request, url, path, ip }: Asked): R
     if (given && !(yield* allow("accounts", ip))) return problem(429, BUSY);
     return new Response("Usage stats need the server's stats key as the password.\n", { status: 401, headers: { "www-authenticate": 'Basic realm="404-agent usage", charset="UTF-8"', "cache-control": "no-store" } });
   }
+  if (request.method === "DELETE") {
+    // Only with DELETE: another site can't make a browser that remembers the password send one.
+    if (path !== "/stats.json") return problem(404, "Nothing here.");
+    const app = url.searchParams.get("app"), account = url.searchParams.get("account");
+    // Exactly one, so a typo can't take more than was meant.
+    if (!app === !account) return problem(400, "Say what to forget: ?app=NAME or ?account=ID.");
+    return json(200, yield* directory.forget(app ? { app } : { account: account! }));
+  }
+  if (path === "/stats/export") return json(200, yield* directory.rows());
   const days = Math.min(365, Math.max(1, Math.floor(Number(url.searchParams.get("days")) || 30)));
   const report = yield* directory.report(days);
   return path === "/stats" ? html(200, statsPage(report)) : json(200, report);

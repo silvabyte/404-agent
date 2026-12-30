@@ -4,7 +4,7 @@ import { guide } from "../mcp/guide";
 import { Dropped, type Account, type CallFailure, type Progress } from "./account";
 import catalogue from "./catalogue.json";
 import { connecting, mcpEndpoint } from "./mcp";
-import { DEFAULT_SERVER, INSTALL, type ToolResult } from "./protocol";
+import { DEFAULT_SERVER, INSTALL, isTest, type ToolResult } from "./protocol";
 import { fault, makeCode, type Asks, type DirectoryApi, type ServerFault, type UsageCalls, type Who } from "./services";
 import { newId } from "./signing";
 import type { LinkState } from "./store";
@@ -52,10 +52,14 @@ export const serveMcp = Effect.fnUntraced(function* (account: Account, request: 
     if (call) Deferred.doneUnsafe(call, cancelled);
   }
   const app = connecting(body)?.slice(0, 60);
+  // A test leaves the key's app alone too, or the next calls of the real app on that key would go under the test's name.
+  const counted = !isTest(request);
   if (app) {
     account.wake();
-    account.setApp(who.key.id, app);
-    yield* c.later(c.directory.connected(who.account, app));
+    if (counted) {
+      account.setApp(who.key.id, app);
+      yield* c.later(c.directory.connected(who.account, app));
+    }
   }
   const client = account.app(who.key.id) ?? who.key.name;
 
@@ -86,7 +90,7 @@ export const serveMcp = Effect.fnUntraced(function* (account: Account, request: 
         Effect.map((r) => (on ? whereabouts(r, on, account, who) : r)),
         Effect.catch((f) => explain(f, who.account, c)),
       );
-      yield* c.later(c.directory.called({ account: who.account, client, tool: TOOLS.has(tool) ? tool : "other", ok: !result.isError, ms: Date.now() - t0 }));
+      if (counted) yield* c.later(c.directory.called({ account: who.account, client, tool: TOOLS.has(tool) ? tool : "other", ok: !result.isError, ms: Date.now() - t0 }));
       return result;
     }),
   });

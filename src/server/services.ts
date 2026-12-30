@@ -6,7 +6,7 @@ import { Context, Data, Effect } from "effect";
 import { messageOf } from "../errors";
 import type { Gate } from "./access";
 import type { Auth, Grant, KeyInfo, KeyKind, KeyRow } from "./account";
-import type { Call, Code, CodeMaker, Report } from "./directory";
+import type { Call, Code, CodeMaker, Forget, Report, Rows } from "./directory";
 import { newCode, sha256, type SignedRequest } from "./signing";
 import type { LinkState } from "./store";
 
@@ -47,6 +47,8 @@ export interface DirectoryCalls {
   removed(account: string): Later<void>;
   joined(from: string, to: string): Later<void>;
   report(days: number): Later<Report>;
+  rows(): Later<Rows>;
+  forget(what: Forget): Later<Rows>;
 }
 export type DirectoryApi = Asks<DirectoryCalls>;
 /** What it does for an account's relay: count things. */

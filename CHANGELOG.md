@@ -9,6 +9,9 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+- Tests and automated runs aren't counted in the server's usage any more. Set `SP404_AGENT_TEST=1` for a script, or send the header `x-404-agent-test: 1`. `--fake` does it too.
+- `404-agent stats export` prints every row of the usage, and `404-agent stats forget app NAME` (or `account ID`) deletes what shouldn't have been counted.
+
 ## 0.7.4 (2026-12-30)
 
 - Fixed: `undo` could say that pads were changed on the unit, or that it didn't take effect, when all was well. The unit fills in a tempo of its own when a project is opened again.

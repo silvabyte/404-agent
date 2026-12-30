@@ -11,6 +11,7 @@ import { guide } from "../mcp/guide";
 import { relayServer } from "../server/mcp";
 import type { ToolResult } from "../server/protocol";
 import type { AccountError } from "./account";
+import { marks } from "./mark";
 
 export interface FollowOptions {
   server: string;
@@ -28,7 +29,7 @@ export const follow = Effect.fnUntraced(function* (o: FollowOptions): Effect.fn.
   const connect = async () => {
     const token = await Effect.runPromise(o.token);
     const client = new Client({ name: server.getClientVersion()?.name ?? "404-agent mcp", version: o.version });
-    await client.connect(new StreamableHTTPClientTransport(new URL(`${o.server}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${o.server}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}`, ...marks() } } }));
     return client;
   };
   /** Connect if that hasn't worked yet: the network may not have been there. After that, every request stands on its own. */

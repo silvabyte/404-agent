@@ -1,15 +1,19 @@
 // Use a running server the way a person does, with the real CLI and a simulated 404, then delete what it made.
+// It says it's a test all along, so none of it is counted (server/dashboard.ts checks that people are).
 //   bun server/smoke.ts [https://mcp.404agent.dev]      STATS_KEY=... also checks the stats
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { toBase64Url } from "../src/server/signing";
+import { marks } from "../src/link/mark";
+import type { Rows } from "../src/server/directory";
+import { bearerAccount, toBase64Url } from "../src/server/signing";
 
 const server = (process.argv[2] ?? "https://mcp.404agent.dev").replace(/\/$/, "");
 const CLI = resolve(import.meta.dir, "../src/cli.ts");
 const home = mkdtempSync(join(tmpdir(), "404-agent-smoke-"));
-const env = { ...process.env, SP404_AGENT_HOME: home, SP404_SERVER: server };
+const env = { ...process.env, SP404_AGENT_HOME: home, SP404_SERVER: server, SP404_AGENT_TEST: "1" };
+const mark = marks(true);
 
 const ok = (what: string, pass: unknown, detail: unknown = "") => {
   if (!pass) throw new Error(`FAILED: ${what} ${typeof detail === "string" ? detail : JSON.stringify(detail)}`);
@@ -23,7 +27,7 @@ async function cli(...args: string[]): Promise<string> {
 }
 async function connect(token: string, name: string) {
   const client = new Client({ name, version: "1" });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`${server}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${server}/mcp`), { requestInit: { headers: { authorization: `Bearer ${token}`, ...mark } } }));
   const call = async (tool: string, args: Record<string, unknown> = {}, opts = {}) => {
     const r = (await client.callTool({ name: tool, arguments: args }, opts)) as { content: Array<{ text: string }>; isError?: boolean };
     return { text: r.content.map((c) => c.text).join("\n"), isError: !!r.isError };
@@ -34,7 +38,7 @@ async function until(what: string, test: () => Promise<boolean>) {
   for (let i = 0; i < 40; i++) { if (await test()) return ok(what, true); await Bun.sleep(500); }
   ok(what, false, "(timed out)");
 }
-const stats = async () => (await fetch(`${server}/stats.json`, { headers: { authorization: `Basic ${btoa(`mat:${process.env.STATS_KEY}`)}` } })).json() as Promise<{ accounts: Array<{ id: string; calls: number }> }>;
+const stats = async () => (await fetch(`${server}/stats/export`, { headers: { authorization: `Basic ${btoa(`mat:${process.env.STATS_KEY}`)}` } })).json() as Promise<Rows>;
 
 let link: ReturnType<typeof Bun.spawn> | undefined;
 try {
@@ -54,7 +58,7 @@ try {
   const code_challenge = toBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code_verifier))));
   const ask = new URLSearchParams({ response_type: "code", client_id, redirect_uri, code_challenge, code_challenge_method: "S256", state: "x" });
   ok("the Connect page shows the app", (await (await fetch(`${as.authorization_endpoint}?${ask}`)).text()).includes("Connect Smoke test to your 404"));
-  const back = await fetch(as.authorization_endpoint!, { method: "POST", body: ask, headers: { origin: server }, redirect: "manual" });
+  const back = await fetch(as.authorization_endpoint!, { method: "POST", body: ask, headers: { origin: server, ...mark }, redirect: "manual" });
   const code = new URL(back.headers.get("location") ?? "http://none").searchParams.get("code") ?? "";
   ok("pressing Connect sends the app a code", code, code ? "" : `${back.status} ${(await back.text()).slice(0, 300)}`);
   const token = await fetch(as.token_endpoint!, { method: "POST", body: new URLSearchParams({ grant_type: "authorization_code", code, client_id, redirect_uri, code_verifier }) });
@@ -88,9 +92,10 @@ try {
   await agent.client.close();
   await app.client.close();
   if (process.env.STATS_KEY) {
-    // This account's own line: the totals move with everybody else. The server counts a call after it answers, so the
-    // last ones can take a moment.
-    await until("the stats count every call", async () => (await stats()).accounts.find((a) => a.id === key.split("_")[1])?.calls === 6);
+    // Its own accounts only: the totals move with everybody else.
+    const rows = await stats(), mine = [key, access_token].map((k) => bearerAccount(k)!);
+    ok("the stats answer", Array.isArray(rows.usage) && Array.isArray(rows.accounts), Object.keys(rows));
+    ok("none of this was counted", mine.every((id) => id && !JSON.stringify(rows).includes(id)));
   }
 } finally {
   link?.kill();

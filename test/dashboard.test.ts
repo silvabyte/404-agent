@@ -46,7 +46,7 @@ const words = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " 
 describe("the owner's dashboard", () => {
   test("the owner sees it, with the server's own numbers", async () => {
     expect(words(await (await get("/", await signedIn())).text())).toContain(" 0 new accounts this week");
-    await run(new LocalAccount(srv.url, join(tmp, "account.json")).ensure());
+    await run(new LocalAccount(srv.url, join(tmp, "account.json"), false).ensure());
     const r = await get("/", await signedIn());
     expect(r.status).toBe(200);
     expect(r.headers.get("cache-control")).toContain("no-store");
