@@ -7,13 +7,13 @@ import { EventLog } from "../src/live/events";
 import { run } from "./run";
 
 /** A boom-bap bar at `bpm`: kick 0/10, snare 4/12, hats on 8ths, with per-pad skew (ms). */
-export function play(bpm: number, bars: number, opts: { hatSkew?: number; jitter?: number; velocity?: (pad: number, step: number) => number; t0?: number } = {}): PadHit[] {
+export function play(bpm: number, bars: number, opts: { hatSkew?: number; kickSkew?: number; jitter?: number; velocity?: (pad: number, step: number) => number; t0?: number } = {}): PadHit[] {
   const p16 = sixteenthMs(bpm);
   const hits: PadHit[] = [];
   let seed = 7;
   const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5);
   for (let b = 0; b < bars; b++) {
-    const ev: Array<[number, number, number]> = [[0, 0, 0], [10, 0, 0], [4, 1, 0], [12, 1, 0], ...[0, 2, 4, 6, 8, 10, 12, 14].map((s) => [s, 2, opts.hatSkew ?? 0] as [number, number, number])];
+    const ev: Array<[number, number, number]> = [[0, 0, opts.kickSkew ?? 0], [10, 0, opts.kickSkew ?? 0], [4, 1, 0], [12, 1, 0], ...[0, 2, 4, 6, 8, 10, 12, 14].map((s) => [s, 2, opts.hatSkew ?? 0] as [number, number, number])];
     for (const [step, pad, skew] of ev) {
       hits.push({ t: (opts.t0 ?? 1_000_000) + (b * 16 + step) * p16 + skew + rand() * (opts.jitter ?? 0), pad, velocity: opts.velocity ? opts.velocity(pad, step) : 100, source: "midi" });
     }
@@ -49,6 +49,12 @@ describe("groove analysis", () => {
     expect(o.pad).toBe(2);
     expect(o.diffMs).toBeLessThan(-12);
     expect(padOutlier(timing(play(90, 4), 90)!)).toBeNull();
+  });
+  test("busy hats that rush are the outlier, not a kick that drags less", () => {
+    // Against the snare: hats 18 ms early, kick 8 ms late. There are four hats to each kick.
+    const o = padOutlier(timing(play(120, 4, { hatSkew: -18, kickSkew: 8 }), 120)!)!;
+    expect(o.pad).toBe(2);
+    expect(o.diffMs).toBeCloseTo(-22, 5);
   });
   test("repetition", () => {
     expect(repetition([1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3])).toEqual({ length: 3, repeats: 4 });

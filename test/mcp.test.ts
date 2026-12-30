@@ -9,6 +9,7 @@ import { Effect } from "effect";
 import { computerLayer, createServer } from "../src/mcp/server";
 import type { FirmwareMode } from "../src/device/safety";
 import { encodeWav } from "../src/audio/pcm";
+import { playTake } from "./player";
 import { run } from "./run";
 
 const tmp = mkdtempSync(join(tmpdir(), "404-agent-mcp-"));
@@ -68,7 +69,7 @@ describe("mcp server", () => {
     expect(st.writes).toBeUndefined();
   });
 
-  test("live: long-poll sees named pad hits; analysis and capture measure them", async () => {
+  test("live: long-poll sees named pad hits", async () => {
     const { session, call } = await connect();
     const start = (await call("status")).data.eventCursor;
     session.fake!.startPlayer(120);
@@ -76,21 +77,27 @@ describe("mcp server", () => {
     expect(ev.text).toMatch(/"type":"pad","pad":"A[123]","name":"(KICK DUSTY|SNARE CRACK|HAT CLOSED)","velocity":100/);
     const cursor = Number(/cursor: (\d+)/.exec(ev.text)![1]);
     expect(cursor).toBeGreaterThan(start);
-    await Bun.sleep(5000);
     session.fake!.stopPlayer();
-    const a = await call("analyze_playing", { seconds: 6 });
-    expect(Math.abs(a.data.tempo.bpm - 120)).toBeLessThan(2);
-    expect(a.data.timing.outlier).toMatchObject({ pad: "A3", name: "HAT CLOSED" });
-    expect(a.data.dynamics.allSameVelocity).toBe(true);
-    expect(a.text).toContain("Transcription (16th grid)");
-    const c = await call("capture_playing", { seconds: 6, bpm: 120, name: "take1" });
-    expect(c.isError).toBe(false);
-    expect(c.data.notes.length).toBeGreaterThan(10);
-    expect(existsSync(c.data.files.bin) && existsSync(c.data.files.mid)).toBe(true);
     // nothing new since the cursor? a short wait returns empty
     const quiet = await call("events", { since: (await call("status")).data.eventCursor, waitMs: 100 });
     expect(quiet.text).toContain("events: 0");
-  }, 20000);
+  });
+
+  test("analysis and capture measure a take played on the unit", async () => {
+    const { session, call } = await connect();
+    playTake(session.fake!, 120, 5000);
+    const a = await call("analyze_playing", { seconds: 30 });
+    expect(Math.abs(a.data.tempo.bpm - 120)).toBeLessThan(2);
+    expect(a.data.timing.outlier).toMatchObject({ pad: "A3", name: "HAT CLOSED" });
+    // The simulated player rushes its hats by 18 ms, give or take its looseness (4 ms).
+    expect(Math.abs(a.data.timing.outlier.diffMs + 18)).toBeLessThan(4);
+    expect(a.data.dynamics.allSameVelocity).toBe(true);
+    expect(a.text).toContain("Transcription (16th grid)");
+    const c = await call("capture_playing", { seconds: 30, bpm: 120, name: "take1" });
+    expect(c.isError).toBe(false);
+    expect(c.data.notes.length).toBeGreaterThan(10);
+    expect(existsSync(c.data.files.bin) && existsSync(c.data.files.mid)).toBe(true);
+  });
 
   test("play: pads, patterns and MIDI reach the unit and show up as agent events", async () => {
     const { session, call } = await connect();
@@ -359,15 +366,13 @@ describe("mcp server", () => {
 
   test("practice drill: compare live playing with a target pattern", async () => {
     const { session, call } = await connect();
-    session.fake!.startPlayer(120);
-    await Bun.sleep(4300);
-    session.fake!.stopPlayer();
+    playTake(session.fake!, 120, 4300);
     // The target puts the second kick on step 8; the simulated player plays it on step 10.
     const notes = [
       { step: 0, pad: "A1" }, { step: 8, pad: "A1" }, { step: 4, pad: "A2" }, { step: 12, pad: "A2" },
       ...[0, 2, 4, 6, 8, 10, 12, 14].map((step) => ({ step, pad: "A3", velocity: 80 })),
     ];
-    const r = await call("compare_playing", { notes, bars: 1, bpm: 120, seconds: 6 });
+    const r = await call("compare_playing", { notes, bars: 1, bpm: 120, seconds: 30 });
     // listenSeconds waits for a take first, then measures that window.
     session.fake!.startPlayer(120);
     const t0 = Date.now();

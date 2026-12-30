@@ -54,7 +54,8 @@ export class FakeSp404 {
   padsPlayedByHost: number[] = [];
   connected = false;
   private midiIn = new MidiParser();
-  private player: ReturnType<typeof setTimeout> | null = null;
+  /** The simulated player's pending timers: its next hits and its next bar. */
+  private player = new Set<ReturnType<typeof setTimeout>>();
   /** Live state of the current project (the unit keeps it in memory; PADCONF.BIN is saved on project switch). */
   private live: { project: number; pads: PadBlock[]; words: number[]; name: string } | null = null;
   /** Control commands received, as hex strings of their first byte (for tests). */
@@ -234,23 +235,29 @@ export class FakeSp404 {
     this.stopPlayer();
     const p16 = 60000 / bpm / 4;
     const groove: Array<[number, number, number]> = [[0, 0, 0], [4, 1, 0], [10, 0, 0], [12, 1, 0], ...[0, 2, 4, 6, 8, 10, 12, 14].map((st) => [st, 2, -18] as [number, number, number])];
-    const t0 = Date.now() + 50;
+    // Each bar is planned this long before its downbeat, so a hat rushed ahead of the downbeat isn't already late.
+    const lead = 50;
+    const t0 = Date.now() + lead;
+    const later = (at: number, act: () => void) => {
+      const timer = setTimeout(() => { this.player.delete(timer); act(); }, Math.max(0, at - Date.now()));
+      this.player.add(timer);
+    };
     let bar = 0;
     const playBar = () => {
       const barStart = t0 + bar * 16 * p16;
       for (const [step, pad, skew] of groove) {
         const at = barStart + step * p16 + skew + (Math.random() - 0.5) * 8;
-        setTimeout(() => { if (this.player) this.hit(pad, 100); }, Math.max(0, at - Date.now()));
+        later(at, () => this.hit(pad, 100));
       }
       bar++;
-      this.player = setTimeout(playBar, Math.max(0, t0 + bar * 16 * p16 - Date.now()));
+      later(t0 + bar * 16 * p16 - lead, playBar);
     };
-    this.player = setTimeout(playBar, 0);
+    playBar();
   }
 
   stopPlayer() {
-    if (this.player) clearTimeout(this.player);
-    this.player = null;
+    for (const timer of this.player) clearTimeout(timer);
+    this.player.clear();
   }
 
   private out(m: Message) {
