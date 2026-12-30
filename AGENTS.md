@@ -29,3 +29,9 @@ People change pads, kits and the tempo by hand, and the unit doesn't say so. A c
 
 - To show or use something that's on the unit, ask for it when it's needed: `session.view` (`src/live/view.ts`) or the client. Don't keep it in a field.
 - A new tool that only reads goes in the list in `test/live.test.ts`, which checks that a long session says the same as a fresh one after changes by hand.
+
+## DOOM OS
+
+- Nothing of DOOM OS's own goes in this repo: no code, presets, kits or sounds. Its license doesn't allow it. The sounds in `src/doomos/sounds.ts` are ours. Describe what it does in your own words.
+- Its instrument file (`docs/doom-os-bindings.md`) is only written while another project is open, through `src/doomos/unit.ts`. Keep records you don't know.
+- After a project switch, the client waits until the unit has loaded the project. Don't go around that: what's written earlier is lost.
