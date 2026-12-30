@@ -14,3 +14,11 @@ messages. Git doesn't turn hooks on by itself, so run this once in each clone (w
 ```sh
 git config core.hooksPath .githooks
 ```
+
+## Tests and time
+
+A busy CI runner fires timers late, so a test that measures timing in real time will fail there one day, and a failing test stops a release.
+
+- Where time matters (takes, clicks, listens, polls, timeouts), run the test on its own clock: `onClock` in `test/clock.ts`.
+- To wait for another process, a worker or a port, use `until` in `test/wait.ts`. Don't measure how long it took.
+- `test/clock.test.ts` fails on real sleeps, timers and clock reads in `test/`, and `test/setup.ts` fails any test that measures a take in real time.

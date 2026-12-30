@@ -185,14 +185,21 @@ export function transcribe(hits: PadHit[], bpm: number, phaseMs: number, bars = 
 function avg(xs: number[]) { return xs.reduce((a, b) => a + b, 0) / xs.length; }
 function std(xs: number[]) { const m = avg(xs); return Math.sqrt(avg(xs.map((x) => (x - m) ** 2))); }
 
-/** The pad whose timing differs most from the rest of the kit (>= 12 ms), compared against the other pads' hits. */
+/** A pad needs this many hits for its average timing to count in full. */
+const ENOUGH_HITS = 4;
+
+/**
+ * The pad whose timing differs most from the rest of the kit (>= 12 ms). Pads with enough hits count the
+ * same in "the rest": weighted by hits, busy hats that rush make a kick that drags a little look worst.
+ */
 export function padOutlier(t: TimingStats): { pad: number; diffMs: number } | null {
   let best: { pad: number; diffMs: number } | null = null;
   for (const p of t.perPad) {
     const others = t.perPad.filter((o) => o.pad !== p.pad);
-    const n = others.reduce((a, o) => a + o.n, 0);
-    if (p.n < 4 || n < 4) continue;
-    const diffMs = p.meanOffsetMs - others.reduce((a, o) => a + o.meanOffsetMs * o.n, 0) / n;
+    const weight = (o: { n: number }) => Math.min(o.n, ENOUGH_HITS);
+    const n = others.reduce((a, o) => a + weight(o), 0);
+    if (p.n < ENOUGH_HITS || n < ENOUGH_HITS) continue;
+    const diffMs = p.meanOffsetMs - others.reduce((a, o) => a + o.meanOffsetMs * weight(o), 0) / n;
     if (Math.abs(diffMs) >= 12 && (!best || Math.abs(diffMs) > Math.abs(best.diffMs))) best = { pad: p.pad, diffMs };
   }
   return best;

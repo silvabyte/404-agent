@@ -4,16 +4,17 @@ import type { PadHit } from "../src/device/client";
 import { notes } from "../src/formats/pattern";
 import { patternToSteps, stepsToPattern } from "../src/formats/steps";
 import { EventLog } from "../src/live/events";
+import { onClock } from "./clock";
 import { run } from "./run";
 
 /** A boom-bap bar at `bpm`: kick 0/10, snare 4/12, hats on 8ths, with per-pad skew (ms). */
-export function play(bpm: number, bars: number, opts: { hatSkew?: number; jitter?: number; velocity?: (pad: number, step: number) => number; t0?: number } = {}): PadHit[] {
+export function play(bpm: number, bars: number, opts: { hatSkew?: number; kickSkew?: number; jitter?: number; velocity?: (pad: number, step: number) => number; t0?: number } = {}): PadHit[] {
   const p16 = sixteenthMs(bpm);
   const hits: PadHit[] = [];
   let seed = 7;
   const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5);
   for (let b = 0; b < bars; b++) {
-    const ev: Array<[number, number, number]> = [[0, 0, 0], [10, 0, 0], [4, 1, 0], [12, 1, 0], ...[0, 2, 4, 6, 8, 10, 12, 14].map((s) => [s, 2, opts.hatSkew ?? 0] as [number, number, number])];
+    const ev: Array<[number, number, number]> = [[0, 0, opts.kickSkew ?? 0], [10, 0, opts.kickSkew ?? 0], [4, 1, 0], [12, 1, 0], ...[0, 2, 4, 6, 8, 10, 12, 14].map((s) => [s, 2, opts.hatSkew ?? 0] as [number, number, number])];
     for (const [step, pad, skew] of ev) {
       hits.push({ t: (opts.t0 ?? 1_000_000) + (b * 16 + step) * p16 + skew + rand() * (opts.jitter ?? 0), pad, velocity: opts.velocity ? opts.velocity(pad, step) : 100, source: "midi" });
     }
@@ -49,6 +50,12 @@ describe("groove analysis", () => {
     expect(o.pad).toBe(2);
     expect(o.diffMs).toBeLessThan(-12);
     expect(padOutlier(timing(play(90, 4), 90)!)).toBeNull();
+  });
+  test("busy hats that rush are the outlier, not a kick that drags less", () => {
+    // Against the snare: hats 18 ms early, kick 8 ms late. There are four hats to each kick.
+    const o = padOutlier(timing(play(120, 4, { hatSkew: -18, kickSkew: 8 }), 120)!)!;
+    expect(o.pad).toBe(2);
+    expect(o.diffMs).toBeCloseTo(-22, 5);
   });
   test("repetition", () => {
     expect(repetition([1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3])).toEqual({ length: 3, repeats: 4 });
@@ -117,15 +124,16 @@ describe("event log", () => {
     expect(log.since(0, { types: ["pad"] })).toEqual([]);
     expect(log.window(1005).length).toBe(2);
   });
-  test("wait resolves on the next matching event, or times out empty", async () => {
+  test("wait resolves on the next matching event, or times out empty", () => onClock(async (clock) => {
     const log = new EventLog();
     const p = run(log.wait(0, 2000, ["pad"]));
     log.push({ type: "transport", kind: "start" });
-    setTimeout(() => log.push({ type: "pad", pad: "A1", name: "", velocity: 90, source: "midi" }), 20);
-    const got = await p;
+    const t0 = clock.now();
+    clock.in(20, () => log.push({ type: "pad", pad: "A1", name: "", velocity: 90, source: "midi" }));
+    const got = await clock.until(p);
+    expect(clock.now() - t0).toBe(20);
     expect(got.map((e) => e.type)).toEqual(["pad"]);
-    const t0 = Date.now();
-    expect(await run(log.wait(log.cursor, 50))).toEqual([]);
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(45);
-  });
+    expect(await clock.until(run(log.wait(log.cursor, 50)))).toEqual([]);
+    expect(clock.now() - t0).toBe(70);
+  }));
 });

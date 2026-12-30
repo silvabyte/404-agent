@@ -16,6 +16,7 @@ line to a commit message to choose the bump; the default is a patch.
 - Ctrl-C during a change to the 404 finishes the change first, so undo always has the whole of it. A second Ctrl-C stops at once.
 - If the cable comes out in the middle of a change, undo takes back that change. Before, it skipped to the one before it.
 - When 404-agent lets go of the 404, it lets go completely. Before, it could keep MIDI busy and swallow the next program's first reply.
+- `analyze_playing` names the right pad when one is out of time with the rest. Before, busy hats that rushed could put the blame on the kick or snare.
 
 ## 0.5.3 (2026-12-29)
 

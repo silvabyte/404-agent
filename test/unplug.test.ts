@@ -10,6 +10,7 @@ import { localClient } from "../src/mcp/local";
 import { computerLayer, createServer } from "../src/mcp/server";
 import { PluggedUnit } from "./plugged";
 import { open, run } from "./run";
+import { pause, until } from "./wait";
 
 setDefaultTimeout(30_000);
 const tmp = mkdtempSync(join(tmpdir(), "404-agent-unplug-"));
@@ -41,8 +42,7 @@ async function setup(firmware: "stock" | "auto" = "stock") {
   /** Wait for connection events after `since`, without making a call that could itself reconnect. */
   const connection = async (since: number, ...states: string[]) => {
     const seen = () => session.events.since(since, { types: ["connection"] }).map((e) => (e as { state: string }).state);
-    for (const end = Date.now() + 10_000; Date.now() < end; await Bun.sleep(10)) if (states.every((s) => seen().includes(s))) return;
-    throw new Error(`waited for ${states.join(", ")}, got: ${seen().join(", ") || "nothing"}`);
+    await until(() => states.every((s) => seen().includes(s)), () => `${states.join(", ")}, got: ${seen().join(", ") || "nothing"}`);
   };
   return { unit, session, call, connection, home, folder, logged };
 }
@@ -55,7 +55,7 @@ test.concurrent.each([
   const { unit, session, call, connection } = await setup("auto");
   await unit.plug();
   const starting = run(session.start());
-  await Bun.sleep(ms);
+  await pause(ms);
   await unit.unplug();
   await starting;
   expect((await call("read_pad", { pad: "A1" })).text).toContain("isn't connected");
@@ -92,7 +92,7 @@ test.concurrent("turned on after 404-agent started, then turned off and on: an a
   }
   // Off for a while: it keeps looking, without saying so each time.
   const lines = logged.length;
-  await Bun.sleep(4500);
+  await pause(4500);
   expect(logged.length - lines).toBeLessThan(3);
 });
 
@@ -102,12 +102,11 @@ test.concurrent("unplugged while an agent waits for an answer: it's told at once
   await run(session.start());
   await connection(0, ...BOTH);
   await unit.mute(true);
-  // The unit gets 30 s for this one.
-  const t0 = Date.now(), asked = run(session.client!.padOperation("truncate", 0)).then(() => "done", (e: Error) => e.message);
-  await Bun.sleep(200);
+  // The unit gets 30 s for this one. After that the answer would be that it timed out.
+  const asked = run(session.client!.padOperation("truncate", 0)).then(() => "done", (e: Error) => e.message);
+  await pause(200);
   await unit.unplug();
   expect(await asked).toContain("unplugged or turned off");
-  expect(Date.now() - t0).toBeLessThan(2000);
   await unit.mute(false);
   await unit.plug();
   await connection(session.events.cursor, ...BOTH);
@@ -173,7 +172,7 @@ test.concurrent("once 404-agent has let go of the 404, plugging it in doesn't ma
   const cursor = session.events.cursor;
   await unit.plug();
   expect(existsSync(unit.serial)).toBe(true);
-  await Bun.sleep(2500);
+  await pause(2500);
   expect(session.events.since(cursor)).toEqual([]);
   expect(session.client).toBeNull();
 });

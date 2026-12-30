@@ -10,6 +10,7 @@ import { describeBlock, newSampleBlock, planEdit, word } from "../src/formats/pa
 import { GLOBAL_TARGET } from "../src/protocol/control";
 import { planSettings } from "../src/formats/project";
 import { pcmToSmp } from "../src/audio/pcm";
+import { onClock } from "./clock";
 import { open, run } from "./run";
 
 async function setup(opts: ConstructorParameters<typeof FakeSp404>[0] = {}) {
@@ -62,18 +63,19 @@ describe("client against the fake unit", () => {
     expect(detectHit({ ...base, position: 200 }, { ...base, pad: 3, position: 9000 })).toBe(3);
     expect(detectHit({ ...base, position: 200 }, { ...base, position: null })).toBeUndefined();
   });
-  test("serial hits arrive through polling", async () => {
+  test("serial hits arrive through polling", () => onClock(async (clock) => {
     const { client, dev, close } = await setup();
     const hits: number[] = [];
     client.onHit((h) => hits.push(h.pad));
     await run(client.setPollInterval(20));
     await run(client.start());
-    await Bun.sleep(50);
+    await clock.pass(50);
+    expect(hits).toEqual([]);
     dev.hit(4);
-    await Bun.sleep(80);
-    expect(hits).toContain(4);
-    await close();
-  });
+    await clock.pass(80);
+    expect(hits).toEqual([4]);
+    await clock.until(close());
+  }));
 });
 
 describe("pads and projects over channel 5", () => {

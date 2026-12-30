@@ -9,7 +9,9 @@ import { Effect } from "effect";
 import { computerLayer, createServer } from "../src/mcp/server";
 import type { FirmwareMode } from "../src/device/safety";
 import { encodeWav } from "../src/audio/pcm";
+import { onClock } from "./clock";
 import { run } from "./run";
+import { until } from "./wait";
 
 const tmp = mkdtempSync(join(tmpdir(), "404-agent-mcp-"));
 const sessions: LiveSession[] = [];
@@ -68,40 +70,50 @@ describe("mcp server", () => {
     expect(st.writes).toBeUndefined();
   });
 
-  test("live: long-poll sees named pad hits; analysis and capture measure them", async () => {
+  test("live: long-poll sees named pad hits", () => onClock(async (clock) => {
     const { session, call } = await connect();
     const start = (await call("status")).data.eventCursor;
     session.fake!.startPlayer(120);
-    const ev = await call("events", { since: start, waitMs: 3000, types: ["pad"] });
+    const ev = await clock.until(call("events", { since: start, waitMs: 3000, types: ["pad"] }));
     expect(ev.text).toMatch(/"type":"pad","pad":"A[123]","name":"(KICK DUSTY|SNARE CRACK|HAT CLOSED)","velocity":100/);
     const cursor = Number(/cursor: (\d+)/.exec(ev.text)![1]);
     expect(cursor).toBeGreaterThan(start);
-    await Bun.sleep(5000);
     session.fake!.stopPlayer();
-    const a = await call("analyze_playing", { seconds: 6 });
+    // nothing new since the cursor? a short wait returns empty
+    const quiet = await clock.until(call("events", { since: (await call("status")).data.eventCursor, waitMs: 100 }));
+    expect(quiet.text).toContain("events: 0");
+  }));
+
+  test("analysis and capture measure a take played on the unit", () => onClock(async (clock) => {
+    const { session, call } = await connect();
+    session.fake!.startPlayer(120);
+    await clock.pass(5000);
+    session.fake!.stopPlayer();
+    const a = await call("analyze_playing", { seconds: 30 });
     expect(Math.abs(a.data.tempo.bpm - 120)).toBeLessThan(2);
     expect(a.data.timing.outlier).toMatchObject({ pad: "A3", name: "HAT CLOSED" });
+    // The simulated player rushes its hats by 18 ms, give or take its looseness (4 ms).
+    expect(Math.abs(a.data.timing.outlier.diffMs + 18)).toBeLessThan(4);
     expect(a.data.dynamics.allSameVelocity).toBe(true);
     expect(a.text).toContain("Transcription (16th grid)");
-    const c = await call("capture_playing", { seconds: 6, bpm: 120, name: "take1" });
+    const c = await call("capture_playing", { seconds: 30, bpm: 120, name: "take1" });
     expect(c.isError).toBe(false);
     expect(c.data.notes.length).toBeGreaterThan(10);
     expect(existsSync(c.data.files.bin) && existsSync(c.data.files.mid)).toBe(true);
-    // nothing new since the cursor? a short wait returns empty
-    const quiet = await call("events", { since: (await call("status")).data.eventCursor, waitMs: 100 });
-    expect(quiet.text).toContain("events: 0");
-  }, 20000);
+  }));
 
-  test("play: pads, patterns and MIDI reach the unit and show up as agent events", async () => {
+  test("play: pads, patterns and MIDI reach the unit and show up as agent events", () => onClock(async (clock) => {
     const { session, call } = await connect();
     const fake = session.fake!;
-    expect((await call("trigger_pads", { hits: [{ pad: "A9", velocity: 90 }, { pad: "A10", atMs: 30 }] })).data).toEqual({ played: 2 });
+    expect((await clock.until(call("trigger_pads", { hits: [{ pad: "A9", velocity: 90 }, { pad: "A10", atMs: 30 }] }))).data).toEqual({ played: 2 });
     expect(fake.padsPlayedByHost).toEqual([8, 9]);
 
     const p = await call("play_pattern", { notes: [{ step: 0, pad: "A1" }, { step: 4, pad: "A2" }], bars: 1, bpm: 240, loops: 1 });
     expect(p.data).toMatchObject({ playing: "2 notes", bpm: 240, loops: 1, seconds: 1 });
     expect((await call("status")).data.playback).toBe("2 notes");
-    await Bun.sleep(1300);
+    await clock.pass(990);
+    expect((await call("status")).data.playback).toBe("2 notes");
+    await clock.pass(20);
     expect(fake.padsPlayedByHost).toEqual([8, 9, 0, 1]);
     expect((await call("status")).data.playback).toBeNull();
 
@@ -116,7 +128,7 @@ describe("mcp server", () => {
 
     const agent = await call("events", { since: 0, types: ["agent"] });
     for (const a of ["trigger", "playback-started", "playback-ended", "playback-stopped", "midi"]) expect(agent.text).toContain(`"action":"${a}"`);
-  }, 15000);
+  }));
 
   test("reads: project, patterns and files", async () => {
     const { call } = await connect();
@@ -357,23 +369,23 @@ describe("mcp server", () => {
     expect(await readsBy("analyze_sample", { pad: "B2" })).toBe(0);
   });
 
-  test("practice drill: compare live playing with a target pattern", async () => {
+  test("practice drill: compare live playing with a target pattern", () => onClock(async (clock) => {
     const { session, call } = await connect();
     session.fake!.startPlayer(120);
-    await Bun.sleep(4300);
+    await clock.pass(4300);
     session.fake!.stopPlayer();
     // The target puts the second kick on step 8; the simulated player plays it on step 10.
     const notes = [
       { step: 0, pad: "A1" }, { step: 8, pad: "A1" }, { step: 4, pad: "A2" }, { step: 12, pad: "A2" },
       ...[0, 2, 4, 6, 8, 10, 12, 14].map((step) => ({ step, pad: "A3", velocity: 80 })),
     ];
-    const r = await call("compare_playing", { notes, bars: 1, bpm: 120, seconds: 6 });
+    const r = await call("compare_playing", { notes, bars: 1, bpm: 120, seconds: 30 });
     // listenSeconds waits for a take first, then measures that window.
     session.fake!.startPlayer(120);
-    const t0 = Date.now();
-    const heard = await call("compare_playing", { notes, bars: 1, bpm: 120, listenSeconds: 2.5 });
+    const t0 = clock.now();
+    const heard = await clock.until(call("compare_playing", { notes, bars: 1, bpm: 120, listenSeconds: 2.5 }));
     session.fake!.stopPlayer();
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(2500);
+    expect(clock.now() - t0).toBe(2500);
     expect(heard.data.loops).toBeGreaterThanOrEqual(1);
     expect(heard.data.loops).toBeLessThan(1.5);
     expect(r.isError).toBe(false);
@@ -387,9 +399,9 @@ describe("mcp server", () => {
     expect(r.text).toContain("X = hit every time");
     // A slot on the unit works as the target too; a missing one is an error.
     expect((await call("compare_playing", { slot: "J16", seconds: 6 })).text).toContain("has no pattern J16");
-  }, 15000);
+  }));
 
-  test("play-along drill: count in with a click, then time the take against it", async () => {
+  test("play-along drill: count in with a click, then time the take against it", () => onClock(async (clock) => {
     const { session, call } = await connect();
     const notes = [{ step: 0, pad: "A1" }, { step: 4, pad: "A2" }, { step: 8, pad: "A1" }, { step: 12, pad: "A2" }, ...[2, 6, 10, 14].map((step) => ({ step, pad: "A3" }))];
     expect((await call("play_pattern", { notes, bars: 1, muted: true })).text).toContain("muted needs a click");
@@ -403,13 +415,12 @@ describe("mcp server", () => {
     const r = await call("play_pattern", { notes, bars: 1, bpm: 120, loops: 2, clickPad: "A4", muted: true });
     expect(r.data).toMatchObject({ bpm: 120, loops: 2, seconds: 6, countInSeconds: 2, next: "To score the take: compare_playing with listenSeconds 7" });
     // The person comes in on the one after the count-in, 20 ms behind the click, and plays two loops.
-    const started = session.events.since(0, { types: ["agent"] }).findLast((e) => (e as { action: string }).action === "playback-started")!.t;
     for (const loop of [0, 1]) for (const n of notes) {
-      setTimeout(() => session.fake!.hit(n.pad === "A1" ? 0 : n.pad === "A2" ? 1 : 2), started + 2000 + (loop * 16 + n.step) * 125 + 20 - Date.now());
+      clock.in(2000 + (loop * 16 + n.step) * 125 + 20, () => session.fake!.hit(n.pad === "A1" ? 0 : n.pad === "A2" ? 1 : 2));
     }
     // Two warm-up hits during the count-in: not part of the take.
-    for (const at of [500, 1000]) setTimeout(() => session.fake!.hit(2), started + at - Date.now());
-    await Bun.sleep(started + 6300 - Date.now());
+    for (const at of [500, 1000]) clock.in(at, () => session.fake!.hit(2));
+    await clock.pass(6300);
     // Only the click sounded: four beats of count-in on A4, none of the pattern.
     expect(host).toEqual([3, 3, 3, 3]);
     // A window longer than the take is cut to the click.
@@ -418,36 +429,36 @@ describe("mcp server", () => {
     expect(c.data.tempoSource).toBe("playback");
     expect(c.data.score.percent).toBe(100);
     expect(c.data.timing.against).toBe("the click");
-    expect(c.data.timing.meanOffsetMs).toBeGreaterThan(12);
-    expect(c.data.timing.meanOffsetMs).toBeLessThan(35);
+    expect(c.data.timing.meanOffsetMs).toBe(20);
     expect(c.data.offBySteps).toBeUndefined();
     const a = await call("analyze_playing", { seconds: 6 });
     expect(a.data.tempo).toEqual({ bpm: 120, source: "playback" });
     expect(a.data.timing.against).toBe("the click");
-    expect(a.data.timing.meanOffsetMs).toBeGreaterThan(12);
+    expect(a.data.timing.meanOffsetMs).toBe(20);
     // A take played long after the click isn't timed against it.
-    await Bun.sleep(1500);
-    for (let i = 0; i < 8; i++) setTimeout(() => session.fake!.hit(i % 2), i * 125);
-    await Bun.sleep(1100);
+    await clock.pass(1500);
+    for (let i = 0; i < 8; i++) clock.in(i * 125, () => session.fake!.hit(i % 2));
+    await clock.pass(1100);
     const later = await call("analyze_playing", { seconds: 2, bpm: 120 });
     expect(later.data.timing.against).toBe("your own average");
     expect(later.data.timing.meanOffsetMs).toBeUndefined();
     expect(later.data.timing.note).toContain("can't tell if the whole take was early or late");
-  }, 20000);
+  }));
 
-  test("a listen that starts partway into a click take still hears all of it", async () => {
+  test("a listen that starts partway into a click take still hears all of it", () => onClock(async (clock) => {
     const { session, call } = await connect();
     const notes = [{ step: 0, pad: "A1" }, { step: 4, pad: "A2" }, { step: 8, pad: "A1" }, { step: 12, pad: "A2" }];
     await call("play_pattern", { notes, bars: 1, bpm: 120, loops: 2, clickPad: "A4", muted: true });
-    const started = session.events.since(0, { types: ["agent"] }).findLast((e) => (e as { action: string }).action === "playback-started")!.t;
-    for (const loop of [0, 1]) for (const n of notes) setTimeout(() => session.fake!.hit(n.pad === "A1" ? 0 : 1), started + 2000 + (loop * 16 + n.step) * 125 - Date.now());
+    const started = clock.now();
+    for (const loop of [0, 1]) for (const n of notes) clock.in(2000 + (loop * 16 + n.step) * 125, () => session.fake!.hit(n.pad === "A1" ? 0 : 1));
     // The agent takes 3 s to ask, 1 s into the take, and asks for only 2 s.
-    await Bun.sleep(started + 3000 - Date.now());
-    const c = await call("compare_playing", { notes, bars: 1, listenSeconds: 2 });
-    expect(Date.now()).toBeGreaterThanOrEqual(started + 6000);
+    await clock.pass(3000);
+    const c = await clock.until(call("compare_playing", { notes, bars: 1, listenSeconds: 2 }));
+    // Half a beat after the click ends, for a late last hit.
+    expect(clock.now() - started).toBe(6250);
     expect(c.data.score).toMatchObject({ expected: 8, hit: 8, missed: 0 });
     expect(c.data.timing.against).toBe("the click");
-  }, 15000);
+  }));
 
   test("two plays at once leave one playback, and stop stops it", async () => {
     const { call } = await connect();
@@ -457,14 +468,16 @@ describe("mcp server", () => {
     expect((await call("status")).data.playback).toBeNull();
   });
 
-  test("long listens report progress", async () => {
+  test("long listens report progress", () => onClock(async (clock) => {
     const { client } = await connect();
     const seen: Array<{ progress: number; total?: number; message?: string }> = [];
-    await client.callTool({ name: "events", arguments: { listenMs: 2500 } }, { onprogress: (p) => seen.push(p) });
+    const t0 = clock.now();
+    await clock.until(client.callTool({ name: "events", arguments: { listenMs: 2500 } }, { onprogress: (p) => seen.push(p) }));
+    expect(clock.now() - t0).toBe(2500);
     expect(seen.map((p) => p.progress)).toEqual([1, 2]);
     expect(seen[0]).toMatchObject({ total: 3, message: "listening: 2 s left" });
     expect(seen[1]).toMatchObject({ message: "listening: 1 s left" });
-  });
+  }));
 
   test("cancelling a change doesn't leave it half done: it lands, and undo takes it back", async () => {
     const { client, call, session } = await connect();
@@ -581,7 +594,7 @@ describe("mcp server", () => {
     expect(lost.text).toContain("Unit unavailable");
     expect((await call("events", { since: 0, types: ["connection"] })).text).toContain('"state":"serial-lost"');
     unit.plug();
-    for (let i = 0; i < 50 && (await call("status")).data.connection.serial === null; i++) await Bun.sleep(100);
+    await until(async () => (await call("status")).data.connection.serial !== null, () => "the 404 to be back");
     expect((await call("read_pad", { pad: "A1" })).data.level).toBe(50);
     await call("undo");
     expect((await call("read_pad", { pad: "A1" })).data.level).toBe(127);
@@ -596,7 +609,7 @@ describe("mcp server", () => {
     expect((await call("write_file", { path, text: "second" })).isError).toBe(true);
     writes.push = Array.prototype.push;
     unit.plug();
-    for (let i = 0; i < 50 && (await call("status")).data.connection.serial === null; i++) await Bun.sleep(100);
+    await until(async () => (await call("status")).data.connection.serial !== null, () => "the 404 to be back");
     expect((await call("read_file", { path })).text).not.toContain("first");
     await call("undo");
     expect((await call("read_file", { path })).text).toContain("first");
