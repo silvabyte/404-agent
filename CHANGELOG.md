@@ -9,6 +9,12 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+- Loading a whole kit into another project no longer switches projects twice per pad, so it takes seconds and not over a minute.
+- `find_sounds` understands more styles, and a word it doesn't know no longer empties the answer. It says which words those were. "FM bass" finds the FM synth.
+- Fixed: `project`, `set_project` and `undo` failed for a project that wasn't open on the unit.
+- Fixed: on DOOM OS, `preview_pad` played the pad selected before.
+- Fixed: with several computers linked, the offline message could name one that never had the 404.
+
 ## 0.7.1 (2026-12-30)
 
 - Playing along takes far fewer calls. While your agent followed you play, it made one call per note, and each call sends the whole conversation again. Now it makes one per phrase: `events` with `waitMs` waits until you pause for 2 seconds. `pauseMs` changes that, and 0 returns at the first event as before. Sessions that only write beats or load sounds make as many calls as they did.
