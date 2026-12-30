@@ -9,12 +9,13 @@ import { Sp404Client } from "../device/client";
 import { FakeSp404 } from "../device/fake";
 import { unknownProjectEntries } from "../device/firmware";
 import type { FirmwareMode } from "../device/safety";
+import { keepLooking } from "../device/usb";
 import { findSerialPorts, openSerial, serialOpenHint, type Transport } from "../device/transport";
 import { readPadNames } from "./view";
 import type { ProjectSettings } from "../formats/project";
 import { projectDir, slotFromPatternFileName } from "../formats/pads";
 import { parsePattern, type Pattern } from "../formats/pattern";
-import { findSp404Midi, midiOpenHint, openRawMidi, type MidiPort } from "../midi/io";
+import { findSp404Midi, midiOpenHint, midiThere, openRawMidi, type MidiPort } from "../midi/io";
 import type { MidiMapOptions } from "../midi/map";
 
 export interface DeviceOptions {
@@ -45,11 +46,6 @@ export interface Device {
   refresh: Effect.Effect<void, Problem | WriteRefused>;
 }
 
-/** The USB paths (sysfs, /dev/ttyACM*, ALSA rawmidi, stty -F) are Linux-only; fake works anywhere. */
-export function hardwareSupported(): boolean {
-  return process.platform === "linux";
-}
-
 /** Open the unit for as long as the scope lasts. */
 export const openDevice = Effect.fnUntraced(function* (o: DeviceOptions, simulated?: FakeSp404): Effect.fn.Return<Device, UnitError, Scope.Scope> {
   const mode = o.serial ?? "required";
@@ -57,7 +53,7 @@ export const openDevice = Effect.fnUntraced(function* (o: DeviceOptions, simulat
   const fake = o.fake ? simulated ?? (yield* attempt(() => openSimulated(o))) : null;
   const link = mode === "off" ? null : yield* (fake ? connectSimulated(fake) : connectSerial(o)).pipe(
     // Without a unit, "optional" says why and carries on.
-    Effect.catchTag("DeviceUnavailable", (e) => (mode === "required" ? Effect.fail(e) : Effect.sync(() => { log(hardwareSupported() ? `(${e.message})` : e.message); return null; }))),
+    Effect.catchTag("DeviceUnavailable", (e) => (mode === "required" ? Effect.fail(e) : Effect.sync(() => { log(`(${e.message})`); return null; }))),
   );
   const kept = fake && o.fakeStateDir ? keepSimulated(fake, o.fakeStateDir, o) : null;
   if (kept) yield* Effect.addFinalizer(() => kept.saveIfChanged.pipe(Effect.catch((e) => Effect.sync(() => log(`(could not save the simulated unit: ${e.message})`)))));
@@ -73,8 +69,7 @@ export const openDevice = Effect.fnUntraced(function* (o: DeviceOptions, simulat
 interface SerialLink { transport: Transport; path: string }
 
 const connectSerial = Effect.fnUntraced(function* (o: DeviceOptions): Effect.fn.Return<SerialLink, DeviceUnavailable, Scope.Scope> {
-  if (!hardwareSupported()) return yield* new DeviceUnavailable({ message: "404-agent needs Linux to reach the 404." });
-  const path = o.port ?? findSerialPorts()[0]?.path;
+  const path = o.port ?? (yield* Effect.try({ try: () => findSerialPorts()[0]?.path, catch: (e) => new DeviceUnavailable({ message: messageOf(e) }) }));
   if (!path) return yield* new DeviceUnavailable({ message: "no SP-404MKII found. Plug it in with USB-C (no hub), power it on, and run `404-agent doctor`." });
   const transport = yield* openSerial(path).pipe(
     Effect.mapError((e) => new DeviceUnavailable({ message: `could not open ${path}: ${e.message}. ${serialOpenHint(e.cause)}` })),
@@ -127,18 +122,26 @@ export function resolveFirmware(setting: FirmwareMode | "auto", client: Sp404Cli
 /** Open the unit's USB MIDI port (or the simulated one). Null, with a logged hint, if it can't. */
 export function openMidiPort(o: Pick<DeviceOptions, "midi" | "log">, fake: FakeSp404 | null): Effect.Effect<MidiPort | null, never, Scope.Scope> {
   if (fake) return Effect.acquireRelease(attempt(() => fake.midiPort()), (p) => Effect.promise(() => p.close())).pipe(Effect.orElseSucceed(() => null));
-  const path = hardwareSupported() ? o.midi ?? findSp404Midi()?.path : undefined;
-  if (!path) return Effect.succeed(null);
-  return openRawMidi(path).pipe(
-    Effect.catch((e) => Effect.sync(() => { o.log?.(`(could not open MIDI ${path}: ${e.message}. ${midiOpenHint(e.cause)})`); return null; })),
+  return attempt(() => o.midi ?? findSp404Midi()?.path).pipe(
+    Effect.catch((e) => Effect.sync(() => { o.log?.(`(${e.message})`); return undefined; })),
+    Effect.flatMap((path) => (!path ? Effect.succeed(null) : openRawMidi(path).pipe(
+      Effect.catch((e) => Effect.sync(() => { o.log?.(`(could not open MIDI ${path}: ${e.message}. ${midiOpenHint(e.cause)})`); return null; })),
+    ))),
   );
+}
+
+/** Is the 404 plugged in? With a port of your own choice: is that there? */
+export function serialThere(port?: string): boolean {
+  if (!port) return findSerialPorts(true).length > 0;
+  // Windows has COM ports as names, not files.
+  const com = /^(?:\\\\\.\\)?(COM\d+)$/i.exec(port)?.[1]?.toUpperCase();
+  return com ? keepLooking().some((p) => p.path.toUpperCase() === `\\\\.\\${com}`) : existsSync(port);
 }
 
 /** Whether there's a port to open, without opening it. Cheap enough to ask every few seconds. */
 export function pluggedIn(o: Pick<DeviceOptions, "port" | "midi">, fake: FakeSp404 | null): { serial: boolean; midi: boolean } {
   if (fake) return { serial: fake.plugged, midi: fake.plugged };
-  if (!hardwareSupported()) return { serial: false, midi: false };
-  return { serial: o.port ? existsSync(o.port) : findSerialPorts().length > 0, midi: o.midi ? existsSync(o.midi) : !!findSp404Midi() };
+  return { serial: serialThere(o.port), midi: o.midi ? midiThere(o.midi) : !!findSp404Midi(true) };
 }
 
 export interface ProjectContext {

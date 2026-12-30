@@ -9,7 +9,7 @@ import { CATALOGUE, catalogue } from "../scripts/catalogue";
 import { LocalAccount } from "../src/link/account";
 import { Link } from "../src/link/link";
 import { marks } from "../src/link/mark";
-import { askRelease, listen } from "../src/link/release";
+import { askRelease, linkSocket, listen } from "../src/link/release";
 import { unitFile } from "../src/link/service";
 import { Session } from "../src/live/session";
 import { remoteFiles } from "../src/mcp/files";
@@ -106,7 +106,8 @@ describe("computer first", () => {
     const info = await run(a.info());
     expect(info.keys.map((k) => k.kind).sort()).toEqual(["agent", "computer"]);
     expect(info.computers).toMatchObject([{ unit: { connected: true, firmware: "stock" } }]);
-    expect(statSync(join(tmp, `pc-${n}`, "account.json")).mode & 0o777).toBe(0o600);
+    // Windows keeps other users out of the home folder itself.
+    if (process.platform !== "win32") expect(statSync(join(tmp, `pc-${n}`, "account.json")).mode & 0o777).toBe(0o600);
   });
 
   test("progress and cancelling reach the computer", async () => {
@@ -129,7 +130,7 @@ describe("computer first", () => {
     const a = computer();
     await run(a.ensure());
     const { link: l, session } = await link(a);
-    const sock = join(tmp, "l.sock");
+    const sock = linkSocket(mkdtempSync(join(tmp, "l-")));
     const door = await open(listen(sock, l.release()));
     const { call } = await agent(await run(a.agentKey("x")));
     await call("status");

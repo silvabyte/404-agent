@@ -9,9 +9,9 @@ import { run } from "./run";
 
 const REAL_TIME = /\bBun\.(sleep|sleepSync|nanoseconds)\b|\bset(Timeout|Interval|Immediate|SystemTime)\b|\bDate\.now\b|\bnew Date\(\)|\bperformance\b|\bhrtime\b|\btimers\b|\bEffect\.(sleep|delay|timeout\w*)\b|\bAbortSignal\.timeout\b/;
 /** The clock itself, the one place that waits in real time, and the far end of the pretend cable (a worker). */
-const MAY = ["clock.ts", "wait.ts", "plugged-worker.ts", "clock.test.ts"];
+const MAY = ["clock.ts", "wait.ts", "plugged-worker.ts", "usb-child.ts", "clock.test.ts"];
 /** Tests on real ports, which have to give the other end a moment. */
-const MAY_PAUSE = ["port.test.ts", "unplug.test.ts", "wait.ts", "clock.test.ts"];
+const MAY_PAUSE = ["port.test.ts", "usb.test.ts", "unplug.test.ts", "wait.ts", "clock.test.ts"];
 
 test("no test sleeps, sets timers or reads the time on the real clock", () => {
   const found: string[] = [];

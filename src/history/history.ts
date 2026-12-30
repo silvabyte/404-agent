@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname, join } from "node:path";
 import { Cause, Effect, Exit, Semaphore } from "effect";
 import { attempt, messageOf, Problem, type UnitError } from "../errors";
+import { GIT } from "./git";
 
 export interface UnitIO {
   /** Give `each` the current contents of these keys on the unit, or null for what doesn't exist there. In any order. */
@@ -47,6 +48,9 @@ export const hasGitName = (path: string) => path.split("/").some((s) => /^(\.git
 
 const MAX_UNDO = 1000;
 
+/** Out of reach of a terminal's Ctrl-C. On Windows a hidden console of its own does that; detached, git's own children would each open a window. */
+const APART = process.platform === "win32" ? { windowsHide: true } : { detached: true };
+
 export class History {
   /** One change, undo or redo at a time. */
   private lock = Semaphore.makeUnsafe(1);
@@ -55,7 +59,7 @@ export class History {
 
   /** In a session of its own: Ctrl-C reaches every program in the terminal's, and this one has a change to record. */
   private git(args: string[]) {
-    const r = Bun.spawnSync(["git", "-C", this.dir, "-c", "user.name=404-agent", "-c", "user.email=404-agent@localhost", "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
+    const r = Bun.spawnSync([...GIT, "-C", this.dir, "-c", "user.name=404-agent", "-c", "user.email=404-agent@localhost", "-c", "commit.gpgsign=false", ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", ...APART });
     return { status: r.exitCode, stdout: r.stdout, stderr: r.stderr };
   }
 

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>dev.404agent.usb</string>
+	<key>CFBundleName</key>
+	<string>404-agent</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>To hear your SP-404MKII, which is a sound input on this Mac.</string>
+</dict>
+</plist>

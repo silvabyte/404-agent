@@ -5,6 +5,7 @@
  */
 import { hasGitName } from "../history/history";
 import { spawnSync } from "node:child_process";
+import { GIT } from "../history/git";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Effect, type Scope } from "effect";
@@ -112,7 +113,7 @@ export function renderProject(name: string, root: string, conf: ProjectConf | nu
 }
 
 function gitCommit(store: string, message: string): string | null {
-  const git = (...args: string[]) => spawnSync("git", ["-C", store, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" });
+  const git = (...args: string[]) => spawnSync(GIT[0]!, [...GIT.slice(1), "-C", store, ...args], { encoding: "utf8" });
   if (!existsSync(join(store, ".git"))) {
     if (git("init", "-q").status !== 0) return null;
   }

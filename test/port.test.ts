@@ -1,5 +1,5 @@
-/** The serial and MIDI ports, on named pipes: like the 404's, they can be opened again and have nothing to read for a while. */
-import { expect, test } from "bun:test";
+/** Linux opens the ports as files (usb.test.ts has the others). The serial and MIDI ports, on named pipes: like the 404's, they can be opened again and have nothing to read for a while. */
+import { expect, test as anywhere } from "bun:test";
 import { closeSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import { openPort } from "../src/device/port";
 import { pause, until } from "./wait";
 
 const dir = mkdtempSync(join(tmpdir(), "404-agent-port-"));
+const test = anywhere.skipIf(process.platform !== "linux");
 let n = 0;
 function pipe(): string {
   const path = join(dir, `pipe-${++n}`);

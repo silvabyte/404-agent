@@ -4,7 +4,7 @@ import { guide } from "../mcp/guide";
 import { Dropped, type Account, type CallFailure, type Progress } from "./account";
 import catalogue from "./catalogue.json";
 import { connecting, mcpEndpoint } from "./mcp";
-import { DEFAULT_SERVER, INSTALL, isTest, type ToolResult } from "./protocol";
+import { DEFAULT_SERVER, INSTALL, INSTALL_WINDOWS, isTest, type ToolResult } from "./protocol";
 import { fault, makeCode, type Asks, type DirectoryApi, type ServerFault, type UsageCalls, type Who } from "./services";
 import { newId } from "./signing";
 import type { LinkState } from "./store";
@@ -29,7 +29,7 @@ const explain = Effect.fnUntraced(function* (f: CallFailure, account: string, c:
   if (f._tag === "Dropped") return say(f.message);
   if (f._tag === "Offline") return say(`The computer with the 404 (${f.computer}) is offline. Turn it on. If it's on, run this on it: 404-agent link`);
   const where = `link ${yield* makeCode(c.directory, account, "agent")}${c.origin === DEFAULT_SERVER ? "" : ` --server ${c.origin}`}`;
-  return say(`No computer is linked yet. On the computer the 404 is plugged into (Linux), run:\n\n  ${INSTALL} ${where}\n\nIf 404-agent is already installed there: 404-agent ${where}\n\nThe code works once, for 15 minutes. Then try again.`);
+  return say(`No computer is linked yet. On the computer the 404 is plugged into, run this (Linux, macOS):\n\n  ${INSTALL} ${where}\n\nOr on Windows, in PowerShell:\n\n  ${INSTALL_WINDOWS} ${where}\n\nIf 404-agent is already installed there: 404-agent ${where}\n\nThe code works once, for 15 minutes. Then try again.`);
 });
 
 /** The 404 can be plugged into any computer on the account, and moved. Say so when that's what the agent needs to know. */

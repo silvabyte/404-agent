@@ -1,20 +1,32 @@
-/** Keep the link running in the background, from login on: a systemd user service. */
+/**
+ * Keep the link running in the background, from login on, with what the system has for it: a systemd user service, a
+ * launchd agent (launchd.ts) or a Windows startup app (startup.ts). Each starts the link again if it fails, and lets it
+ * finish a change to the unit when it's stopped.
+ */
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Effect } from "effect";
 import { attempt, type Problem, type WriteRefused } from "../errors";
+import { launchd } from "./launchd";
+import { startup } from "./startup";
+
+/** These throw with the system's own words when something fails. */
+export interface Background {
+  /** Can this user have one here? */
+  can(): boolean;
+  installed(): boolean;
+  /** Install or update it, and (re)start it. */
+  install(command: string[], env: Record<string, string>): void;
+  restart(): void;
+  /** Stop it and take it out. */
+  remove(): void;
+}
 
 export const SERVICE = "404-agent.service";
 const file = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "systemd", "user", SERVICE);
 const systemctl = (...args: string[]) => spawnSync("systemctl", ["--user", ...args], { encoding: "utf8" });
-
-export function canService(): boolean {
-  if (process.platform !== "linux") return false;
-  const r = systemctl("is-system-running");
-  return !r.error && /^(running|degraded|starting|initializing)/.test(r.stdout ?? "");
-}
 
 /** systemd splits ExecStart on spaces and expands % and $. */
 const quote = (s: string) => `"${s.replace(/[\\"]/g, "\\$&").replace(/%/g, "%%").replace(/\$/g, "$$$$")}"`;
@@ -35,23 +47,41 @@ WantedBy=default.target
 `;
 }
 
-/** Install or update it, and (re)start it. Fails with systemd's own words. */
-export const startService = (command: string[], env: Record<string, string>): Effect.Effect<void, Problem | WriteRefused> => attempt(() => {
-  mkdirSync(join(file(), ".."), { recursive: true });
-  writeFileSync(file(), unitFile(command, env));
-  for (const args of [["daemon-reload"], ["enable", SERVICE], ["restart", SERVICE]]) {
-    const r = systemctl(...args);
-    if (r.status !== 0) throw new Error(`systemctl --user ${args.join(" ")} failed: ${(r.stderr ?? "").trim()}`);
-  }
-});
+function must(...args: string[]) {
+  const r = systemctl(...args);
+  if (r.status !== 0) throw new Error(`systemctl --user ${args.join(" ")} failed: ${(r.stderr ?? "").trim()}`);
+}
 
+const systemd: Background = {
+  can() {
+    const r = systemctl("is-system-running");
+    return !r.error && /^(running|degraded|starting|initializing)/.test(r.stdout ?? "");
+  },
+  installed: () => existsSync(file()),
+  install(command, env) {
+    mkdirSync(join(file(), ".."), { recursive: true });
+    writeFileSync(file(), unitFile(command, env));
+    must("daemon-reload");
+    must("enable", SERVICE);
+    must("restart", SERVICE);
+  },
+  restart: () => must("restart", SERVICE),
+  remove() {
+    systemctl("disable", "--now", SERVICE);
+    rmSync(file(), { force: true });
+    systemctl("daemon-reload");
+  },
+};
+
+const here = process.platform === "darwin" ? launchd : process.platform === "win32" ? startup : systemd;
+
+type Done<A> = Effect.Effect<A, Problem | WriteRefused>;
+
+export const canService = () => here.can();
+export const serviceInstalled = () => here.installed();
+/** Install or update it, and (re)start it. */
+export const startService = (command: string[], env: Record<string, string>): Done<void> => attempt(() => here.install(command, env));
 /** Stop it and take it out. False if it wasn't there. */
-export const stopService: Effect.Effect<boolean, Problem | WriteRefused> = attempt(() => {
-  if (!existsSync(file())) return false;
-  systemctl("disable", "--now", SERVICE);
-  rmSync(file(), { force: true });
-  systemctl("daemon-reload");
-  return true;
-});
-
-export const serviceInstalled = () => existsSync(file());
+export const stopService: Done<boolean> = attempt(() => here.installed() && (here.remove(), true));
+/** Start it again, after an update. False if it isn't there. */
+export const restartService: Done<boolean> = attempt(() => here.installed() && (here.restart(), true));

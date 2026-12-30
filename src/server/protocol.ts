@@ -36,3 +36,5 @@ export const isTest = (request: Request): boolean => request.headers.has(TEST_HE
 
 export const DEFAULT_SERVER = "https://mcp.404agent.dev";
 export const INSTALL = "curl -fsSL https://404agent.dev/install.sh | sh -s --";
+/** The same, for PowerShell. */
+export const INSTALL_WINDOWS = "& ([scriptblock]::Create((irm https://404agent.dev/install.ps1)))";

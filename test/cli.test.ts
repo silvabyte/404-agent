@@ -90,7 +90,7 @@ describe("cli --fake", () => {
 
   test("setup --local prints the config for Claude Code, OpenCode or any MCP client", () => {
     const claude = run(["setup", "claude", "--local", "--firmware", "doomos"], home).out;
-    expect(claude).toMatch(/claude mcp add -s user sp404 -- \S+ \S+cli\.ts mcp --local --firmware doomos/);
+    expect(claude).toMatch(/claude mcp add -s user sp404 -- .*cli\.ts'? mcp --local --firmware doomos/);
     const oc = run(["setup", "opencode", "--local", "--fake", "--fake-play"], home).out;
     const cfg = JSON.parse(oc.slice(oc.indexOf("{"), oc.lastIndexOf("}") + 1));
     expect(cfg.mcp["sp404-sim"]).toMatchObject({ type: "local", enabled: true });
@@ -188,7 +188,8 @@ describe("cli --fake", () => {
     expect(run(["undo", "0", "--fake"], h).code).toBe(1);
   }, 15000);
 
-  test("Ctrl-C while a change is being recorded: it's still on the undo stack", async () => {
+  // Windows has no scripts that can stand in for git, and no signals to send.
+  test.skipIf(process.platform === "win32")("Ctrl-C while a change is being recorded: it's still on the undo stack", async () => {
     // A terminal sends Ctrl-C to every program in it, git too. This git is slow, so there's time to press it.
     const home = mkdtempSync(join(tmpdir(), "404-agent-")), bin = mkdtempSync(join(tmpdir(), "404-agent-bin-")), recording = join(home, "recording");
     writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *"404-agent change #"*) touch "${recording}"; sleep 1;; esac\nexec "${Bun.which("git")}" "$@"\n`, { mode: 0o755 });

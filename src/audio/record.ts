@@ -1,9 +1,10 @@
 /**
  * Hearing the unit: over USB the 404 is also a sound card, and sends its main output to the computer. ALSA records it. If
- * another program has the card, like PipeWire, that's asked for it instead.
+ * another program has the card, like PipeWire, that's asked for it instead. On macOS and Windows the USB helper records it.
  */
 import { readFileSync } from "node:fs";
 import { Effect } from "effect";
+import { recordHelped, usbPorts, viaHelper } from "../device/usb";
 import { messageOf, Problem } from "../errors";
 import { parseWav, RATE, type Pcm } from "./pcm";
 
@@ -25,7 +26,17 @@ const output = Effect.fnUntraced(function* (cmd: string[], timeoutMs: number): E
   return new Uint8Array(out);
 });
 
-export const recordUnit: RecordUnit = (seconds) => Effect.gen(function* () {
+const read = (wav: Uint8Array) => Effect.try({ try: () => parseWav(wav), catch: (e) => new Problem({ message: `can't read the recording: ${messageOf(e)}` }) });
+
+export const recordUnit: RecordUnit = (seconds) => (viaHelper ? recordByName(seconds) : recordAlsa(seconds));
+
+const recordByName: RecordUnit = (seconds) => Effect.gen(function* () {
+  const name = (yield* Effect.try({ try: usbPorts, catch: (e) => new Problem({ message: messageOf(e) }) })).find((p) => p.kind === "audio" && /SP-?404/i.test(p.path))?.path;
+  if (!name) return yield* new Problem({ message: "the 404 doesn't show up as a sound input on this computer, so it can't be heard from here" });
+  return yield* read(yield* Effect.tryPromise({ try: () => recordHelped(name, Math.ceil(seconds)), catch: (e) => new Problem({ message: `can't record the 404: ${messageOf(e)}` }) }));
+});
+
+const recordAlsa: RecordUnit = (seconds) => Effect.gen(function* () {
   const card = yield* Effect.try({ try: () => cardIn(readFileSync("/proc/asound/cards", "utf8")), catch: () => new Problem({ message: "this computer has no ALSA sound cards" }) });
   if (card === null) return yield* new Problem({ message: "the 404 doesn't show up as a sound card on this computer (see /proc/asound/cards), so it can't be heard from here" });
   const wait = seconds * 1000 + 5000, whole = Math.ceil(seconds);
@@ -37,5 +48,5 @@ export const recordUnit: RecordUnit = (seconds) => Effect.gen(function* () {
     return yield* output(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "pulse", "-i", source, "-t", String(whole), "-ar", String(RATE), "-ac", "2", "-c:a", "pcm_s16le", "-f", "wav", "-"], wait);
   });
   const wav = yield* direct.pipe(Effect.catch((a) => shared.pipe(Effect.mapError((b) => new Problem({ message: `can't record the 404: ${a.message}; ${b.message}` })))));
-  return yield* Effect.try({ try: () => parseWav(wav), catch: (e) => new Problem({ message: `can't read the recording: ${messageOf(e)}` }) });
+  return yield* read(wav);
 });
