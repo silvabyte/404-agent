@@ -134,7 +134,7 @@ describe("cli --fake", () => {
       const tools = (await client.listTools()).tools.map((t) => t.name);
       expect(tools).toContain("events");
       const r = (await client.callTool({ name: "events", arguments: { waitMs: 5000, types: ["pad"] } })) as { content: Array<{ text: string }> };
-      expect(r.content[0]!.text).toContain('"type":"pad"');
+      expect(r.content[0]!.text).toMatch(/\d\.\d\d A[123] 100/);
       // Full control with no flag: a change goes straight through and is versioned.
       const w = (await client.callTool({ name: "set_pad", arguments: { pad: "A1", settings: { level: 99 } } })) as { content: Array<{ text: string }>; isError?: boolean };
       expect(w.isError).toBeFalsy();

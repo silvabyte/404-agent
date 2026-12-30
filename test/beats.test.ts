@@ -4,7 +4,7 @@ import { Effect } from "effect";
 import { encodeWav } from "../src/audio/pcm";
 import { findFiles } from "../src/device/search";
 import { compose } from "../src/formats/compose";
-import { renderGrid } from "../src/formats/grid";
+import { foldGrid, renderGrid } from "../src/formats/grid";
 import { info, notes, parsePattern, serializePattern } from "../src/formats/pattern";
 import { patternToSteps } from "../src/formats/steps";
 import { closeAll, connect } from "./agent";
@@ -22,7 +22,7 @@ test("a four-bar beat in four lines: repeats, short rows that loop, accents and 
   expect(w.isError).toBe(false);
   expect(w.data).toMatchObject({ bars: 4, noteCount: 16 + 12 + 34 + 4 });
   expect(w.data.next).toContain("play_pattern");
-  const back = (await call("read_pattern", { slot: "B1" })).data;
+  const back = (await call("read_pattern", { slot: "B1", notes: true })).data;
   const of = (pad: string) => back.notes.filter((n: any) => n.pad === pad);
   expect(of("A1").map((n: any) => n.step)).toEqual(Array.from({ length: 16 }, (_, i) => i * 4));
   expect(of("A2").slice(0, 3).map((n: any) => [n.step, n.velocity])).toEqual([[4, 127], [12, 127], [15, 70]]);
@@ -34,6 +34,12 @@ test("what's drawn can be written: a printed grid gives the same grid back", () 
     const drawn = renderGrid(compose({ grid }).pattern, { 36: "A | NAME", 159: "LAST (2)" });
     expect(renderGrid(compose({ grid: drawn }).pattern, { 36: "A | NAME", 159: "LAST (2)" })).toBe(drawn);
   }
+  // As the tools draw it: every velocity a letter stands for, held notes, and repeats folded up.
+  const beat = "A1 |x... 4--- X..o 1..9| x4\nA2 |x... .... .... .... | .... x... .... ....| x2\nA3 |.... .... .... .... | .... .... .... .... | .... .... .... .... | .... .... .... x---|";
+  const p = compose({ grid: beat }).pattern, folded = foldGrid(renderGrid(p, {}, { exact: true }));
+  expect(folded).toContain("|x... 4--- X..o 1..9| x4\n");
+  expect(folded).toContain("|x... .... .... .... | .... x... .... ....| x2\n");
+  expect(patternToSteps(compose({ grid: folded }).pattern)).toEqual(patternToSteps(p));
   expect(info(compose({ grid: "# 1 bar(s) of 3/4\nC5 |x... x... x...|" }).pattern)).toMatchObject({ bars: 1, beatsPerBar: 3 });
 });
 
@@ -87,12 +93,12 @@ test("a small edit leaves everything else in the pattern exactly as it was", () 
 
 test("editing a slot from chat: startFrom, and undo puts the old one back", async () => {
   const { call } = await connect();
-  const before = (await call("read_pattern", { slot: "A1" })).data.notes;
+  const now = async () => (await call("read_pattern", { slot: "A1", notes: true })).data.notes, before = await now();
   const e = await call("write_pattern", { slot: "A1", startFrom: "A1", grid: "A6 |.... x... .... x...|" });
   expect(e.data.noteCount).toBe(14);
-  expect((await call("read_pattern", { slot: "A1" })).data.notes.filter((n: any) => n.pad !== "A6")).toEqual(before);
+  expect((await now()).filter((n: any) => n.pad !== "A6")).toEqual(before);
   await call("undo");
-  expect((await call("read_pattern", { slot: "A1" })).data.notes).toEqual(before);
+  expect(await now()).toEqual(before);
   expect((await call("write_pattern", { slot: "A1", grid: "A1 |x|" })).isError).toBe(true);
   expect((await call("changes")).data.undoDepth).toBe(0);
 });
@@ -103,15 +109,15 @@ test("find a kit on the SD card and load it, folder or single files, undone in o
   for (const [i, f] of ["01 Kick.wav", "02 Snare.wav", "10 Hat.WAV", "._01 Kick.wav", "readme.txt"].entries()) unit.putFile(`sd:IMPORT/drum_machines/Roland_TR-909/${f}`, wav(3 + i));
 
   const page = (await call("list_files", { path: "SD:IMPORT/drum_machines" })).data;
-  expect(page).toMatchObject({ total: 321, truncated: true, nextOffset: 300 });
-  expect((await call("list_files", { path: "SD:IMPORT/drum_machines", offset: 300 })).data.entries.map((e: any) => e.name)).toContain("Roland_TR-909");
+  expect(page).toMatchObject({ total: 321, nextOffset: 100 });
+  expect((await call("list_files", { path: "SD:IMPORT/drum_machines", offset: 300 })).data).toMatchObject({ folders: expect.arrayContaining(["Roland_TR-909"]), files: {} });
 
   const kit = (await call("find_files", { query: "tr 909" })).data;
-  expect(kit.found).toEqual([{ path: "SD:IMPORT/drum_machines/Roland_TR-909", folder: true }]);
-  const snare = (await call("find_files", { query: "909 snare" })).data.found[0].path;
+  expect(kit.found).toEqual(["SD:IMPORT/drum_machines/Roland_TR-909/"]);
+  const snare = (await call("find_files", { query: "909 snare" })).data.found[0];
 
-  const loaded = await call("load_kit", { folder: kit.found[0].path, startPad: "C1", settings: { level: 90 } });
-  expect(loaded.data.loaded.map((p: any) => [p.pad, p.name])).toEqual([["C1", "01 Kick"], ["C2", "02 Snare"], ["C3", "10 Hat"]]);
+  const loaded = await call("load_kit", { folder: kit.found[0], startPad: "C1", settings: { level: 90 } });
+  expect(loaded.data.loaded).toEqual(["C1 01 Kick (0.1 s)", "C2 02 Snare (0.1 s)", "C3 10 Hat (0.1 s)"]);
   expect((await call("load_sample", { pad: "D1", file: snare, name: "SN" })).data.settings).toMatchObject({ name: "SN", lengthFrames: 4800 });
   await call("undo", { steps: 2 });
   for (const pad of ["C1", "C3", "D1"]) expect((await call("read_pad", { pad })).data.empty).toBe(true);

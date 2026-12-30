@@ -2,28 +2,32 @@
 import { z } from "zod";
 import { attempt } from "../errors";
 import { BUS_FX, CHROMATIC, GROOVES, HUMANIZE, PLAY_MODES } from "../formats/padblock";
-import { GRID_LETTERS, GRID_PITCHES } from "../formats/compose";
-import { parsePadLabel } from "../formats/pads";
+import { GRID_KEY, GRID_PITCHES } from "../formats/compose";
+import { BANKS, parsePadLabel } from "../formats/pads";
 
-export const PadLabel = z.string().describe("Pad label, A1..J16 (bank letter + pad number)");
+export const PadLabel = z.string().describe("A1..J16");
 export const StepNote = z.object({
-  step: z.number().int().min(0).describe("16th-note step from 0 (16 per 4/4 bar)"),
+  step: z.number().int().min(0).describe("16th note, from 0"),
   pad: PadLabel,
-  velocity: z.number().int().min(1).max(127).optional().describe("1-127, default 110"),
-  lengthSteps: z.number().int().min(1).optional().describe("Gate length in 16th steps, default 1"),
+  velocity: z.number().int().min(1).max(127).optional().describe("Default 110"),
+  lengthSteps: z.number().int().min(1).optional().describe("Default 1"),
   pitch: z.number().int().min(-12).max(12).optional().describe("Semitones from the pad's own pitch"),
 });
 export const Hits = z.array(z.object({
   pad: PadLabel,
   velocity: z.number().int().min(1).max(127).optional(),
-  atMs: z.number().int().min(0).max(30000).optional().describe("Delay from now in ms, default 0"),
+  atMs: z.number().int().min(0).max(30000).optional().describe("Delay from now, default 0"),
 })).min(1).max(256);
+export const Bank = z.enum(BANKS.split("") as [string, ...string[]]);
 export const Bars = z.number().int().min(1).max(64).describe("Pattern length in bars (4/4)");
 export const Project = z.number().int().min(1).max(16).optional().describe("Project 1-16 (default: the unit's current project)");
 // Waits stay under 50 s: MCP SDK clients time requests out at 60 s by default.
 export const Listen = z.number().min(1).max(50).optional().describe("Wait this long first, while the person plays; the window defaults to this");
 
-export const Grid = z.string().max(20000).optional().describe(`Steps as text, one row per pad, 16 per bar, as read_pattern draws them: "A1 |x... x... x... x...| x4". ${GRID_LETTERS}. x4 repeats a row, and shorter rows loop to fill the pattern. ${GRID_PITCHES}`);
+export const Grid = z.string().max(20000).optional().describe(`One row per pad, 16 steps per bar, as read_pattern draws them: "A1 |x... X... x..5 x---| x4". ${GRID_KEY}. x4 repeats a row; shorter rows loop. ${GRID_PITCHES}`);
+
+/** Off by default: a grid says nearly the same in a tenth of the size. */
+export const AsNotes = z.boolean().optional().describe("Also list every note, for exact velocities and lengths. Long: the grid has velocities to within 7");
 
 export const PatternSource = {
   grid: Grid,

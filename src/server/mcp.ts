@@ -4,7 +4,7 @@
  */
 import { createMcpHandler, Server } from "@modelcontextprotocol/server";
 import type { Effect } from "effect";
-import { GUIDE, REMOTE_INSTRUCTIONS } from "../mcp/guide";
+import { GUIDES, REMOTE_INSTRUCTIONS } from "../mcp/guide";
 import { FOCUS, promptDescription, PROMPTS, promptText } from "../mcp/prompts";
 import type { Progress } from "./account";
 import catalogue from "./catalogue.json";
@@ -13,8 +13,8 @@ import type { ServerFault } from "./services";
 
 export interface McpBackend {
   version: string;
-  /** The guide's text, which depends on the 404's firmware. */
-  guide: Effect.Effect<string, ServerFault>;
+  /** A page of the guide (one of GUIDES), which depends on the 404's firmware. */
+  guide: (uri: string) => Effect.Effect<string, ServerFault>;
   /** Run a tool. `signal` says the client gave up on it. */
   call: (tool: string, args: Record<string, unknown>, o: { signal: AbortSignal; onProgress?: (p: Progress) => void }) => Effect.Effect<ToolResult, ServerFault>;
   /** The SDK's handlers are promises. This runs an Effect as one. */
@@ -52,11 +52,12 @@ export function relayServer(b: McpBackend): Server {
     if (!p) throw new Error(`no prompt "${req.params.name}"`);
     return { description: promptDescription(p), messages: [{ role: "user" as const, content: { type: "text" as const, text: promptText(p, req.params.arguments?.focus) } }] };
   });
-  server.setRequestHandler("resources/list", () => ({ resources: [GUIDE] }));
+  server.setRequestHandler("resources/list", () => ({ resources: GUIDES }));
   server.setRequestHandler("resources/templates/list", () => ({ resourceTemplates: [] }));
   server.setRequestHandler("resources/read", async (req) => {
-    if (req.params.uri !== GUIDE.uri) throw new Error(`no resource ${req.params.uri}`);
-    return { contents: [{ uri: GUIDE.uri, mimeType: GUIDE.mimeType, text: await b.run(b.guide) }] };
+    const page = GUIDES.find((g) => g.uri === req.params.uri);
+    if (!page) throw new Error(`no resource ${req.params.uri}`);
+    return { contents: [{ uri: page.uri, mimeType: page.mimeType, text: await b.run(b.guide(page.uri)) }] };
   });
   return server;
 }

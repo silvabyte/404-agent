@@ -17,14 +17,14 @@ test("a melody is written in notes or semitones, reads back the same, and keeps 
   const grid = "A1 |x... x... x... x...|\nB1 @C2  |x-.. .... .... ....|\nB1 @Eb2 |.... x-.. .... ....|\nB1 @Bb1 |.... .... x--- ....|\nB2 @C3 |x--- ---- ---- ----|\nB2 @G3 |x--- ---- ---- ----|";
   const w = await call("write_pattern", { slot: "A9", grid });
   expect(w.isError).toBe(false);
-  const read = await call("read_pattern", { slot: "A9" });
+  const read = await call("read_pattern", { slot: "A9", notes: true });
   expect(read.data.notes.filter((n: any) => n.pad === "B1")).toEqual([
     { step: 0, pad: "B1", velocity: 110, lengthSteps: 2, pitch: 0 }, { step: 4, pad: "B1", velocity: 110, lengthSteps: 2, pitch: 3 }, { step: 8, pad: "B1", velocity: 110, lengthSteps: 4, pitch: -2 }]);
   expect(read.text).toMatch(/B1 +@D#2 .*\|\.\.\.\. x-\.\. \.\.\.\. \.\.\.\.\|/);
   // The grid it draws can be written as it is.
   await call("write_pattern", { slot: "A10", grid: read.text.slice(read.text.indexOf("# 1 bar")) });
   const played = (r: typeof read) => r.data.notes.map((n: any) => `${n.pad} ${n.step} ${n.pitch} ${n.lengthSteps}`).sort();
-  expect(played(await call("read_pattern", { slot: "A10" }))).toEqual(played(read));
+  expect(played(await call("read_pattern", { slot: "A10", notes: true }))).toEqual(played(read));
 
   expect((await call("write_pattern", { slot: "A9", grid: "B1 @C4 |x... .... .... ....|" })).text).toContain("24 semitones above C2");
   expect((await call("write_pattern", { slot: "A9", grid: "A1 @C2 |x... .... .... ....|" })).text).toContain("semitones from the pad's own pitch");

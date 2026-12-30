@@ -19,6 +19,10 @@ async function onDoom(clock: Clock, o: Parameters<typeof connect>[0] = {}) {
   return { ...a, call, unit: a.session.fake! };
 }
 
+/** The instruments on a project's pads, as an agent reads them: {B1: "FM"}. */
+const instruments = async (call: Awaited<ReturnType<typeof onDoom>>["call"]) => Object.fromEntries(Object.entries((await call("project")).data.pads as Record<string, string>)
+  .flatMap(([pad, name]) => { const on = / \(([^()]+)\)$/.exec(name); return on ? [[pad, on[1]]] : []; }));
+
 test("an instrument goes on a pad by name, in the open project or another, and undo and redo take it off and put it back", () => onClock(async (clock) => {
   const { call, unit } = await onDoom(clock);
   for (const project of [1, 2]) {
@@ -26,7 +30,7 @@ test("an instrument goes on a pad by name, in the open project or another, and u
     expect(put.data).toMatchObject({ pad: "B1", linked: true, instrument: { name: "FM", note: "C2", settings: { octave: 2 } } });
     expect(Math.abs(put.data.instrument.settings.decay - 400)).toBeLessThan(10);
     expect((await call("read_pad", { pad: "B1", project })).data.instrument).toEqual(put.data.instrument);
-    expect((await call("project", { project })).data.pads).toContainEqual({ pad: "B1", name: "FM KEYS", instrument: "FM" });
+    expect((await call("project", { project })).data.pads.B1).toBe("FM KEYS (FM)");
 
     await call("undo");
     expect((await call("read_pad", { pad: "B1", project })).data).toMatchObject({ empty: true });
@@ -43,16 +47,16 @@ test("all 20 instruments load by name, each with sounds of its own, mixed with s
   const pads = INSTRUMENTS.map((i, k) => ({ pad: `${"CD"[k >> 4]}${(k % 16) + 1}`, instrument: i.name }));
   const r = await call("load_kit", { pads: [...pads, { pad: "D16", synth: { seconds: 0.1, layers: [{ wave: "noise" }] } }] });
   expect(r.data.problem).toBeUndefined();
-  expect(r.data.loaded.filter((p: any) => p.linked)).toHaveLength(20);
-  const on = (await call("project")).data.pads.filter((p: any) => p.instrument);
-  expect(on.map((p: any) => p.instrument)).toEqual(INSTRUMENTS.map((i) => i.name));
+  expect(r.data.loaded).toHaveLength(21);
+  expect(Object.values(await instruments(call))).toEqual(INSTRUMENTS.map((i) => i.name));
   expect((await call("undo")).data.undone).toHaveLength(1);
-  expect((await call("project")).data.pads.filter((p: any) => p.instrument)).toEqual([]);
+  expect(await instruments(call)).toEqual({});
 }));
 
 test("a kit loads by name, and a bank the person loaded in DOOM OS copies to another project with its instruments", () => onClock(async (clock) => {
   const { call, unit } = await onDoom(clock);
-  expect((await call("load_kit", { kit: "New Wave kit", startPad: "B1" })).data.loaded.every((p: any) => p.linked)).toBe(true);
+  expect((await call("load_kit", { kit: "New Wave kit", startPad: "B1" })).data).not.toHaveProperty("problem");
+  expect(Object.keys(await instruments(call))).toHaveLength(16);
   await call("set_instrument", { pad: "B1", settings: { drive: 99 } });
   await call("set_pad", { pad: "B1", settings: { level: 77 } });
   const copy = await call("load_kit", { copyFrom: { project: 1, bank: "B" }, startPad: "C1", project: 3 });
@@ -81,7 +85,7 @@ test("changing settings changes only those, and a wrong one says what there is",
 
 test("instruments stay instruments when their pads are renamed, moved, swapped or trimmed, and go when a sample or nothing replaces them", () => onClock(async (clock) => {
   const { call, unit } = await onDoom(clock);
-  const on = async () => Object.fromEntries((await call("project")).data.pads.filter((p: any) => p.instrument).map((p: any) => [p.pad, p.instrument]));
+  const on = () => instruments(call);
   // Something else DOOM OS keeps in the file, which has to come through all of this untouched.
   const lock = new Uint8Array(84).fill(7);
   lock.set(new TextEncoder().encode("LOCK"), 4);

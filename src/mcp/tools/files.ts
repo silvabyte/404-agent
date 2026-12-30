@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { z } from "zod";
 import { attempt } from "../../errors";
+import { clip } from "../brief";
 import { CHANGES, READS } from "../schemas";
 import { fail, ok, type Kit } from "../tool";
 
@@ -41,10 +42,10 @@ export function fileTools(kit: Kit) {
 
   tool("read_file", {
     title: "Download a file from the unit",
-    description: "Copy a file from the unit to the computer. Small text files are also shown.",
-    inputSchema: z.object({ path: z.string().min(1), saveAs: z.string().optional().describe("Local path (default the sounds/downloads folder)") }),
+    description: "Copy a file from the unit to the computer. The start of a text file is also shown.",
+    inputSchema: z.object({ path: z.string().min(1), saveAs: z.string().optional().describe("Local path (default the sounds/downloads folder)"), show: z.number().int().min(0).max(15000).optional().describe("Show at most this many characters of a text file, default 2000") }),
     annotations: READS,
-  }, function* ({ path, saveAs }) {
+  }, function* ({ path, saveAs, show }) {
     yield* session.ensure();
     const data = yield* (yield* session.requireClient()).readFile(path, 1 << 30);
     const out = saveAs ? yield* computer.files.write(saveAs) : join(computer.soundsDir(), "..", "downloads", basename(path.replace(/^SD:/, "")));
@@ -53,7 +54,7 @@ export function fileTools(kit: Kit) {
       writeFileSync(out, data);
     });
     const textual = data.length < 16384 && !data.some((b) => b === 0);
-    return ok({ path: out, bytes: data.length }, ...(textual ? [new TextDecoder().decode(data)] : []));
+    return ok({ path: out, bytes: data.length }, ...(textual ? [clip(new TextDecoder().decode(data), show ?? 2000, "The whole file is on the computer, or ask for more with show")] : []));
   });
 
   tool("import_audio", {

@@ -21,7 +21,7 @@ export function catalogTools(kit: Kit) {
       query: z.string().min(1).max(200),
       sources: z.array(z.enum(SOURCES)).min(1).optional().describe("Default all"),
       path: z.string().optional().describe("Folder on the card to search, default SD:IMPORT"),
-      limit: z.number().int().min(1).max(40).optional().describe("Most results of each kind, default 6"),
+      limit: z.number().int().min(1).max(12).optional().describe("Most results of each kind, default 6"),
       everywhere: z.boolean().optional().describe("Look in every folder of the card, not only the likely ones. Can take 40 s"),
     }),
     annotations: READS,

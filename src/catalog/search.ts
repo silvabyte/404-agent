@@ -35,10 +35,11 @@ const hasWords = (text: string, w: Wanted) => { const t = flat(text), joined = t
 /** A drum folder whose files are only numbered may still have drums in it. */
 const rightRole = (role: string | undefined, w: Wanted) => !w.role.length || w.role.some((r) => (role ? isA(role, r) : r === "drums"));
 const byScore = <A extends { score: number }>(a: A, b: A) => b.score - a.score;
+/** The tags that say why it's here, or what it is if none do. */
 const shown = (d: Described, w: Wanted) => {
   const asked = new Set([...w.era, ...w.genre, ...w.engine, ...w.character]);
-  const all = inOrder(d.tags.keys());
-  return [...all.filter((t) => asked.has(t)), ...all.filter((t) => !asked.has(t))].slice(0, 6);
+  const all = inOrder(d.tags.keys()), why = all.filter((t) => asked.has(t));
+  return why.length ? why : all.slice(0, 3);
 };
 
 const both = (a: Described, b: Described): Described => ({ machines: [...a.machines, ...b.machines], tags: addTags(addTags(new Map(), a.tags), b.tags) });

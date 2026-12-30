@@ -6,8 +6,8 @@ import type { z } from "zod";
 import type { Sp404Client } from "../device/client";
 import { rootNote } from "../doomos/instruments";
 import { attempt, problem, type UnitError } from "../errors";
-import { renderGrid } from "../formats/grid";
-import { patternFileName, projectDir } from "../formats/pads";
+import { foldGrid, renderGrid } from "../formats/grid";
+import { padLabel, patternFileName, projectDir } from "../formats/pads";
 import { notes as notesIn, parsePattern, type Pattern } from "../formats/pattern";
 import { compose, namesNotes, padsIn, type Roots } from "../formats/compose";
 import { patternToSteps } from "../formats/steps";
@@ -19,7 +19,7 @@ import { waitAWhile, type Kit } from "./tool";
 export const drawPattern = (session: LiveSession, p: Pattern, project?: number) => Effect.gen(function* () {
   const names = yield* session.view.padNames(padsIn(p), project);
   const roots = hasPitches(p) ? yield* Effect.orElseSucceed(padRoots(session, project), () => new Map<number, number>()) : undefined;
-  return renderGrid(p, names, roots);
+  return foldGrid(renderGrid(p, names, { exact: true, roots }));
 });
 export const hasPitches = (p: Pattern) => notesIn(p).some((n) => n.pitch !== 0);
 
@@ -30,7 +30,12 @@ const padRoots = (session: LiveSession, project?: number): Effect.Effect<Roots, 
 });
 /** The same, if the grid has note names to look up with them. */
 export const rootsFor = (session: LiveSession, grid: string | undefined, project?: number) => (grid && namesNotes(grid) ? padRoots(session, project) : Effect.succeed(undefined));
-export const describePattern = (session: LiveSession, p: Pattern, project?: number) => Effect.map(drawPattern(session, p, project), (grid) => ({ ...patternToSteps(p), grid }));
+
+/** The pads a pattern plays, by name: {A1: "KICK"}. */
+export const namesIn = (session: LiveSession, p: Pattern, project?: number) => Effect.map(session.view.padNames(padsIn(p), project), (names) => Object.fromEntries([...padsIn(p)].sort((a, b) => a - b).map((pad) => [padLabel(pad), names[pad] ?? ""])));
+
+/** A pattern as step notes, as the tools take them: a length of 1 is left out. For when a grid isn't exact enough. */
+export const listNotes = (p: Pattern) => patternToSteps(p).notes.map(({ lengthSteps, ...n }) => (lengthSteps === 1 ? n : { ...n, lengthSteps }));
 
 export const readPattern = Effect.fnUntraced(function* (client: Sp404Client, project: number, slot: string): Effect.fn.Return<Pattern, UnitError> {
   const index = yield* padIndex(slot);

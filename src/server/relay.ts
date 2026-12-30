@@ -77,7 +77,7 @@ export const serveMcp = Effect.fnUntraced(function* (account: Account, request: 
   const context = yield* Effect.context();
   const endpoint = mcpEndpoint({
     version: c.version,
-    guide: Effect.sync(() => guide(account.computer()?.state.unit.firmware ?? "unknown")),
+    guide: (uri) => Effect.sync(() => guide(account.computer()?.state.unit.firmware ?? "unknown", uri) ?? ""),
     run: Effect.runPromiseWith(context),
     call: Effect.fnUntraced(function* (tool, args, o) {
       const t0 = Date.now();

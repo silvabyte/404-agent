@@ -3,6 +3,7 @@ import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
 import { Cause, Context, Effect } from "effect";
 import { z } from "zod";
 import { messageOf, type UnitError } from "../errors";
+import { clip, MOST } from "./brief";
 import type { LiveSession } from "../live/session";
 import type { LocalFiles } from "./files";
 import type { PadAudio } from "./audio";
@@ -22,6 +23,20 @@ export type Result = { content: Content[]; isError?: boolean };
 export const json = (v: unknown) => JSON.stringify(v);
 export const ok = (data: unknown, ...extra: string[]): Result => ({ content: [{ type: "text", text: typeof data === "string" ? data : json(data) }, ...extra.map((text) => ({ type: "text" as const, text }))] });
 export const fail = (msg: string): Result => ({ content: [{ type: "text", text: msg }], isError: true });
+
+/** The last line of defence, for a unit that's fuller than anyone thought. Tools keep their own answers shorter than this. */
+const bounded = (r: Result): Result => {
+  let room = MOST;
+  return {
+    ...r,
+    content: r.content.flatMap((c) => {
+      if (room <= 0) return [];
+      const text = clip(c.text, room, "Ask for less at a time: a smaller limit, or one bank, pad or folder");
+      room -= c.text.length;
+      return [{ ...c, text }];
+    }),
+  };
+};
 
 /** What the tool groups in tools/ get. */
 export interface Kit {
@@ -50,6 +65,7 @@ export const registrar = (server: McpServer, session: LiveSession): Register => 
   const work = Effect.fnUntraced(run);
   const answer = (args: any, ctx: ServerContext) => Effect.suspend(() => session.ready).pipe(
     Effect.andThen(Effect.suspend(() => work(args, ctx))),
+    Effect.map(bounded),
     Effect.catchTag("WriteRefused", (e) => Effect.succeed(fail(`Refused: ${e.message}`))),
     Effect.catchTag("DeviceUnavailable", (e) => Effect.succeed(fail(`Unit unavailable: ${e.message}`))),
     Effect.catchCause((cause) => (Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed(fail(messageOf(Cause.squash(cause)))))),

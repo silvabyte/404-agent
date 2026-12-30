@@ -7,13 +7,24 @@ import { heard } from "../../analysis/hearing";
 import { encodeWav } from "../../audio/pcm";
 import { attempt } from "../../errors";
 import type { LiveEventType } from "../../live/events";
+import { foldGrid } from "../../formats/grid";
+import { info } from "../../formats/pattern";
 import { stamp } from "../../live/session";
 import { safeName } from "../audio";
-import { describePattern, hear, resolvePattern } from "../playing";
-import { Hits, Listen, PatternSource, PLAYS, READS } from "../schemas";
+import { briefChange, timeline } from "../brief";
+import { DOOM_OS_GUIDE } from "../guide";
+import { drawPattern, hear, listNotes, resolvePattern } from "../playing";
+import { AsNotes, Hits, Listen, PatternSource, PLAYS, READS } from "../schemas";
 import { ok, waitAWhile, type Kit } from "../tool";
 
 const EVENT_TYPES = ["pad", "midi", "transport", "selection", "changed", "agent", "device-error", "connection"] as const;
+/** What the agent did itself is no news to it, so it's only told if it asks. */
+const NEWS = EVENT_TYPES.filter((t) => t !== "agent");
+/** By default a long poll waits for a pause this long, so that a phrase is one answer and not one per note. */
+const PAUSE_MS = 2000;
+/** The transcription of a long take: its last bars. */
+const BARS_SHOWN = 8;
+const unnamed = <A extends { name: string }>(xs: A[]) => xs.map(({ name: _name, ...x }) => x);
 
 export function listenTools(kit: Kit) {
   const { session, tool } = kit;
@@ -23,34 +34,44 @@ export function listenTools(kit: Kit) {
     description: "What's connected, firmware mode, current project/bank/pad, the tempo they hear (tempoNow), what was last changed by hand on the unit, undo/redo depth, what's playing, and the event cursor.",
     inputSchema: z.object({}),
     annotations: READS,
-  }, function* () { return ok(yield* session.status()); });
+  }, function* () {
+    const { changedByHand, history: { undoDepth, redoDepth, lastChange }, ...now } = yield* session.status();
+    return ok({
+      ...now,
+      // Said where the agent finds out that it needs it.
+      ...(now.firmware === "doomos" ? { doomOsGuide: DOOM_OS_GUIDE } : {}),
+      changedByHand: changedByHand.slice(-3).flatMap((e) => (e.type === "changed" ? [{ secondsAgo: Math.round((Date.now() - e.t) / 1000), ...briefChange(e, { was: false }) }] : [])),
+      history: { undoDepth, redoDepth, lastChange },
+    });
+  });
 
   tool("events", {
     title: "Live events",
     description:
-      "Live events: pad hits, MIDI from the unit, transport, project/bank selection, pads and settings changed by hand on the unit (type changed), and actions taken through this server. " +
-      "Pass the returned cursor as `since` to get only new events. waitMs returns at the next event; listenMs collects everything for that long.",
+      "Live events: pad hits, MIDI from the unit, transport, project/bank selection, pads and settings changed by hand on the unit (type changed). " +
+      "Pass the returned cursor as `since` to get only new events. waitMs waits for the person to do something and returns once they pause, so one call gets a whole phrase; listenMs listens for a fixed time. Don't poll in short steps.",
     inputSchema: z.object({
       since: z.number().int().min(0).optional().describe("Return events with seq greater than this (the cursor from the last call)"),
-      waitMs: z.number().int().min(0).max(50000).optional().describe("Long-poll: wait up to this long for a new event (default 0)"),
+      waitMs: z.number().int().min(0).max(50000).optional().describe("Wait up to this long for something to happen and then for a pause (pauseMs). Best long, e.g. 45000 (default 0)"),
+      pauseMs: z.number().int().min(0).max(10000).optional().describe("With waitMs: how long nothing new has to happen before it returns, default 2000. More for sparse playing. 0 returns at the first event, to react at once"),
       listenMs: z.number().int().min(1).max(50000).optional().describe("Or: collect all events for this long, e.g. while the person plays a take"),
-      types: z.array(z.enum(EVENT_TYPES)).optional().describe("Only these event types"),
-      limit: z.number().int().min(1).max(2000).optional().describe("At most this many (the newest), default 200"),
+      types: z.array(z.enum(EVENT_TYPES)).optional().describe("Only these event types (default: all but agent, which is what you did yourself)"),
+      limit: z.number().int().min(1).max(1000).optional().describe("At most this many hits and other lines (the newest), default 200"),
     }),
     annotations: READS,
-  }, function* ({ since, waitMs, listenMs, types, limit }, ctx) {
+  }, function* ({ since, waitMs, pauseMs, listenMs, types, limit }, ctx) {
     // In the background: listening to what already happened needs no unit.
     yield* Effect.forkDetach(session.ensure(), { startImmediately: true });
-    const t = types as LiveEventType[] | undefined;
+    const t: LiveEventType[] = types?.length ? types : NEWS;
     // No cursor: when waiting or listening, return what happens next; otherwise, the recent past.
     const base = since ?? (waitMs || listenMs ? session.events.cursor : Math.max(0, session.events.cursor - (limit ?? 200)));
     if (listenMs) yield* waitAWhile(listenMs, ctx);
-    const got = waitMs && !listenMs ? yield* session.events.wait(base, waitMs, t) : session.events.since(base, { types: t });
+    if (waitMs && !listenMs) yield* session.events.wait(base, waitMs, t, pauseMs ?? PAUSE_MS);
+    // Together, so that nothing falls between them while the names are checked.
+    const got = session.events.since(base, { types: t }), cursor = session.events.cursor;
     yield* session.view.checked();
-    const list = got.slice(-(limit ?? 200));
-    const cursor = list.length ? Math.max(session.events.cursor, list.at(-1)!.seq) : session.events.cursor;
-    const lines = list.map((e) => JSON.stringify(e));
-    return ok(`cursor: ${cursor}\nevents: ${list.length}${got.length > list.length ? ` (${got.length - list.length} older ones skipped)` : ""}\n${lines.join("\n")}`);
+    const { text, skipped } = timeline(got, limit ?? 200);
+    return ok(`cursor: ${cursor}\nevents: ${got.length}${skipped ? ` (the first ${skipped} lines are left out)` : ""}\n${text}`);
   });
 
   tool("analyze_playing", {
@@ -67,8 +88,10 @@ export function listenTools(kit: Kit) {
     const window = yield* hear(session, listenSeconds, seconds, ctx);
     const names = yield* session.hitNames(window);
     const r = session.analyze(window, bpm, names);
-    const { grid, ...rest } = r;
-    return ok(rest, ...(grid ? [`Transcription (16th grid):\n${grid}`] : []));
+    const { grid, timing, dynamics, ...rest } = r;
+    // Pads are named in padsUsed.
+    return ok({ ...rest, timing: timing && { ...timing, perPad: unnamed(timing.perPad) }, dynamics: dynamics && { ...dynamics, perPad: unnamed(dynamics.perPad) } },
+      ...(grid ? [`Transcription (16th grid):\n${foldGrid(grid, BARS_SHOWN)}`] : []));
   });
 
   tool("hear_unit", {
@@ -92,19 +115,19 @@ export function listenTools(kit: Kit) {
 
   tool("capture_playing", {
     title: "Capture recent playing as a pattern",
-    description: "Turn the last N seconds of pad hits into a pattern. Saves it locally as .BIN and .mid and returns step notes you can edit, play or write to the unit.",
+    description: "Turn the last N seconds of pad hits into a pattern. Saves it on the computer as .BIN and .mid and returns it as a step grid. write_pattern and play_pattern take the .BIN as file, which keeps it exact.",
     inputSchema: z.object({
       seconds: z.number().min(2).max(600).optional().describe("Window, default 16"),
       bpm: z.number().min(30).max(300).optional(),
       bars: z.number().int().min(1).max(16).optional().describe("Force a length (default: fit 1/2/4/8/16 bars)"),
       name: z.string().max(64).optional().describe("Local file name (no extension)"),
       listenSeconds: Listen,
+      notes: AsNotes,
     }),
     annotations: READS,
-  }, function* ({ seconds, bpm, bars, name, listenSeconds }, ctx) {
+  }, function* ({ seconds, bpm, bars, name, listenSeconds, notes }, ctx) {
     const c = yield* session.capture(yield* hear(session, listenSeconds, seconds, ctx), bpm, bars ?? 0, name);
-    const d = yield* describePattern(session, c.pattern);
-    return ok({ bpm: c.bpm, files: c.files, bars: d.bars, notes: d.notes }, d.grid);
+    return ok({ bpm: c.bpm, files: c.files, bars: info(c.pattern).bars, ...(notes ? { notes: listNotes(c.pattern) } : {}) }, yield* drawPattern(session, c.pattern));
   });
 
   tool("compare_playing", {
@@ -122,6 +145,7 @@ export function listenTools(kit: Kit) {
   }, function* (a, ctx) {
     const { p } = yield* resolvePattern(kit, a);
     const { grid, ...report } = yield* session.compare(yield* hear(session, a.listenSeconds, a.seconds, ctx), p, a.bpm);
-    return ok(report, grid);
+    // The grid has the pads' names.
+    return ok({ ...report, perPad: unnamed(report.perPad) }, foldGrid(grid));
   });
 }

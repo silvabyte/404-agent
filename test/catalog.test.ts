@@ -52,9 +52,10 @@ test("80s new wave beats: picks from the whole stack, ready to load", async () =
 
   const dmx = card.find((c: any) => c.folder.endsWith("DMX"));
   const loaded = await call("load_kit", { pads: ["kick", "snare", "closed hat", "clap"].map((s, i) => ({ pad: `B${i + 1}`, file: `${dmx.folder}/${dmx.sounds[s]}` })) });
-  expect(loaded.data.loaded.map((p: any) => p.name)).toEqual(["Kick01", "Snare01", "Hat_C", "Clap"]);
+  expect(loaded.data.loaded).toEqual(["Kick01", "Snare01", "Hat_C", "Clap"].map((n, i) => expect.stringContaining(`B${i + 1} ${n}`)));
   const synths = await call("load_kit", { pads: doomos.instruments.slice(0, 4).map((x: any, i: number) => ({ pad: `C${i + 1}`, instrument: x.sounds[0] })) });
-  expect(synths.data.loaded.map((p: any) => p.linked)).toEqual([true, true, true, true]);
+  expect(synths.data.loaded).toHaveLength(4);
+  expect(synths.data).not.toHaveProperty("problem");
 });
 
 test("a kind of sound, or one machine's, wherever it is", async () => {

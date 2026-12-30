@@ -230,7 +230,7 @@ bun scripts/catalogue.ts                 # after changing a tool: update the ser
 
 ```
 src/errors.ts   everything that can go wrong, as typed errors
-src/mcp/        MCP tools (one file per group in tools/), the sp404://guide resource, starter prompts, in-process client for `call`
+src/mcp/        MCP tools (one file per group in tools/), the sp404://guide pages, starter prompts, in-process client for `call`
 src/catalog/    what the sounds are: drum machines, DOOM OS instruments and kits, words for styles, and one search over all of them (find_sounds)
 src/server/     the hosted server: accounts, sign-in, relay, usage. Runs on Cloudflare or with `404-agent serve`
 src/link/       this computer's side: its account, the link to the server, the background service, agents that follow the 404

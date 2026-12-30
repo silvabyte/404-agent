@@ -146,7 +146,7 @@ export function soundTools(kit: Kit) {
     }
     const r = yield* session.loadSamples(proj, items);
     const missed = r.pads.filter((p) => p.linked === false).map((p) => p.pad);
-    return ok({ project: proj, loaded: r.pads.map((p) => ({ pad: p.pad, name: (p.settings as { name?: string }).name, seconds: p.seconds, ...(p.linked === undefined ? {} : { linked: p.linked }) })), ...(missed.length ? { problem: notLinked(missed) } : {}), ...changed(r.change) });
+    return ok({ project: proj, loaded: r.pads.map((p) => `${p.pad} ${(p.settings as { name?: string }).name ?? ""} (${p.seconds} s)`), ...(missed.length ? { problem: notLinked(missed) } : {}), ...changed(r.change) });
   });
 
   tool("export_sample", {
@@ -165,13 +165,14 @@ export function soundTools(kit: Kit) {
   tool("analyze_sample", {
     title: "Measure a sample",
     description:
-      "Measure a pad's sample (or a local audio file): length, peak and RMS level, silence at the ends, transients (in frames and ms), and a tempo guess for loops. Reads only.",
+      "Measure a pad's sample (or a local audio file): length, peak and RMS level, silence at the ends, the first 32 transients (as [frame, peak dB]; 48000 frames a second), and a tempo guess for loops. Reads only.",
     inputSchema: z.object({ pad: PadLabel.optional(), project: Project, file: z.string().optional().describe("Or: a local audio file") }),
     annotations: READS,
   }, function* ({ pad, project, file }) {
     if (!pad && !file) return fail("give pad or file");
     const pcm = pad ? yield* audio.read(yield* kit.project(project), pad) : (yield* sourceAudio(kit, { file })).pcm;
-    return ok(analyzeSample(pcm));
+    const { onsets, ...report } = analyzeSample(pcm);
+    return ok({ ...report, onsets: onsets.map((o) => [o.frame, o.peakDb]) });
   });
 
   tool("chop_pad", {
