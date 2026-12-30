@@ -62,13 +62,14 @@ jobs:
       - name: Wait for it to answer
         run: |
           want=$(jq -r .version package.json) good=0
-          for i in $(seq 100); do
-            # A few in a row: right after a deploy, some of Cloudflare's machines still have the old one.
+          for i in $(seq 150); do
+            # For most of a minute in a row: right after a deploy, some of Cloudflare's machines still have the old one, and
+            # the checks below need the new one everywhere. 12 seconds wasn't enough for 0.7.5.
             if [ "$(curl -s https://mcp.404agent.dev/health | jq -r .version 2>/dev/null)" = "$want" ]; then good=$((good + 1)); else good=0; fi
-            [ $good -ge 5 ] && break
-            sleep 3
+            [ $good -ge 25 ] && break
+            sleep 2
           done
-          if [ $good -ge 5 ]; then
+          if [ $good -ge 25 ]; then
             [ -z "${DASHBOARD:-}" ] && exit 0
             # A new hostname takes a while to get its certificate.
             for i in $(seq 100); do curl -s -m 10 -o /dev/null "$DASHBOARD" && exit 0; sleep 3; done
