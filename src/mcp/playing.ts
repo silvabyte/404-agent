@@ -4,18 +4,32 @@ import type { ServerContext } from "@modelcontextprotocol/server";
 import { Effect } from "effect";
 import type { z } from "zod";
 import type { Sp404Client } from "../device/client";
+import { rootNote } from "../doomos/instruments";
 import { attempt, problem, type UnitError } from "../errors";
 import { foldGrid, renderGrid } from "../formats/grid";
 import { padLabel, patternFileName, projectDir } from "../formats/pads";
-import { parsePattern, type Pattern } from "../formats/pattern";
-import { compose, padsIn } from "../formats/compose";
+import { notes as notesIn, parsePattern, type Pattern } from "../formats/pattern";
+import { compose, namesNotes, padsIn, type Roots } from "../formats/compose";
 import { patternToSteps } from "../formats/steps";
 import type { LiveSession } from "../live/session";
 import { padIndex, type StepNote } from "./schemas";
 import { waitAWhile, type Kit } from "./tool";
 
 /** A pattern as a step grid, with the pads' names in its project (default: the one the unit is in). */
-export const drawPattern = (session: LiveSession, p: Pattern, project?: number) => Effect.map(session.view.padNames(padsIn(p), project), (names) => foldGrid(renderGrid(p, names, { exact: true })));
+export const drawPattern = (session: LiveSession, p: Pattern, project?: number) => Effect.gen(function* () {
+  const names = yield* session.view.padNames(padsIn(p), project);
+  const roots = hasPitches(p) ? yield* Effect.orElseSucceed(padRoots(session, project), () => new Map<number, number>()) : undefined;
+  return foldGrid(renderGrid(p, names, { exact: true, roots }));
+});
+export const hasPitches = (p: Pattern) => notesIn(p).some((n) => n.pitch !== 0);
+
+/** The notes that pads with an instrument play unpitched. */
+const padRoots = (session: LiveSession, project?: number): Effect.Effect<Roots, UnitError> => Effect.gen(function* () {
+  const on = yield* session.instrumentsOn(project ?? (yield* session.currentProject()));
+  return new Map([...on].flatMap(([pad, i]) => { const root = rootNote(i.type, i.settings); return root === null ? [] : [[pad, root] as const]; }));
+});
+/** The same, if the grid has note names to look up with them. */
+export const rootsFor = (session: LiveSession, grid: string | undefined, project?: number) => (grid && namesNotes(grid) ? padRoots(session, project) : Effect.succeed(undefined));
 
 /** The pads a pattern plays, by name: {A1: "KICK"}. */
 export const namesIn = (session: LiveSession, p: Pattern, project?: number) => Effect.map(session.view.padNames(padsIn(p), project), (names) => Object.fromEntries([...padsIn(p)].sort((a, b) => a - b).map((pad) => [padLabel(pad), names[pad] ?? ""])));
@@ -35,7 +49,8 @@ export const readPattern = Effect.fnUntraced(function* (client: Sp404Client, pro
 export const resolvePattern = Effect.fnUntraced(function* (kit: Kit, a: { grid?: string; notes?: z.infer<typeof StepNote>[]; bars?: number; slot?: string; project?: number; file?: string }): Effect.fn.Return<{ p: Pattern; what: string; dropped: number; project?: number }, UnitError> {
   const { notes, bars, file } = a;
   if (notes || a.grid !== undefined) {
-    const { pattern, dropped } = yield* attempt(() => compose({ grid: a.grid, notes, bars }));
+    const roots = yield* rootsFor(kit.session, a.grid, a.project);
+    const { pattern, dropped } = yield* attempt(() => compose({ grid: a.grid, notes, bars, roots }));
     return { p: pattern, what: notes ? `${notes.length} notes` : "a grid", dropped, project: a.project };
   }
   if (a.slot) {

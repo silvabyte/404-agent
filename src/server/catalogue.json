@@ -109,6 +109,61 @@
   }
  },
  {
+  "name": "hear_unit",
+  "title": "Listen to the unit's sound",
+  "description": "Record what the 404 plays, over USB, and measure it: how loud, when each sound starts, and its note. Give hits to play pads for it, or leave them out to hear what's playing. Good for checking that a sound works, is in tune or isn't too loud. Saves a WAV on the computer.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "seconds": {
+     "description": "Default 3, or as long as the hits take",
+     "type": "number",
+     "minimum": 0.5,
+     "maximum": 40
+    },
+    "hits": {
+     "minItems": 1,
+     "maxItems": 256,
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "pad": {
+        "type": "string",
+        "description": "A1..J16"
+       },
+       "velocity": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 127
+       },
+       "atMs": {
+        "description": "Delay from now, default 0",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 30000
+       }
+      },
+      "required": [
+       "pad"
+      ]
+     }
+    },
+    "name": {
+     "description": "Local file name (no extension)",
+     "type": "string",
+     "maxLength": 64
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
   "name": "capture_playing",
   "title": "Capture recent playing as a pattern",
   "description": "Turn the last N seconds of pad hits into a pattern. Saves it on the computer as .BIN and .mid and returns it as a step grid. write_pattern and play_pattern take the .BIN as file, which keeps it exact.",
@@ -164,7 +219,7 @@
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "properties": {
     "grid": {
-     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop",
+     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop. A pad can have a row for each pitch, written after it: \"B1 @+3 |x--. ....|\" is 3 semitones up (-12 to 12), and \"B1 @Eb2 |...|\" is a note, for a pad with an instrument that plays notes",
      "type": "string",
      "maxLength": 20000
     },
@@ -195,6 +250,12 @@
         "type": "integer",
         "minimum": 1,
         "maximum": 9007199254740991
+       },
+       "pitch": {
+        "description": "Semitones from the pad's own pitch",
+        "type": "integer",
+        "minimum": -12,
+        "maximum": 12
        }
       },
       "required": [
@@ -251,7 +312,7 @@
  {
   "name": "project",
   "title": "Project overview",
-  "description": "A project's name, settings, pads that have a sound (by name), pattern slots, and any DOOM OS data. Use read_pad for one pad's settings.",
+  "description": "A project's name, settings, pads that have a sound (by name, with the DOOM OS instrument on them), and pattern slots. Use read_pad for one pad's settings.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -383,6 +444,56 @@
   }
  },
  {
+  "name": "find_sounds",
+  "title": "Find sounds by style",
+  "description": "Pick sounds for a style, era, machine or kind of sound, like \"80s new wave beats\", \"FM synth\", \"dusty boom bap snare\" or \"808 cowbell\". Searches DOOM OS's instruments and kits, the SD card (it knows what drum machines are from when and what music they're known for), and pads in all projects. Best first. Put artists and songs in style words yourself. Known styles come with a tempo and what the parts usually do. Load your picks together with load_kit: from the card, pads whose file is folder/name; from DOOM OS, pads whose instrument is one of the sounds, or a kit by name. For exact file names, use find_files.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "query": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200
+    },
+    "sources": {
+     "description": "Default all",
+     "minItems": 1,
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "doomos",
+       "card",
+       "pads"
+      ]
+     }
+    },
+    "path": {
+     "description": "Folder on the card to search, default SD:IMPORT",
+     "type": "string"
+    },
+    "limit": {
+     "description": "Most results of each kind, default 6",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 12
+    },
+    "everywhere": {
+     "description": "Look in every folder of the card, not only the likely ones. Can take 40 s",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "query"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
   "name": "trigger_pads",
   "title": "Play pads",
   "description": "Hit pads on the unit, now or at offsets in ms.",
@@ -407,7 +518,7 @@
         "maximum": 127
        },
        "atMs": {
-        "description": "Delay from now in ms, default 0",
+        "description": "Delay from now, default 0",
         "type": "integer",
         "minimum": 0,
         "maximum": 30000
@@ -438,7 +549,7 @@
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "properties": {
     "grid": {
-     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop",
+     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop. A pad can have a row for each pitch, written after it: \"B1 @+3 |x--. ....|\" is 3 semitones up (-12 to 12), and \"B1 @Eb2 |...|\" is a note, for a pad with an instrument that plays notes",
      "type": "string",
      "maxLength": 20000
     },
@@ -469,6 +580,12 @@
         "type": "integer",
         "minimum": 1,
         "maximum": 9007199254740991
+       },
+       "pitch": {
+        "description": "Semitones from the pad's own pitch",
+        "type": "integer",
+        "minimum": -12,
+        "maximum": 12
        }
       },
       "required": [
@@ -664,7 +781,7 @@
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "properties": {
     "grid": {
-     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop",
+     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop. A pad can have a row for each pitch, written after it: \"B1 @+3 |x--. ....|\" is 3 semitones up (-12 to 12), and \"B1 @Eb2 |...|\" is a note, for a pad with an instrument that plays notes",
      "type": "string",
      "maxLength": 20000
     },
@@ -695,6 +812,12 @@
         "type": "integer",
         "minimum": 1,
         "maximum": 9007199254740991
+       },
+       "pitch": {
+        "description": "Semitones from the pad's own pitch",
+        "type": "integer",
+        "minimum": -12,
+        "maximum": 12
        }
       },
       "required": [
@@ -782,7 +905,7 @@
  {
   "name": "write_pattern",
   "title": "Write a pattern to the unit",
-  "description": "Write a pattern slot, replacing it, from a grid (the easiest way), step notes, or a .BIN file from capture_playing. To change a pattern, set startFrom and give only the rows to replace: the other pads keep their exact timing and velocity. A row of rests clears a pad. Undoable.",
+  "description": "Write a pattern slot, replacing it, from a grid (the easiest way), step notes, or a .BIN file from capture_playing. To change a pattern, set startFrom and give only the rows to replace: the other pads keep their exact timing and velocity. A row of rests clears a pad. Basslines, melodies and chords: give a pad a row per pitch, like B1 @Eb2 |x--. ....| (instruments) or B1 @+3 |...| (any pad). Undoable.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -792,7 +915,7 @@
      "description": "Pattern slot A1..J16"
     },
     "grid": {
-     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop",
+     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop. A pad can have a row for each pitch, written after it: \"B1 @+3 |x--. ....|\" is 3 semitones up (-12 to 12), and \"B1 @Eb2 |...|\" is a note, for a pad with an instrument that plays notes",
      "type": "string",
      "maxLength": 20000
     },
@@ -823,6 +946,12 @@
         "type": "integer",
         "minimum": 1,
         "maximum": 9007199254740991
+       },
+       "pitch": {
+        "description": "Semitones from the pad's own pitch",
+        "type": "integer",
+        "minimum": -12,
+        "maximum": 12
        }
       },
       "required": [
@@ -965,6 +1094,289 @@
    "required": [
     "chain",
     "patterns"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_instruments",
+  "title": "DOOM OS instruments",
+  "description": "DOOM OS's 20 instruments, and the sounds and kits to start from. With a name: all its settings, what they do and their ranges.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "instrument": {
+     "description": "An instrument or sound, like \"FM\", \"wave synth\" or \"808 kick\"",
+     "type": "string",
+     "maxLength": 64
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "load_instrument",
+  "title": "Put a DOOM OS instrument on a pad",
+  "description": "Put a DOOM OS instrument on a pad, replacing what's there: by its name (FM, wave synth, 808 kick) or a sound's (fm bell, acid bass, warm pad), with any settings changed. It then plays live, like one loaded in DOOM OS, and the person can edit it there. For several pads, use load_kit. Needs DOOM OS. Undoable.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "pad": {
+     "type": "string",
+     "description": "A1..J16"
+    },
+    "instrument": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 64,
+     "description": "Instrument or sound. list_instruments has them all"
+    },
+    "settings": {
+     "description": "Settings to change, in the units list_instruments gives, like {\"decay\": 400, \"octave\": 3}",
+     "type": "object",
+     "properties": {},
+     "additionalProperties": {}
+    },
+    "name": {
+     "description": "Pad name, default the sound's",
+     "type": "string",
+     "maxLength": 23
+    },
+    "padSettings": {
+     "description": "Pad settings, like level or busFx",
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string",
+       "maxLength": 23
+      },
+      "level": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "gate": {
+       "type": "boolean"
+      },
+      "loop": {
+       "type": "boolean"
+      },
+      "oneShot": {
+       "description": "Turning it on also turns gate and loop off, as the unit does",
+       "type": "boolean"
+      },
+      "fixedVelocity": {
+       "type": "boolean"
+      },
+      "chromatic": {
+       "type": "string",
+       "enum": [
+        "mono",
+        "legato",
+        "poly"
+       ]
+      },
+      "playMode": {
+       "type": "string",
+       "enum": [
+        "forward",
+        "reverse",
+        "fwd-pingpong",
+        "rev-pingpong"
+       ]
+      },
+      "pitchCoarse": {
+       "description": "Semitones (vinyl off)",
+       "type": "integer",
+       "minimum": -12,
+       "maximum": 12
+      },
+      "pitchFine": {
+       "description": "Cents (vinyl off)",
+       "type": "integer",
+       "minimum": -100,
+       "maximum": 100
+      },
+      "vinyl": {
+       "type": "boolean"
+      },
+      "bpmSync": {
+       "type": "boolean"
+      },
+      "bpm": {
+       "description": "The sample's own tempo",
+       "type": "number",
+       "minimum": 40,
+       "maximum": 200
+      },
+      "timeStretch": {
+       "description": "Percent",
+       "type": "number",
+       "minimum": 50,
+       "maximum": 150
+      },
+      "balance": {
+       "description": "Pan: 13 left, 64 centre, 115 right",
+       "type": "integer",
+       "minimum": 13,
+       "maximum": 115
+      },
+      "muteGroup": {
+       "description": "0 off",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "padLink": {
+       "description": "0 off",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "busFx": {
+       "description": "Which bus effect the pad goes through",
+       "type": "string",
+       "enum": [
+        "off",
+        "bus1",
+        "bus2"
+       ]
+      },
+      "roll": {
+       "description": "Roll rate index, 0 off (2 = 1/4)",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "attack": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "hold": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      },
+      "release": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "groove": {
+       "type": "string",
+       "enum": [
+        "off",
+        "8beat <",
+        "8beat <<",
+        "8beat >",
+        "8beat >>",
+        "16beat <",
+        "16beat <<",
+        "16beat >",
+        "16beat >>"
+       ]
+      },
+      "rate": {
+       "type": "integer",
+       "minimum": -7,
+       "maximum": 7
+      },
+      "humanize": {
+       "type": "string",
+       "enum": [
+        "off",
+        "low",
+        "med",
+        "high"
+       ]
+      },
+      "start": {
+       "description": "Start point, in sample frames (48 kHz)",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "end": {
+       "description": "End point, in frames",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "loopTop": {
+       "description": "Loop start, in frames",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "chops": {
+       "description": "Chop points in frames (replaces all 16)",
+       "maxItems": 16,
+       "type": "array",
+       "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+       }
+      }
+     }
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    }
+   },
+   "required": [
+    "pad",
+    "instrument"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "set_instrument",
+  "title": "Change a DOOM OS instrument's settings",
+  "description": "Change settings of the DOOM OS instrument on a pad (only the ones you give), like decay, octave or cutoff. read_pad shows them, list_instruments explains them. Undoable.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "pad": {
+     "type": "string",
+     "description": "A1..J16"
+    },
+    "settings": {
+     "type": "object",
+     "properties": {},
+     "additionalProperties": {}
+    },
+    "project": {
+     "description": "Project 1-16 (default: the unit's current project)",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16
+    }
+   },
+   "required": [
+    "pad",
+    "settings"
    ]
   },
   "annotations": {
@@ -1442,7 +1854,7 @@
  {
   "name": "load_kit",
   "title": "Put several sounds on pads",
-  "description": "Load several sounds onto pads as one change (one undo puts them all back): a list of pads, or every audio file in a folder (sorted by name) onto pads from startPad on. Files and folders can be on the computer or on the unit's SD card (SD:IMPORT/...; find_files finds them). Fine-tune pads afterwards with set_pad.",
+  "description": "Load several sounds onto pads as one change (one undo puts them all back). Give one of: pads (each a DOOM OS instrument, an audio file or a synth spec, in any mix), a DOOM OS kit by name, a folder of audio files (sorted by name), or a bank to copy from another project, instruments and all. The last three go onto pads from startPad on. Files and folders can be on the computer or on the unit's SD card (SD:IMPORT/...). find_sounds finds instruments, kits and samples. Fine-tune pads afterwards with set_pad and set_instrument.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1462,6 +1874,16 @@
        "pad": {
         "type": "string",
         "description": "A1..J16"
+       },
+       "instrument": {
+        "description": "DOOM OS instrument or sound, like FM, wave bass or 808 kick",
+        "type": "string",
+        "maxLength": 64
+       },
+       "instrumentSettings": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": {}
        },
        "file": {
         "type": "string"
@@ -1587,8 +2009,43 @@
      "description": "Or: a folder of audio files, local or on the card (SD:...)",
      "type": "string"
     },
+    "kit": {
+     "description": "Or: a DOOM OS kit made of instruments: 808, 909, new wave, boom bap, house, techno, trap, lo-fi",
+     "type": "string",
+     "maxLength": 64
+    },
+    "copyFrom": {
+     "description": "Or: a bank to copy, like a kit the person loaded in DOOM OS",
+     "type": "object",
+     "properties": {
+      "project": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 16
+      },
+      "bank": {
+       "type": "string",
+       "enum": [
+        "A",
+        "B",
+        "C",
+        "D",
+        "E",
+        "F",
+        "G",
+        "H",
+        "I",
+        "J"
+       ]
+      }
+     },
+     "required": [
+      "project",
+      "bank"
+     ]
+    },
     "startPad": {
-     "description": "With folder: the first pad, default A1",
+     "description": "With folder, kit or copyFrom: the first pad, default A1",
      "type": "string"
     },
     "settings": {

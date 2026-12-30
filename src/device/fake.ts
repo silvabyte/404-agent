@@ -12,11 +12,16 @@ import { buildChain } from "../formats/chain";
 import { noteToPad, padToNote, type MidiMapOptions } from "../midi/map";
 import { MidiParser, noteOff, noteOn } from "../midi/parse";
 import { buildPadconf } from "../formats/padconf";
-import { blockFromPadconf, blockName, blockToPadconf, emptyBlock, framesToBytes, ID_END, ID_LOOP_TOP, ID_START, IMPORT_BLOCK_LEN, newSampleBlock, setName, setWord, wordForParam, word, type PadBlock } from "../formats/padblock";
+import { blockFromPadconf, blockName, blockToPadconf, emptyBlock, framesToBytes, ID_END, ID_LOOP_TOP, ID_START, IMPORT_BLOCK_LEN, newSampleBlock, rawName, sampleBytes, setName, setWord, wordForParam, word, type PadBlock } from "../formats/padblock";
+import { bindingsPath, buildBindings, parseBindings, type Bindings } from "../formats/bindings";
 import { decodeSettings, encodeSettingsReply, ID_BANK_PROTECT, ID_BANK_TEMPO, ID_BANK_VOLUME, ID_TEMPO, ID_TEMPO_SELECT, SETTINGS_WORDS } from "../formats/project";
 import { projectDir } from "../formats/pads";
 import { buildPattern, serializePattern } from "../formats/pattern";
 import { buildSmpHeader } from "../formats/smp";
+import { Effect } from "effect";
+import { RATE, type Pcm } from "../audio/pcm";
+import { rootNote } from "../doomos/instruments";
+import { noteHz } from "../formats/notes";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Transport } from "./transport";
@@ -34,6 +39,8 @@ export interface FakeOptions {
   padNoteOut?: boolean;
   midiMap?: MidiMapOptions;
   seed?: boolean;
+  /** How many status polls it takes to load a project's samples after switching to it, as a real unit takes a second. Default 0. */
+  slowLoad?: number;
 }
 
 export class FakeSp404 {
@@ -100,6 +107,7 @@ export class FakeSp404 {
     this.dirs = other.dirs;
     this.status = { ...other.status, position: null };
     this.live = null;
+    this.loading = null;
   }
 
   /** A simulated unit saved with saveTo, or null if there isn't one. */
@@ -212,7 +220,33 @@ export class FakeSp404 {
     };
   }
 
+  /** When pads were played, for recordings. */
+  private played: Array<{ at: number; pad: number }> = [];
+
+  /** What a recording of the unit's output has: a tone for each pad played, at the note its instrument plays, or 440 Hz. */
+  record(seconds: number): Effect.Effect<Pcm> {
+    return Effect.suspend(() => {
+      const from = Date.now();
+      return Effect.andThen(Effect.sleep(seconds * 1000), Effect.sync(() => {
+        const samples = new Int16Array(Math.round(seconds * RATE) * 2);
+        for (const { at, pad } of this.played) {
+          const start = Math.round(((at - from) / 1000) * RATE), hz = noteHz(this.noteOf(pad) ?? 69);
+          if (start < 0) continue;
+          for (let i = 0; i < RATE / 4 && start + i < samples.length / 2; i++) samples[(start + i) * 2] = samples[(start + i) * 2 + 1] = Math.round(8000 * Math.exp(-i / 6000) * Math.sin((2 * Math.PI * hz * i) / RATE));
+        }
+        return { rate: RATE, channels: 2, samples };
+      }));
+    });
+  }
+
+  private noteOf(pad: number): number | null {
+    const file = this.files.get(`dev:${bindingsPath(this.status.project + 1)}`);
+    const i = file && parseBindings(file).instruments.find((x) => x.pad === pad && x.id);
+    return i ? rootNote(i.type, i.settings) : null;
+  }
+
   private sound(pad: number) {
+    this.played.push({ at: Date.now(), pad });
     this.status = { ...this.status, bank: Math.floor(pad / 16), pad: pad % 16 };
     this.hitAt = Date.now();
   }
@@ -366,8 +400,51 @@ export class FakeSp404 {
   /** The current project's live state, loaded from its PADCONF.BIN the first time. */
   private state() {
     const project = this.status.project;
-    if (this.live?.project !== project) this.live = this.saved(project);
+    if (this.live?.project !== project) {
+      this.live = this.saved(project);
+      if (this.opts.doomos) this.linkInstruments(this.live.pads);
+    }
     return this.live!;
+  }
+
+  /** A project whose samples aren't loaded yet: its pads read as empty, and what's put on them is lost. */
+  private loading: { polls: number; pads: PadBlock[] } | null = null;
+
+  /** Leave the project and open another, as the unit does whoever asks for it. */
+  openProject(project0: number, bank = this.status.bank) {
+    this.saveLive();
+    this.live = null;
+    this.status = { ...this.status, project: project0, bank };
+    this.loading = { polls: this.opts.slowLoad ?? 0, pads: Array.from({ length: 160 }, (_, k) => emptyBlock(k)) };
+    if (!this.loading.polls) this.finishLoading();
+  }
+
+  private finishLoading() {
+    this.loading = null;
+    this.live = null;
+    this.state();
+    this.tellLoaded();
+  }
+
+  private tellLoaded() { if (this.connected) this.ctl([0x1a, this.status.project, 0, 0, 0]); }
+
+  /**
+   * DOOM OS, when it opens a project: a record in its instrument file belongs to a pad if the pad has a sample of that
+   * size and name. New ones (ID 0) get an ID, and the file is written again.
+   */
+  private linkInstruments(pads: PadBlock[]) {
+    const key = `dev:${bindingsPath(this.status.project + 1)}`, file = this.files.get(key);
+    if (!file) return;
+    let known: Bindings;
+    try { known = parseBindings(file); } catch { return; }
+    let next = Math.max(0, ...known.instruments.map((i) => i.id)), wrote = false;
+    for (const i of known.instruments) {
+      const b = pads[i.pad]!;
+      if (i.id || sampleBytes(b) !== i.sampleBytes || !Buffer.from(rawName(b)).equals(Buffer.from(i.name))) continue;
+      i.id = ++next;
+      wrote = true;
+    }
+    if (wrote) this.files.set(key, buildBindings(known));
   }
 
   /** A project as its PADCONF.BIN has it. */
@@ -389,7 +466,7 @@ export class FakeSp404 {
   /** Persist live state to PADCONF.BIN, as the unit does when it leaves a project. */
   private saveLive() {
     const l = this.live;
-    if (!l) return;
+    if (!l || this.loading) return;
     const key = `${this.projectKey(l.project)}/PADCONF.BIN`;
     const used = l.pads.some((b) => word(b, 0) !== 0) || this.files.has(key);
     if (!used) return;
@@ -417,7 +494,7 @@ export class FakeSp404 {
 
   /** Pad block as the unit would report it. */
   padBlock(pad: number): PadBlock {
-    return this.state().pads[pad]!;
+    return (this.loading ?? this.state()).pads[pad]!;
   }
 
   private ctl(payload: number[] | Uint8Array) {
@@ -430,12 +507,12 @@ export class FakeSp404 {
     const pad16 = () => v.getUint16(1, true);
     this.controlSeen.push(p[0]!);
     switch (p[0]) {
-      case 0xfe: return this.out(longMessage(CH_CONTROL, encodeStatus(this.currentStatus()), ADDR_DEVICE));
+      case 0xfe:
+        if (this.loading && --this.loading.polls <= 0) this.finishLoading();
+        return this.out(longMessage(CH_CONTROL, encodeStatus(this.currentStatus()), ADDR_DEVICE));
       case 0x9a: {
-        this.saveLive();
-        this.live = null;
-        this.status = { ...this.status, project: p[1]! };
-        return this.ctl([0x1a, 0x00]);
+        this.ctl([0x1a, 0x00]);
+        return this.openProject(p[1]!);
       }
       case 0xfd: {
         this.sendSettings(p[1]!);
@@ -472,7 +549,7 @@ export class FakeSp404 {
           this.files.delete(this.smpKey(this.status.project, pad));
           this.state().pads[pad] = emptyBlock(pad);
           this.ctl([0x11, 0x00]);
-          this.ctl([0x1a, this.status.project]);
+          this.tellLoaded();
         }
         return this.ctl([0x11, 0x00]);
       }
@@ -509,7 +586,7 @@ export class FakeSp404 {
         l.pads[dst] = { pad: dst, body: bs.body };
         l.pads[src] = mode === 1 ? { pad: src, body: bd.body } : emptyBlock(src);
         this.ctl([0x15, 0x00]);
-        return this.ctl([0x1a, l.project]);
+        return this.tellLoaded();
       }
       case 0x8e: { this.sound(pad16()); return this.ctl([0x0e, ...p.slice(1, 3), 0x00]); }
       case 0x8f: return this.ctl([0x0f, ...p.slice(1, 3), 0x00]);
@@ -579,7 +656,7 @@ export class FakeSp404 {
     void ch;
     this.putFile(key, next);
     this.ctl([reply, 0x00]);
-    this.ctl([0x1a, this.status.project]);
+    this.tellLoaded();
   }
 
   /** Pad name as the unit reports it (tests). */

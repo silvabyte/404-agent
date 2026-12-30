@@ -96,7 +96,7 @@ describe("computer first", () => {
     expect((await call("undo")).text).toContain("undone");
     expect((await client.getPrompt({ name: "jam", arguments: { focus: "dub" } })).messages[0]!.content).toMatchObject({ text: expect.stringContaining("Focus: dub") });
     expect(((await client.readResource({ uri: "sp404://guide" })).contents[0] as { text: string }).text).toContain("Firmware: stock");
-    expect(((await client.readResource({ uri: "sp404://guide/doom-os" })).contents[0] as { text: string }).text).toContain("drum kits");
+    expect(((await client.readResource({ uri: "sp404://guide/doom-os" })).contents[0] as { text: string }).text).toContain("load_instrument");
     // Hidden files on the computer are out of reach.
     expect(await call("write_file", { path: "SD:x.txt", fromFile: "~/.bashrc" })).toMatchObject({ isError: true, text: expect.stringContaining("hidden") });
 

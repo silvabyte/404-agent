@@ -77,6 +77,7 @@ export class History {
       "",
       "- `files/dev/...`: files on the unit's internal storage; `files/sd/...`: on its SD card",
       "- `pads/PROJECT_nn/A1.json`: a pad's parameters (readable fields plus the raw block)",
+      "- `instruments/PROJECT_nn/A1.json`: the DOOM OS instrument on a pad (readable settings plus the raw record)",
       "- `projects/PROJECT_nn.json`: project settings (tempo, bank tempo/volume/protect, name)",
       "- `fx/*.json`: effect values set over MIDI (the unit can't be asked for them)",
       "",

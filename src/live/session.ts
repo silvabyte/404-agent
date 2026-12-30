@@ -24,14 +24,18 @@ import { noteToPad, padToNote } from "../midi/map";
 import { MidiParser, noteOff, noteOn } from "../midi/parse";
 import { EventLog, type LiveEvent, type LiveEventBody } from "./events";
 import { History, type ChangeInfo } from "../history/history";
-import { fileKey, fxKey, padKey, projectKey, smpPath } from "../history/keys";
+import { fileKey, fxKey, instrumentKey, padKey, projectKey, smpPath } from "../history/keys";
 import { FX_CC, FX_TARGETS, UnitStore, smpChannels, type FxState, type FxTarget } from "../history/unit";
 import { buildChain, type Chain } from "../formats/chain";
-import { describeBlock, isEmpty, newSampleBlock, planEdit, type PadBlock, type PadEdit } from "../formats/padblock";
+import { describeBlock, diffBlocks, isEmpty, newSampleBlock, planEdit, type PadBlock, type PadEdit } from "../formats/padblock";
 import { planSettings, setTempoHeard, tempoHeard, type SettingsEdit } from "../formats/project";
 import { GLOBAL_TARGET } from "../protocol/control";
 import { assertWritable, normalizeToolPath } from "../device/safety";
+import { recordUnit } from "../audio/record";
 import { frames as pcmFrames, pcmToSmp, type Pcm } from "../audio/pcm";
+import { changeInstruments, linkedPads, readInstruments, type InstrumentSettings } from "../doomos/unit";
+import type { Binding } from "../formats/bindings";
+import { describeInstrumentOn } from "../doomos/instruments";
 import { nonStockData, openDevice, openMidiPort, pluggedIn, type Device, type DeviceOptions } from "./device";
 import { UnitView } from "./view";
 
@@ -77,6 +81,8 @@ interface Playback { fiber: Fiber.Fiber<void>; what: string; grid: PlayedGrid }
 /** The open unit and everything running on it. Closing `scope` closes both ports. */
 interface Open<T> { value: T; scope: Scope.Closeable }
 
+/** Recording takes a moment to start, so what's played for it waits this long. */
+const HEAR_LEAD_MS = 500;
 /** How often to look for a unit that isn't there, and the least time between two tries at opening it. */
 const RETRY_MS = 2000;
 /** The status poll finds pad hits when there's no MIDI to do it, so then it's faster. */
@@ -724,8 +730,8 @@ export class LiveSession {
   });
 
   /** Put audio onto a pad (in the given or current project), replacing what's there. */
-  loadSample = Effect.fnUntraced(function* (this: LiveSession, project1: number, pad: number, pcm: Pcm, o: { name: string; bpm?: number; edit?: PadEdit; source: string }) {
-    const r = yield* this.loadSamples(project1, [{ pad, pcm, ...o }], `load ${o.source} onto pad ${padLabel(pad)} in project ${project1}`);
+  loadSample = Effect.fnUntraced(function* (this: LiveSession, project1: number, pad: number, pcm: Pcm, o: Omit<SampleLoad, "pad" | "pcm">) {
+    const r = yield* this.loadSamples(project1, [{ ...o, pad, pcm }], `load ${o.source} onto pad ${padLabel(pad)} in project ${project1}`);
     return { ...r.pads[0]!, change: r.change };
   });
 
@@ -735,47 +741,114 @@ export class LiveSession {
     const pads = items.map((i) => i.pad);
     const twice = pads.find((p, i) => pads.indexOf(p) !== i);
     if (twice !== undefined) return yield* new Problem({ message: `pad ${padLabel(twice)} is listed twice` });
-    const keys = yield* attempt(() => items.flatMap((i) => [fileKey(smpPath(project1, i.pad)), padKey(project1, i.pad)]));
-    const load = this.inProject(project1, (c) => Effect.forEach(items, (o) => loadOne(c, project1, o)));
+    const instruments = items.filter((i) => i.instrument);
+    if (instruments.length && this.firmware === "stock") return yield* new Problem({ message: "DOOM OS instruments need DOOM OS, and 404-agent is set to stock firmware. If the 404 does run DOOM OS: `404-agent config set firmware doomos`" });
+    yield* attempt(() => projectDir(project1));
+    const had = yield* this.instrumentsOn(project1, pads);
+    const keys = yield* attempt(() => this.padKeys(project1, pads, had.size > 0 || instruments.length > 0));
+    const load = Effect.gen({ self: this }, function* () {
+      const c = yield* this.requireClient();
+      const loaded = yield* c.inProject(project1, Effect.forEach(items, (o) => loadOne(c, project1, o)));
+      if (!had.size && !instruments.length) return loaded.map((p) => ({ ...p, linked: undefined }));
+      yield* changeInstruments(c, project1, new Map(items.map((i) => [i.pad, i.instrument ? { ...i.instrument, pad: i.pad } : null])));
+      const linked = instruments.length ? yield* linkedPads(c, project1, instruments.map((i) => i.pad)) : new Set<number>();
+      if (linked.size) this.sawDoomos = true;
+      return loaded.map((p, k) => ({ ...p, linked: items[k]!.instrument ? linked.has(items[k]!.pad) : undefined }));
+    });
     const r = yield* this.change(label ?? `load ${items.length} sounds onto ${items.map((i) => padLabel(i.pad)).join(", ")} in project ${project1}`, keys, load);
     return { pads: r.result, change: r.change };
   });
 
   readPad = Effect.fnUntraced(function* (this: LiveSession, project1: number, pad: number) {
     yield* this.ensure();
+    const on = (yield* this.instrumentsOn(project1, [pad])).get(pad);
     return yield* this.inProject(project1, (c) => Effect.gen(function* () {
       const b = yield* c.readPad(pad);
-      return { pad: padLabel(pad), project: project1, ...(yield* describePad(c, project1, pad, b)) };
+      return { pad: padLabel(pad), project: project1, ...(on ? { instrument: describeInstrumentOn(on) } : {}), ...(yield* describePad(c, project1, pad, b)) };
     }));
   });
 
+  /** The DOOM OS instruments on a project's pads (default: all of them), as last saved. None if a newer DOOM OS wrote them: the pads still work as samples. */
+  instrumentsOn(project1: number, pads?: number[]): Effect.Effect<Map<number, Binding>, UnitError> {
+    return Effect.gen({ self: this }, function* () {
+      // Stock firmware has none, so it isn't asked.
+      if (this.firmware === "stock") return new Map();
+      const { instruments } = yield* readInstruments(yield* this.requireClient(), project1).pipe(Effect.catchTag("Problem", () => Effect.succeed({ instruments: [] as Binding[] })));
+      return new Map(instruments.filter((i) => i.id && (!pads || pads.includes(i.pad))).map((i) => [i.pad, i]));
+    });
+  }
+
+  /** Pads of a project as they are now, by pad index. The empty ones are left out. */
+  padBlocks(project1: number, pads: number[]): Effect.Effect<Map<number, PadBlock>, UnitError> {
+    return Effect.map(this.inProject(project1, (c) => Effect.forEach(pads, (p) => c.readPad(p))), (blocks) => new Map(blocks.filter((b) => !isEmpty(b)).map((b) => [b.pad, b])));
+  }
+
+  /** Record what the unit plays for a while, and play pads meanwhile if asked. Times are from the start of the recording. */
+  hear(seconds: number, hits: Array<{ pad: string; velocity?: number; atMs?: number }> = []): Effect.Effect<Pcm, UnitError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.ensure();
+      yield* this.requireClient();
+      const recording = yield* Effect.forkChild(this.fake ? this.fake.record(seconds) : recordUnit(seconds), { startImmediately: true });
+      if (hits.length) yield* this.trigger(hits.map((h) => ({ ...h, atMs: (h.atMs ?? 0) + HEAR_LEAD_MS })));
+      return yield* Fiber.join(recording);
+    });
+  }
+
+  /** History keys for all that's on these pads. */
+  private padKeys(project1: number, pads: number[], instruments: boolean) {
+    return pads.flatMap((p) => [fileKey(smpPath(project1, p)), padKey(project1, p), ...(instruments ? [instrumentKey(project1, p)] : [])]);
+  }
+
+  /**
+   * Change pads in a way that instruments on them live through. A record holds its pad's name and the size of its sample,
+   * so it's written again when those change. `after` says what's on the pads then, by default the same.
+   */
+  private withInstruments<A>(project1: number, pads: number[], run: (c: Sp404Client) => Effect.Effect<A, UnitError>, after: (had: Map<number, Binding>) => Map<number, Binding | null> = (had) => had) {
+    return Effect.map(this.instrumentsOn(project1, pads), (had) => ({
+      has: had.size > 0,
+      apply: Effect.gen({ self: this }, function* () {
+        const c = yield* this.requireClient();
+        const out = yield* c.inProject(project1, run(c));
+        if (had.size) yield* changeInstruments(c, project1, after(had));
+        return out;
+      }),
+    }));
+  }
+
   editPad = Effect.fnUntraced(function* (this: LiveSession, project1: number, pad: number, edit: PadEdit) {
     if (!Object.keys(edit).length) return yield* new Problem({ message: "nothing to change" });
-    const apply = this.inProject(project1, (c) => Effect.gen(function* () {
+    const edited = (c: Sp404Client) => Effect.gen(function* () {
       const cur = yield* c.readPad(pad);
       if (isEmpty(cur) && Object.keys(edit).some((k) => k !== "name")) return yield* new Problem({ message: `pad ${padLabel(pad)} is empty: load a sample onto it first` });
       const ch = (yield* smpChannels(c, smpPath(project1, pad))) ?? 2;
       return describeBlock(yield* applyEdit(c, pad, cur, edit, ch), ch);
-    }));
-    const r = yield* this.change(`set ${Object.keys(edit).join(", ")} on pad ${padLabel(pad)} in project ${project1}`, [padKey(project1, pad)], apply);
+    });
+    const { has, apply } = edit.name === undefined ? { has: false, apply: this.inProject(project1, edited) } : yield* this.withInstruments(project1, [pad], edited);
+    const r = yield* this.change(`set ${Object.keys(edit).join(", ")} on pad ${padLabel(pad)} in project ${project1}`, [padKey(project1, pad), ...(has ? [instrumentKey(project1, pad)] : [])], apply);
     return { pad: padLabel(pad), project: project1, settings: r.result, change: r.change };
   });
 
   /** Truncate / normalize / emphasis (the unit rewrites the sample) or delete the pad's sample. */
   padOperation = Effect.fnUntraced(function* (this: LiveSession, project1: number, pad: number, op: "truncate" | "normalize" | "emphasis" | "delete") {
-    const keys = yield* attempt(() => [fileKey(smpPath(project1, pad)), padKey(project1, pad)]);
-    const run = this.inProject(project1, (c) => Effect.gen(function* () {
+    yield* attempt(() => projectDir(project1));
+    const { has, apply: run } = yield* this.withInstruments(project1, [pad], (c) => Effect.gen(function* () {
       yield* op === "delete" ? c.deletePadSample(pad) : c.padOperation(op, pad);
       return yield* describePad(c, project1, pad, yield* c.readPad(pad));
-    }));
+    }), op === "delete" ? (had) => new Map([...had.keys()].map((p) => [p, null])) : undefined);
+    const keys = this.padKeys(project1, [pad], has);
     const r = yield* this.change(`${op} pad ${padLabel(pad)} in project ${project1}`, keys, run);
     return { pad: padLabel(pad), project: project1, op, settings: r.result, change: r.change };
   });
 
   movePad = Effect.fnUntraced(function* (this: LiveSession, project1: number, src: number, dst: number, mode: "overwrite" | "exchange") {
-    const keys = yield* attempt(() => [src, dst].flatMap((p) => [fileKey(smpPath(project1, p)), padKey(project1, p)]));
+    yield* attempt(() => projectDir(project1));
+    const { has, apply } = yield* this.withInstruments(project1, [src, dst], (c) => c.movePad(src, dst, mode), (had) => {
+      const on = (from: number, to: number) => { const i = had.get(from); return i ? { ...i, pad: to } : null; };
+      return new Map([[dst, on(src, dst)], [src, mode === "exchange" ? on(dst, src) : null]]);
+    });
+    const keys = this.padKeys(project1, [src, dst], has);
     const swap = mode === "exchange";
-    const r = yield* this.change(`${swap ? "swap" : "move"} pad ${padLabel(src)} ${swap ? "with" : "to"} ${padLabel(dst)} in project ${project1}`, keys, this.inProject(project1, (c) => c.movePad(src, dst, mode)));
+    const r = yield* this.change(`${swap ? "swap" : "move"} pad ${padLabel(src)} ${swap ? "with" : "to"} ${padLabel(dst)} in project ${project1}`, keys, apply);
     return { project: project1, src: padLabel(src), dst: padLabel(dst), mode, change: r.change };
   });
 
@@ -847,7 +920,13 @@ export class LiveSession {
   }
 }
 
-export interface SampleLoad { pad: number; pcm: Pcm; name: string; bpm?: number; edit?: PadEdit; source: string }
+export interface SampleLoad {
+  pad: number; pcm: Pcm; name: string; bpm?: number; edit?: PadEdit; source: string;
+  /** Put this DOOM OS instrument on the pad. `pcm` is then what's under it. */
+  instrument?: InstrumentSettings;
+  /** Give the pad all of this pad's settings, for a copy of it. */
+  like?: PadBlock;
+}
 
 const patternPath = (project1: number, slot: number) => `${projectDir(project1)}/PTN/${patternFileName(slot)}`;
 
@@ -867,8 +946,13 @@ const loadOne = Effect.fnUntraced(function* (c: Sp404Client, project1: number, o
   const smp = yield* attempt(() => pcmToSmp(o.pcm));
   const before = yield* c.readPad(o.pad);
   // Keep the pad's settings when replacing a sample; start fresh on an empty pad.
-  const block = yield* attempt(() => newSampleBlock(o.pad, smp.length, o.name, { bpm: o.bpm, keep: isEmpty(before) ? undefined : before }));
+  const block = o.like ? { pad: o.pad, body: o.like.body.slice() } : yield* attempt(() => newSampleBlock(o.pad, smp.length, o.name, { bpm: o.bpm, keep: isEmpty(before) ? undefined : before }));
   const loaded = yield* c.loadSample(o.pad, path, smp, block);
+  // The unit takes chop points and a few others one by one.
+  if (o.like) {
+    const { params } = yield* attempt(() => diffBlocks(loaded, block, o.pcm.channels));
+    if (params.length) yield* c.setParams(o.pad, params);
+  }
   const after = o.edit && Object.keys(o.edit).length ? yield* applyEdit(c, o.pad, loaded, o.edit, o.pcm.channels) : loaded;
   return { pad: padLabel(o.pad), project: project1, seconds: Math.round((pcmFrames(o.pcm) / 48000) * 1000) / 1000, channels: o.pcm.channels, settings: describeBlock(after, o.pcm.channels) };
 });

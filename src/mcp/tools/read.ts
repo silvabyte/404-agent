@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { padLabel } from "../../formats/pads";
 import { info, notes } from "../../formats/pattern";
+import { instrumentOf } from "../../doomos/instruments";
 import { findFiles } from "../../device/search";
 import { loadProject } from "../../live/device";
 import { BANKS } from "../../formats/pads";
@@ -16,7 +17,7 @@ export function readTools(kit: Kit) {
 
   tool("project", {
     title: "Project overview",
-    description: "A project's name, settings, pads that have a sound (by name), pattern slots, and any DOOM OS data. Use read_pad for one pad's settings.",
+    description: "A project's name, settings, pads that have a sound (by name, with the DOOM OS instrument on them), and pattern slots. Use read_pad for one pad's settings.",
     inputSchema: z.object({ project: Project, bank: Bank.optional().describe("Only this bank's pads and patterns") }),
     annotations: READS,
   }, function* ({ project, bank }) {
@@ -24,11 +25,12 @@ export function readTools(kit: Kit) {
     const proj = yield* kit.project(project);
     const p = yield* loadProject(yield* session.requireClient(), proj, 160);
     const inBank = ([label]: [string, unknown]) => !bank || label.startsWith(bank);
+    const on = yield* session.instrumentsOn(proj);
     return ok({
       project: p.project,
       ...briefSettings(p.settings),
       tempoNow: yield* session.view.tempoNow(proj),
-      pads: Object.fromEntries(p.padNames.map((name, i): [string, string] => [padLabel(i), name]).filter(([, name]) => name).filter(inBank)),
+      pads: Object.fromEntries(p.padNames.map((name, i): [string, string] => [padLabel(i), name && on.has(i) ? `${name} (${instrumentOf(on.get(i)!.type).name})` : name]).filter(([, name]) => name).filter(inBank)),
       patterns: Object.fromEntries(p.patterns.map((x): [string, string] => [padLabel(x.slot), x.pattern ? `${info(x.pattern).bars} bar(s), ${notes(x.pattern).length} notes` : "unreadable"]).filter(inBank)),
       nonStockData: p.nonStock,
     });

@@ -16,7 +16,9 @@ import { anyFiles, type LocalFiles } from "./files";
 import { guide, GUIDES, INSTRUCTIONS } from "./guide";
 import { FOCUS, promptDescription, PROMPTS, promptText } from "./prompts";
 import { Computer, registrar, type Kit } from "./tool";
+import { catalogTools } from "./tools/catalog";
 import { fileTools } from "./tools/files";
+import { instrumentTools } from "./tools/instruments";
 import { listenTools } from "./tools/listen";
 import { padTools } from "./tools/pads";
 import { patternTools } from "./tools/patterns";
@@ -57,7 +59,7 @@ export const createServer = (version: string): Effect.Effect<McpServer, never, S
     tool: registrar(server, session),
   };
   // The order agents see them in.
-  for (const add of [listenTools, readTools, playTools, patternTools, soundTools, padTools, settingsTools, fileTools, undoTools]) add(kit);
+  for (const add of [listenTools, readTools, catalogTools, playTools, patternTools, instrumentTools, soundTools, padTools, settingsTools, fileTools, undoTools]) add(kit);
 
   for (const { uri, name, ...about } of GUIDES)
     server.registerResource(name, uri, about, async () => ({ contents: [{ uri, mimeType: about.mimeType, text: guide(session.firmware, uri)! }] }));

@@ -9,7 +9,7 @@ import { compose } from "../../formats/compose";
 import { info, notes as notesIn } from "../../formats/pattern";
 import { snapshotProject } from "../../projects/snapshot";
 import { parsePattern } from "../../formats/pattern";
-import { drawPattern, namesIn, readPattern } from "../playing";
+import { drawPattern, namesIn, readPattern, rootsFor } from "../playing";
 import { Bars, CHANGES, Grid, padIndex, PadLabel, PLAYS, Project, READS, StepNote } from "../schemas";
 import { fail, ok, type Kit } from "../tool";
 
@@ -23,7 +23,8 @@ export function patternTools(kit: Kit) {
     inputSchema: z.object({ grid: Grid, notes: z.array(StepNote).optional().describe("Or: a list of notes"), bars: Bars.optional().describe("Required with notes"), name: z.string().min(1).max(64), bpm: z.number().min(30).max(300).optional() }),
     annotations: READS,
   }, function* ({ grid, notes, bars, name, bpm }) {
-    const { pattern, dropped } = yield* attempt(() => compose({ grid, notes, bars }));
+    const roots = yield* rootsFor(session, grid);
+    const { pattern, dropped } = yield* attempt(() => compose({ grid, notes, bars, roots }));
     const tempo = bpm ?? (yield* Effect.orElseSucceed(session.view.tempoNow(), () => null))?.bpm ?? 90;
     return ok({ files: yield* session.savePattern(pattern, tempo, name), droppedNotes: dropped }, ...(notes ? [yield* drawPattern(session, pattern)] : []));
   });
@@ -55,7 +56,8 @@ export function patternTools(kit: Kit) {
     title: "Write a pattern to the unit",
     description:
       "Write a pattern slot, replacing it, from a grid (the easiest way), step notes, or a .BIN file from capture_playing. " +
-      "To change a pattern, set startFrom and give only the rows to replace: the other pads keep their exact timing and velocity. A row of rests clears a pad. Undoable.",
+      "To change a pattern, set startFrom and give only the rows to replace: the other pads keep their exact timing and velocity. A row of rests clears a pad. " +
+      "Basslines, melodies and chords: give a pad a row per pitch, like B1 @Eb2 |x--. ....| (instruments) or B1 @+3 |...| (any pad). Undoable.",
     inputSchema: z.object({
       slot: PadLabel.describe("Pattern slot A1..J16"),
       grid: Grid,
@@ -74,7 +76,8 @@ export function patternTools(kit: Kit) {
     const proj = yield* kit.project(project);
     const path = file && (yield* computer.files.read(file));
     const from = path ? yield* attempt(() => parsePattern(readFileSync(path))) : startFrom === undefined ? undefined : yield* readPattern(yield* session.requireClient(), proj, startFrom);
-    const { pattern, dropped } = yield* attempt(() => compose({ ...what, from }));
+    const roots = yield* rootsFor(session, what.grid, proj);
+    const { pattern, dropped } = yield* attempt(() => compose({ ...what, from, roots }));
     const r = yield* session.writePattern(proj, yield* padIndex(slot), pattern);
     // A grid that was written as given needn't be read back: only whose pads they are.
     const asGiven = what.grid !== undefined && startFrom === undefined;

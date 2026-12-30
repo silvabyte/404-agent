@@ -4,8 +4,8 @@ import { z } from "zod";
 import { problem, type Problem } from "../../errors";
 import { notes } from "../../formats/pattern";
 import type { MidiOut } from "../../live/session";
-import { resolvePattern } from "../playing";
-import { padIndex, PadLabel, PatternSource, PLAYS } from "../schemas";
+import { hasPitches, resolvePattern } from "../playing";
+import { Hits, padIndex, PadLabel, PatternSource, PLAYS } from "../schemas";
 import { fail, ok, type Kit } from "../tool";
 
 // One flat object rather than a union: some model providers reject oneOf/const in tool schemas.
@@ -33,6 +33,8 @@ function toMidiOut(m: MidiIn): Effect.Effect<MidiOut, Problem> {
   return missing.length ? problem(`${m.type} needs ${missing.join(", ")}`) : Effect.succeed(m as MidiOut);
 }
 
+const PITCHES = "Pads played from here sound at their own pitch, so its melody plays on one note. The unit plays the pitches when it plays the pattern itself";
+
 export function playTools(kit: Kit) {
   const { session, tool } = kit;
 
@@ -40,11 +42,7 @@ export function playTools(kit: Kit) {
     title: "Play pads",
     description: "Hit pads on the unit, now or at offsets in ms.",
     inputSchema: z.object({
-      hits: z.array(z.object({
-        pad: PadLabel,
-        velocity: z.number().int().min(1).max(127).optional(),
-        atMs: z.number().int().min(0).max(30000).optional().describe("Delay from now in ms, default 0"),
-      })).min(1).max(256),
+      hits: Hits,
     }),
     annotations: PLAYS,
   }, function* ({ hits }) { return ok({ played: yield* session.trigger(hits) }); });
@@ -84,6 +82,7 @@ export function playTools(kit: Kit) {
       seconds: s1(len.totalMs),
       ...(countIn ? { countInSeconds: s1(len.countInMs) } : {}),
       ...(dropped ? { droppedNotes: dropped } : {}),
+      ...(hasPitches(p) && !a.muted ? { pitches: PITCHES } : {}),
       ...(clickPad === undefined ? {} : notes(p).length
         ? { next: `To score the take: compare_playing with listenSeconds ${listenFor}` }
         : { next: `To time playing over it: analyze_playing with listenSeconds ${listenFor}` }),

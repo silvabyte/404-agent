@@ -514,7 +514,7 @@ describe("mcp server", () => {
 
   test("an agent on DOOM OS is told where the answers about it are, and one on stock isn't", async () => {
     const doom = await connect({ firmware: "doomos" }), uri = (await doom.call("status")).data.doomOsGuide;
-    expect(((await doom.client.readResource({ uri })).contents[0] as { text: string }).text).toContain("drum kits");
+    expect(((await doom.client.readResource({ uri })).contents[0] as { text: string }).text).toContain("load_instrument");
     expect((await (await connect()).call("status")).data.doomOsGuide).toBeUndefined();
   });
 

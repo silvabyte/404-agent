@@ -1,13 +1,20 @@
 /** See and measure: status, the live timeline, and what the person just played. */
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Effect } from "effect";
 import { z } from "zod";
+import { heard } from "../../analysis/hearing";
+import { encodeWav } from "../../audio/pcm";
+import { attempt } from "../../errors";
 import type { LiveEventType } from "../../live/events";
 import { foldGrid } from "../../formats/grid";
 import { info } from "../../formats/pattern";
+import { stamp } from "../../live/session";
+import { safeName } from "../audio";
 import { briefChange, timeline } from "../brief";
 import { DOOM_OS_GUIDE } from "../guide";
 import { drawPattern, hear, listNotes, resolvePattern } from "../playing";
-import { AsNotes, Listen, PatternSource, READS } from "../schemas";
+import { AsNotes, Hits, Listen, PatternSource, PLAYS, READS } from "../schemas";
 import { ok, waitAWhile, type Kit } from "../tool";
 
 const EVENT_TYPES = ["pad", "midi", "transport", "selection", "changed", "agent", "device-error", "connection"] as const;
@@ -85,6 +92,25 @@ export function listenTools(kit: Kit) {
     // Pads are named in padsUsed.
     return ok({ ...rest, timing: timing && { ...timing, perPad: unnamed(timing.perPad) }, dynamics: dynamics && { ...dynamics, perPad: unnamed(dynamics.perPad) } },
       ...(grid ? [`Transcription (16th grid):\n${foldGrid(grid, BARS_SHOWN)}`] : []));
+  });
+
+  tool("hear_unit", {
+    title: "Listen to the unit's sound",
+    description:
+      "Record what the 404 plays, over USB, and measure it: how loud, when each sound starts, and its note. Give hits to play pads for it, or leave them out to hear what's playing. " +
+      "Good for checking that a sound works, is in tune or isn't too loud. Saves a WAV on the computer.",
+    inputSchema: z.object({
+      seconds: z.number().min(0.5).max(40).optional().describe("Default 3, or as long as the hits take"),
+      hits: Hits.optional(),
+      name: z.string().max(64).optional().describe("Local file name (no extension)"),
+    }),
+    annotations: PLAYS,
+  }, function* ({ seconds, hits, name }) {
+    const pcm = yield* session.hear(seconds ?? Math.min(40, Math.max(3, ...(hits ?? []).map((h) => (h.atMs ?? 0) / 1000 + 2))), hits);
+    const path = join(kit.computer.soundsDir(), `${safeName(name ?? `heard-${stamp()}`)}.wav`);
+    yield* attempt(() => writeFileSync(path, encodeWav(pcm)));
+    const report = heard(pcm);
+    return ok({ ...report, ...(report.silent ? { note: "Nothing came through. Is the pad empty, or the USB output turned down on the unit?" } : {}), path });
   });
 
   tool("capture_playing", {

@@ -15,6 +15,28 @@ line to a commit message to choose the bump; the default is a patch.
 - The guide is split into pages (practice, MIDI, DOOM OS), read when they're needed. On DOOM OS, `status` tells agents which page to read.
 - If you parse what `404-agent call` prints: the answers of `project`, `read_pattern`, `capture_playing`, `list_files`, `find_files`, `load_kit`, `events`, `set_project`, `analyze_sample`, `analyze_playing`, `compare_playing`, `changes`, `history` and `status` have a new shape.
 - Fixed: `undo` and `redo` answered with the whole change history. `events` could skip a hit that came in while it was answering.
+## 0.7.0 (2026-12-30)
+
+- DOOM OS instruments load from chat: "put the FM synth on B1". All 20 of them, by name, with any settings changed, or as whole kits. They play live and can be edited in DOOM OS. `copyFrom` copies a bank from another project, instruments and all.
+- `find_sounds` picks sounds for a style, machine or part ("80s new wave", "909 kick") across DOOM OS, the SD card and your pads.
+- Patterns can have pitches, so the agent can write basslines, melodies and chords.
+- `hear_unit` records the 404 over USB and measures level and notes.
+- Fixed: a sample loaded into another project could be lost without an error, if that project was still opening.
+
+<details><summary>Commits</summary>
+
+### Docs
+- The layout of DOOM OS's BINDINGS.DAT ([de1caed](https://github.com/silvabyte/404-agent/commit/de1caed60f599e50fdce8329b523d972655d121e))
+- Loading DOOM OS instruments by file works on a unit ([87d3935](https://github.com/silvabyte/404-agent/commit/87d39353c306060d2b60f5976f8899421c1c5e63))
+
+### Changes
+- Find sounds by style across DOOM OS, the SD card and pads ([4e433f3](https://github.com/silvabyte/404-agent/commit/4e433f36a16b27fe47320caf37734e2f56a0d7d9))
+- Load DOOM OS instruments by name, and write melodies ([2916f64](https://github.com/silvabyte/404-agent/commit/2916f64f63a78baed35dfddffac69db34b57df08))
+- Notes for coding agents on DOOM OS ([63098a7](https://github.com/silvabyte/404-agent/commit/63098a7759f369d89f1a972389373830cb004505))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.6.0...v0.7.0
 
 ## 0.6.0 (2026-12-30)
 

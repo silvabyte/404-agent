@@ -8,6 +8,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { encodeWav } from "../src/audio/pcm";
+import { FakeSp404 } from "../src/device/fake";
 import { compose } from "../src/formats/compose";
 import { padLabel } from "../src/formats/pads";
 import { serializePattern } from "../src/formats/pattern";
@@ -26,12 +27,15 @@ const NOISE = { seconds: 0.1, layers: [{ wave: "noise" }] };
 
 /** 160 named pads, 160 patterns, a full SD card folder, 30 changes, and a kit just loaded by hand. */
 async function fullUnit(clock: Clock): Promise<Agent> {
-  const a = await connect({ firmware: "auto" }), unit = a.session.fake!;
+  const a = await connect({ firmware: "doomos", unit: new FakeSp404({ doomos: true }) }), unit = a.session.fake!;
   for (let p = 0; p < 160; p++) unit.loadByHand(p, `${["KICK", "SNARE", "CLOSED HAT", "VOX CHOP"][p % 4]} ${p + 1}`);
   const dense = serializePattern(compose({ notes: DENSE, bars: 4 }).pattern);
   for (let p = 1; p <= 160; p++) unit.putFile(`dev:${PROJECT}/PTN/PTN${String(p).padStart(5, "0")}.BIN`, dense);
   for (let i = 0; i < 400; i++) unit.putFile(`sd:IMPORT/one shots/Roland TR-909 one shot ${i}.wav`, new Uint8Array(64));
   unit.putFile(`dev:${PROJECT}/NOTES.TXT`, new TextEncoder().encode("a line of text on the card\n".repeat(600)));
+  // Machines find_sounds knows, among hundreds.
+  for (const m of ["Linn-LM-1", "Linn-LM-2", "Oberheim-DMX", "Oberheim-DX", "Roland-TR808", "Roland-TR909", "Roland-TR707", "Sequential-Circuits-Drumtraks", "EMU-SP1200", "Akai-MPC60", ...Array.from({ length: 300 }, (_, i) => `Nobody-X${i}`)])
+    for (const f of ["Kick", "Snare", "Rim", "Clap", "Closed Hat", "Open Hat", "Tom", "Crash"]) unit.putFile(`sd:IMPORT/drum_machines/${m}/${f}.wav`, new Uint8Array(64));
   // Four transients a second for 12 s: a long break.
   const loop = new Int16Array(12 * 48000).map((_, i) => Math.round(20000 * Math.sin(i / 9) * Math.exp(-(i % 12000) / 2000)));
   writeFileSync(join(a.home, "loop.wav"), encodeWav({ rate: 48000, channels: 1, samples: loop }));
@@ -75,6 +79,8 @@ const budgets = (home: string): Array<[tool: string, args: Record<string, unknow
   ["set_project", { tempo: 99 }, DONE], ["list_effects", {}, FACTS], ["list_effects", { target: "bus1" }, PAGE], ["set_effect", { target: "bus1", effect: 12, on: true, ctrl: { "1": 3 } }, DONE],
   ["write_file", { path: "SD:x.txt", text: "x" }, DONE], ["import_audio", { path: join(home, "loop.wav") }, DONE], ["delete_file", { path: "SD:x.txt" }, DONE],
   ["snapshot", {}, DONE], ["history", {}, FACTS], ["changes", {}, FACTS], ["changes", { id: 20 }, PAGE], ["undo", {}, DONE], ["redo", {}, DONE],
+  ["list_instruments", {}, FACTS], ["list_instruments", { instrument: "FM" }, FACTS], ["find_sounds", { query: "80s new wave beats" }, PAGE], ["find_sounds", { query: "drums", limit: 12 }, PROJECT_MAX],
+  ["load_instrument", { pad: "D1", instrument: "FM" }, DONE], ["set_instrument", { pad: "D1", settings: { decay: 300 } }, DONE], ["hear_unit", { hits: [{ pad: "D1" }] }, DONE],
   ["confirm_doom_os", { patternsWork: true }, DONE], ["select_project", { project: 1 }, DONE],
 ];
 
