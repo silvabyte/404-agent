@@ -204,3 +204,14 @@ test("pads that were deleted are gone, also for who looks from another project, 
   await call("select_project", { project: 1 });
   expect((await call("project", { project: 4 })).data.pads).toEqual({});
 }));
+
+test("undo after the project was opened again has nothing to say about pads nobody touched", () => onClock(async (clock) => {
+  const { call } = await onDoom(clock);
+  await call("select_project", { project: 4 });
+  await call("load_kit", { pads: ["A1", "A2"].map((pad) => ({ pad, synth: { seconds: 0.1, layers: [{ wave: "sine" }] } })) });
+  await call("select_project", { project: 1 });
+  await call("select_project", { project: 4 });
+  await call("pad_action", { pad: "A1", action: "delete" });
+  const undone = (await call("undo", { steps: 2 })).data.undone;
+  expect(undone.map((u: any) => u.warnings)).toEqual([undefined, undefined]);
+}));

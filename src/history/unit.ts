@@ -7,7 +7,7 @@ import { Effect } from "effect";
 import { attempt, type DeviceUnavailable, type UnitError } from "../errors";
 import type { Sp404Client } from "../device/client";
 import { parseSmpHeader } from "../formats/smp";
-import { cloneBlock, describeBlock, diffBlocks, encodeBlock, isEmpty, parseBlock, sampleBytes, type PadBlock } from "../formats/padblock";
+import { cloneBlock, describeBlock, diffBlocks, encodeBlock, isEmpty, parseBlock, sampleBytes, settleTempo, type PadBlock } from "../formats/padblock";
 import { diffSettings, planSettings, type ProjectSettings } from "../formats/project";
 import { padLabel } from "../formats/pads";
 import { GLOBAL_TARGET } from "../protocol/control";
@@ -34,7 +34,7 @@ const json = (b: Uint8Array) => JSON.parse(new TextDecoder().decode(b));
 
 /** Serialised pad: readable fields for diffs, plus the raw block for exact restores. */
 export function padDoc(b: PadBlock, channels: number | null): Uint8Array {
-  return text({ pad: padLabel(b.pad), ...describeBlock(b, channels), raw: Buffer.from(encodeBlock(b)).toString("hex") });
+  return text({ pad: padLabel(b.pad), ...describeBlock(b, channels), raw: Buffer.from(encodeBlock(settleTempo(b))).toString("hex") });
 }
 
 export function padFromDoc(b: Uint8Array): PadBlock {
