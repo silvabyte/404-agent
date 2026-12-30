@@ -55,6 +55,17 @@ for you in the data folder.
 - **Active** means an agent on the account used a tool.
 - **Connections** counts agents starting up. Older counts stay when an agent is removed.
 - Deleting an account removes its counts.
+- **Tests aren't counted.** Set `SP404_AGENT_TEST=1` for anything automated, and `404-agent` marks all it sends. Other clients send the
+  header `x-404-agent-test: 1` with every request. They work as usual, on any account, and leave no trace in the usage. An account
+  made that way counts from the first time an app connects to it without the mark.
+
+If something got counted that shouldn't have been, take it out by the app's name or the account's id:
+
+```sh
+404-agent stats export > usage-backup.json             # every row, first
+404-agent stats forget app NAME > removed.json         # prints the rows it deletes
+404-agent stats forget account ID                      # the account and its keys keep working
+```
 
 ## The dashboard
 

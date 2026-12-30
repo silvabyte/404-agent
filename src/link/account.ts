@@ -10,6 +10,7 @@ import { attempt, messageOf, problem, type Problem, type WriteRefused } from "..
 import type { KeyInfo } from "../server/account";
 import { newKeyPair, sign, type Signer } from "../server/signing";
 import type { LinkState } from "../server/store";
+import { marks, testRun } from "./mark";
 
 /** The server said no, or couldn't be reached (status 0). */
 export class ServerProblem extends Data.TaggedError("ServerProblem")<{ readonly message: string; readonly status: number }> {}
@@ -30,7 +31,7 @@ interface Kept extends Signer {
 export const unreachable = (e: AccountError) => e._tag === "ServerProblem" && (e.status === 0 || e.status >= 500);
 
 export class LocalAccount {
-  constructor(readonly server: string, private file: string) {}
+  constructor(readonly server: string, private file: string, private test = testRun()) {}
 
   private all(): Record<string, Kept> {
     return existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : {};
@@ -56,7 +57,7 @@ export class LocalAccount {
   private request<T>(method: string, path: string, body?: unknown, signed = true): Effect.Effect<T, AccountError> {
     return Effect.gen({ self: this }, function* () {
       const url = this.server + path, text = body === undefined ? "" : JSON.stringify(body);
-      const headers: Record<string, string> = { "content-type": "application/json" };
+      const headers: Record<string, string> = { "content-type": "application/json", ...marks(this.test) };
       const key = signed ? yield* this.key : null;
       if (key) headers.authorization = yield* sign(key, method, url, text);
       const r = yield* Effect.tryPromise({

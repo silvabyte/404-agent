@@ -98,14 +98,14 @@ ${bars(r.daily, (d) => d.activeAccounts)}
 <details><summary>AI apps, 30 days</summary>${table(["App", "Accounts", "Connections", "Calls"], r.clients.map((c) => [c.client, c.accounts, c.connects, c.calls]))}</details>
 <details><summary>Tools, 30 days</summary>${table(["Tool", "Accounts", "Calls", "Errors", "Average ms"], r.tools.map((x) => [x.tool, x.accounts, x.calls, x.errors, x.avgMs]))}</details>
 <details><summary>Day by day</summary>${dayTable(r.daily)}</details>
-<p class="dim">Updated ${r.generatedAt.slice(11, 16)} UTC. Refreshes every 30 seconds. This week is the last 7 days.</p>`, true, `<script nonce="${esc(nonce)}">${LIVE}</script>`);
+<p class="dim">Updated ${r.generatedAt.slice(11, 16)} UTC. Refreshes every 30 seconds. This week is the last 7 days. Tests and automated runs aren't counted.</p>`, true, `<script nonce="${esc(nonce)}">${LIVE}</script>`);
 }
 
 export function statsPage(r: Report): string {
   const t = r.totals;
   return page("404-agent usage", `
 <h1>404-agent usage</h1>
-<p class="dim">Last ${r.daily.length} days, in UTC. <a href="?days=7">7</a> · <a href="?days=30">30</a> · <a href="?days=90">90</a></p>
+<p class="dim">Last ${r.daily.length} days, in UTC. Tests and automated runs aren't counted. <a href="?days=7">7</a> · <a href="?days=30">30</a> · <a href="?days=90">90</a></p>
 <div class="tiles">${tile(t.active7, "accounts active this week")}${tile(t.active30, "active in 30 days")}${tile(t.accounts, "accounts made")}${tile(t.linked, "linked a computer")}${tile(t.used, "used a tool")}${tile(t.calls, "tool calls, all time")}</div>
 <h2>Tool calls per day (highest: ${n(Math.max(...r.daily.map((d) => d.calls)))})</h2>
 ${bars(r.daily, (d) => d.calls)}

@@ -7,7 +7,7 @@ import { Context, Effect, Scheduler } from "effect";
 import pkg from "../../package.json" with { type: "json" };
 import { ownerOnly, type Gate } from "./access";
 import { Account, type Auth, type Grant, type KeyInfo, type KeyKind, type KeyRow } from "./account";
-import { Directory, type Call, type Code, type CodeMaker, type Report } from "./directory";
+import { Directory, type Call, type Code, type CodeMaker, type Forget, type Report, type Rows } from "./directory";
 import { answer } from "./http";
 import { serveMcp, type Running } from "./relay";
 import { retrying } from "./retry";
@@ -47,6 +47,8 @@ const WHO = "x-404-who", ORIGIN = "x-404-origin";
 const OPEN = 1;
 /** A signature is good once, so a second try would be refused as a replay. */
 const SIGNED = new Set(["authSigned"]);
+/** A second try would find nothing left, and say so instead of giving back the rows. */
+const FORGOTTEN = new Set(["forget"]);
 
 export class AccountObject extends DurableObject<Env> {
   private account: Account;
@@ -129,6 +131,8 @@ export class DirectoryObject extends DurableObject<Env> implements DirectoryCall
   connected(account: string, client: string): void { this.directory.connected(account, client); }
   called(c: Call): void { this.directory.called(c); }
   report(days: number): Report { return this.directory.report(days); }
+  rows(): Rows { return this.directory.rows(); }
+  forget(what: Forget): Rows { return this.directory.forget(what); }
 }
 
 /** Kept between requests, so Access's public keys are fetched now and then instead of every time. */
@@ -149,7 +153,7 @@ const services = (env: Env) => {
   });
   return runtime.pipe(
     Context.add(Accounts, { get: (id) => retrying(() => stub(id) as AccountCalls, { once: SIGNED }), mcp: forward, connect: forward }),
-    Context.add(Directories, retrying(() => directoryOf(env) as DirectoryCalls)),
+    Context.add(Directories, retrying(() => directoryOf(env) as DirectoryCalls, { once: FORGOTTEN })),
     Context.add(Limits, {
       allow: (rule, key) => Effect.tryPromise({ try: async () => (await (rule === "accounts" ? env.LIMIT_ACCOUNTS : env.LIMIT_CALLS).limit({ key })).success, catch: fault }),
     }),

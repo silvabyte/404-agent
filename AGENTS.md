@@ -23,6 +23,14 @@ A busy CI runner fires timers late, so a test that measures timing in real time 
 - To wait for another process, a worker or a port, use `until` in `test/wait.ts`. Don't measure how long it took.
 - `test/clock.test.ts` fails on real sleeps, timers and clock reads in `test/`, and `test/setup.ts` fails any test that measures a take in real time.
 
+## Tests aren't usage
+
+The hosted server counts how many people use 404-agent. Overnight research runs once made up nearly all of it.
+
+- Anything automated that reaches a server says it's a test: tests, checks, research scripts, `claude -p` runs. Set `SP404_AGENT_TEST=1` where it starts, and every `404-agent` under it passes it on. `--fake` does the same.
+- A client that calls the server itself adds `marks(true)` (`src/link/mark.ts`) to the headers of every request. A name like "test" isn't a mark.
+- `.claude/settings.json` sets it for Claude Code in this repo, and `test/setup.ts` for `bun test`. Only a test of the counting itself, on a server of its own, turns it off.
+
 ## What's on the unit
 
 People change pads, kits and the tempo by hand, and the unit doesn't say so. A copy of anything on it goes stale.

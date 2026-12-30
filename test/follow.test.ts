@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Account } from "../src/server/account";
+import type { Report } from "../src/server/directory";
 import { serve } from "../src/server/host";
 import type { FromComputer } from "../src/server/protocol";
 import type { LinkSocket } from "../src/server/store";
@@ -55,9 +56,9 @@ function computer(server: string) {
       return { stop, says: (text: string) => until(() => log.includes(text), () => `"${text}", got: ${log}`), running: () => p.exitCode === null };
     },
     /** An agent that starts `404-agent mcp` itself, with no 404 on this computer. */
-    async agent() {
-      const client = new Client({ name: "left-open", version: "1" });
-      await client.connect(new StdioClientTransport({ command: "bun", args: [CLI, "mcp"], env, stderr: "ignore" }));
+    async agent(name = "left-open", more: Record<string, string> = {}) {
+      const client = new Client({ name, version: "1" });
+      await client.connect(new StdioClientTransport({ command: "bun", args: [CLI, "mcp"], env: { ...env, ...more }, stderr: "ignore" }));
       cleanup.push(() => client.close());
       const call = async (name: string, args: Record<string, unknown> = {}) => {
         const r = (await client.callTool({ name, arguments: args })) as { content: Array<{ text: string }>; isError?: boolean };
@@ -95,6 +96,26 @@ test("an agent left open at home plays the 404 on the road, and again once it's 
   await atHome.stop();
   await home.cli("unlink");
   expect((await (await home.agent()).call("read_pad", { pad: "A1" })).text).not.toContain("offline");
+});
+
+test("a script that says it's a test isn't counted, though it shares the person's computer, account and key", async () => {
+  const net = await network(), pc = computer(net.url);
+  await pc.cli("link", "--fake");
+  await pc.link().says("linked to");
+  const stats = async () => JSON.parse((await pc.cli("stats", "--json", "--key", "x")).out) as Report;
+  const script = await pc.agent("research", { SP404_AGENT_TEST: "1" });
+  expect(JSON.parse((await script.call("status")).first).project.name).toBe("DEMO BEAT");
+  expect(await stats()).toMatchObject({ totals: { accounts: 0, calls: 0 }, clients: [], tools: [] });
+
+  // The two take turns: neither goes under the other's name.
+  const person = await pc.agent("claude-code", { SP404_AGENT_TEST: "" });
+  expect((await person.call("status")).isError).toBe(false);
+  const again = await pc.agent("research", { SP404_AGENT_TEST: "1" });
+  for (const a of [script, again, person]) expect((await a.call("read_pad", { pad: "A1" })).isError).toBe(false);
+  expect(await stats()).toMatchObject({
+    totals: { accounts: 1, used: 1, active7: 1, calls: 2 },
+    clients: [{ client: "claude-code", accounts: 1, connects: 1, calls: 2 }],
+  });
 });
 
 test("started before the network is up, the link and an agent wait for it instead of failing", async () => {

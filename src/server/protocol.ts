@@ -27,5 +27,12 @@ export interface ToolResult { content: Array<{ type: "text"; text: string }>; is
 /** WebSocket close codes the computer acts on. */
 export const CLOSED = { revoked: 4001, replaced: 4002, silent: 4003 } as const;
 
+/**
+ * Sent with every request of a test or an automated run. The server answers as usual and counts nothing, so /stats and
+ * the dashboard show people. Per request, because a test can share an account, and even a key, with somebody's real agent.
+ */
+export const TEST_HEADER = "x-404-agent-test";
+export const isTest = (request: Request): boolean => request.headers.has(TEST_HEADER);
+
 export const DEFAULT_SERVER = "https://mcp.404agent.dev";
 export const INSTALL = "curl -fsSL https://404agent.dev/install.sh | sh -s --";

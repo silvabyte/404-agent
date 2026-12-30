@@ -20,6 +20,14 @@ export interface Report {
   accounts: Array<{ id: string; createdAt: number; linkedAt: number | null; lastCallAt: number | null; version: string | null; calls: number }>;
 }
 
+/** The counts as they're stored. Not the link codes: those are keys. */
+export interface Rows {
+  accounts: Array<{ id: string; created_at: number; linked_at: number | null; last_call_at: number | null; version: string | null }>;
+  usage: Array<{ day: string; account: string; client: string; tool: string; calls: number; errors: number; ms: number }>;
+  connects: Array<{ day: string; account: string; client: string; count: number }>;
+}
+export type Forget = { app: string } | { account: string };
+
 const CODE_MS = 15 * 60_000;
 const DAY = 86_400_000;
 
@@ -60,7 +68,8 @@ export class Directory {
     this.sql.all("UPDATE accounts SET linked_at = COALESCE(linked_at, ?), version = ? WHERE id = ?", at, version, account);
   }
   connected(account: string, client: string, at = Date.now()): void {
-    if (!this.has(account)) return;
+    // An app only gets here with a key that works, so the account is there. One made by a test counts from now on.
+    this.created(account, at);
     this.sql.all("INSERT INTO connects (day, account, client, count) VALUES (?, ?, ?, 1) ON CONFLICT DO UPDATE SET count = count + 1", today(at), account, client);
   }
   called(c: Call, at = Date.now()): void {
@@ -78,11 +87,36 @@ export class Directory {
 
   /** Count two joined accounts as one. */
   joined(from: string, to: string): void {
+    // A counted account that joins one made by a test is still counted.
+    this.sql.all("INSERT OR IGNORE INTO accounts (id, created_at) SELECT ?, created_at FROM accounts WHERE id = ?", to, from);
     this.sql.all("INSERT INTO usage SELECT day, ?, client, tool, calls, errors, ms FROM usage WHERE account = ? ON CONFLICT DO UPDATE SET calls = calls + excluded.calls, errors = errors + excluded.errors, ms = ms + excluded.ms", to, from);
     this.sql.all("INSERT INTO connects SELECT day, ?, client, count FROM connects WHERE account = ? ON CONFLICT DO UPDATE SET count = count + excluded.count", to, from);
     this.sql.all("UPDATE accounts SET last_call_at = MAX(COALESCE(last_call_at, 0), COALESCE((SELECT last_call_at FROM accounts WHERE id = ?), 0)) WHERE id = ?", from, to);
     this.sql.all("UPDATE accounts SET last_call_at = NULL WHERE id = ? AND last_call_at = 0", to);
     this.removed(from);
+  }
+
+  // ---------------------------------------------------------------- the owner's cleaning up
+
+  rows(): Rows {
+    return {
+      accounts: this.sql.all("SELECT id, created_at, linked_at, last_call_at, version FROM accounts ORDER BY created_at, id"),
+      usage: this.sql.all("SELECT day, account, client, tool, calls, errors, ms FROM usage ORDER BY day, account, client, tool"),
+      connects: this.sql.all("SELECT day, account, client, count FROM connects ORDER BY day, account, client"),
+    };
+  }
+
+  /**
+   * Stop counting what an app did, or a whole account. Only the counts: the account and its keys keep working. Returns
+   * the rows that are gone.
+   */
+  forget(what: Forget): Rows {
+    const [column, value] = "app" in what ? ["client", what.app] : ["account", what.account];
+    const usage = this.sql.all<Rows["usage"][number]>(`DELETE FROM usage WHERE ${column} = ? RETURNING day, account, client, tool, calls, errors, ms`, value);
+    const connects = this.sql.all<Rows["connects"][number]>(`DELETE FROM connects WHERE ${column} = ? RETURNING day, account, client, count`, value);
+    const accounts = "account" in what ? this.sql.all<Rows["accounts"][number]>("DELETE FROM accounts WHERE id = ? RETURNING id, created_at, linked_at, last_call_at, version", value) : [];
+    for (const id of new Set(usage.map((u) => u.account))) this.sql.all("UPDATE accounts SET last_call_at = NULL WHERE id = ? AND NOT EXISTS (SELECT 1 FROM usage WHERE account = accounts.id)", id);
+    return { accounts, usage, connects };
   }
 
   report(days = 30, now = Date.now()): Report {
