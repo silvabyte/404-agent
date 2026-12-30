@@ -9,8 +9,19 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.7.5 (2026-12-30)
+
 - Tests and automated runs aren't counted in the server's usage any more. Set `SP404_AGENT_TEST=1` for a script, or send the header `x-404-agent-test: 1`. `--fake` does it too.
 - `404-agent stats export` prints every row of the usage, and `404-agent stats forget app NAME` (or `account ID`) deletes what shouldn't have been counted.
+
+<details><summary>Commits</summary>
+
+### Server
+- Tests and automated runs aren't counted as usage ([351c4b1](https://github.com/silvabyte/404-agent/commit/351c4b1f07098c7d5262c5981095d634b794c2a8))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.7.4...v0.7.5
 
 ## 0.7.4 (2026-12-30)
 
