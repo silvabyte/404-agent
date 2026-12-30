@@ -4,6 +4,7 @@ import type { PadHit } from "../src/device/client";
 import { notes } from "../src/formats/pattern";
 import { patternToSteps, stepsToPattern } from "../src/formats/steps";
 import { EventLog } from "../src/live/events";
+import { onClock } from "./clock";
 import { run } from "./run";
 
 /** A boom-bap bar at `bpm`: kick 0/10, snare 4/12, hats on 8ths, with per-pad skew (ms). */
@@ -123,15 +124,16 @@ describe("event log", () => {
     expect(log.since(0, { types: ["pad"] })).toEqual([]);
     expect(log.window(1005).length).toBe(2);
   });
-  test("wait resolves on the next matching event, or times out empty", async () => {
+  test("wait resolves on the next matching event, or times out empty", () => onClock(async (clock) => {
     const log = new EventLog();
     const p = run(log.wait(0, 2000, ["pad"]));
     log.push({ type: "transport", kind: "start" });
-    setTimeout(() => log.push({ type: "pad", pad: "A1", name: "", velocity: 90, source: "midi" }), 20);
-    const got = await p;
+    const t0 = clock.now();
+    clock.in(20, () => log.push({ type: "pad", pad: "A1", name: "", velocity: 90, source: "midi" }));
+    const got = await clock.until(p);
+    expect(clock.now() - t0).toBe(20);
     expect(got.map((e) => e.type)).toEqual(["pad"]);
-    const t0 = Date.now();
-    expect(await run(log.wait(log.cursor, 50))).toEqual([]);
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(45);
-  });
+    expect(await clock.until(run(log.wait(log.cursor, 50)))).toEqual([]);
+    expect(clock.now() - t0).toBe(70);
+  }));
 });

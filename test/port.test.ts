@@ -4,6 +4,7 @@ import { closeSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openPort } from "../src/device/port";
+import { pause, until } from "./wait";
 
 const dir = mkdtempSync(join(tmpdir(), "404-agent-port-"));
 let n = 0;
@@ -21,11 +22,11 @@ function listen(path: string) {
 test("a port that was closed doesn't take the first reply from whoever opens it next", async () => {
   const path = pipe();
   const first = listen(path);
-  await Bun.sleep(50);
+  await pause(50);
   await first.port.close();
   const next = listen(path);
   next.port.write(Uint8Array.of(1, 2, 3));
-  for (let i = 0; i < 100 && next.got.length < 3; i++) await Bun.sleep(10);
+  await until(() => next.got.length >= 3, () => "the reply");
   await next.port.close();
   expect(next.got).toEqual([1, 2, 3]);
   expect(first.got).toEqual([]);

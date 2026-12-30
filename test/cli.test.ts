@@ -5,14 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { until } from "./wait";
 
 // Each test starts several processes, which takes seconds on a busy machine.
 setDefaultTimeout(30_000);
 
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
 
-function run(args: string[], home: string, stdin?: string) {
-  const r = Bun.spawnSync(["bun", CLI, ...args], { env: { ...process.env, SP404_AGENT_HOME: home }, stdout: "pipe", stderr: "pipe", ...(stdin !== undefined ? { stdin: Buffer.from(stdin) } : {}) });
+function run(args: string[], home: string, stdin?: string, preload: string[] = []) {
+  const r = Bun.spawnSync(["bun", ...preload.flatMap((p) => ["--preload", p]), CLI, ...args], { env: { ...process.env, SP404_AGENT_HOME: home }, stdout: "pipe", stderr: "pipe", ...(stdin !== undefined ? { stdin: Buffer.from(stdin) } : {}) });
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 }
 
@@ -63,12 +64,11 @@ describe("cli --fake", () => {
 
   test("call play_pattern plays to the end before exiting", () => {
     const h = mkdtempSync(join(tmpdir(), "404-agent-play-"));
-    const t0 = Date.now();
-    // One bar at 240 BPM plus one bar of count-in: 2 s.
-    const r = run(["call", "play_pattern", JSON.stringify({ notes: [{ step: 0, pad: "A1" }], bars: 1, bpm: 240, loops: 1, clickPad: "A4" }), "--fake"], h);
+    // One bar at 240 BPM, played on its first and last step, after one bar of count-in.
+    const r = run(["call", "play_pattern", JSON.stringify({ notes: [{ step: 0, pad: "A1" }, { step: 15, pad: "A2" }], bars: 1, bpm: 240, loops: 1, clickPad: "A4" }), "--fake"], h, undefined, [join(import.meta.dir, "host-pads.ts")]);
     expect(r.code).toBe(0);
     expect(JSON.parse(r.out.split("\n")[0]!)).toMatchObject({ seconds: 2, countInSeconds: 1 });
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(2000);
+    expect(r.err).toContain("played: 3 3 3 3 0 1\n");
     const j = run(["call", "play_pattern", JSON.stringify({ notes: [{ step: 0, pad: "A1" }], bars: 1, bpm: 240, loops: 1 }), "--fake", "--json"], h);
     expect(JSON.parse(j.out).content[0].text).toContain('"seconds":1');
   });
@@ -193,7 +193,7 @@ describe("cli --fake", () => {
     const home = mkdtempSync(join(tmpdir(), "404-agent-")), bin = mkdtempSync(join(tmpdir(), "404-agent-bin-")), recording = join(home, "recording");
     writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *"404-agent change #"*) touch "${recording}"; sleep 1;; esac\nexec "${Bun.which("git")}" "$@"\n`, { mode: 0o755 });
     const p = Bun.spawn(["bun", CLI, "call", "set_pad", '{"pad":"A1","settings":{"level":50}}', "--fake"], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SP404_AGENT_HOME: home }, stdout: "ignore", stderr: "ignore", detached: true });
-    for (let i = 0; i < 200 && !existsSync(recording); i++) await Bun.sleep(50);
+    await until(() => existsSync(recording), () => "git to record the change");
     process.kill(-p.pid, "SIGINT");
     expect(await p.exited).toBe(130);
     expect(run(["call", "read_pad", '{"pad":"A1"}', "--fake"], home).out).toContain('"level":50');

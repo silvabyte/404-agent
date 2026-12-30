@@ -18,6 +18,7 @@ import { serve, type Host } from "../src/server/host";
 import { okRedirect, sameRedirect } from "../src/server/oauth";
 import { sha256, sign, toBase64Url } from "../src/server/signing";
 import { open, run } from "./run";
+import { secondsAgo, until } from "./wait";
 
 const tmp = mkdtempSync(join(tmpdir(), "404-agent-server-"));
 const STATS = "stats-password";
@@ -50,11 +51,6 @@ async function link(a: LocalAccount, o: { idleMs?: number } = {}) {
   cleanup.push(opened.close);
   await until(async () => (await run(a.info())).computers.some((c) => c.version === "1.2.3"));
   return { link: l, session, ended, stop: opened.close };
-}
-async function until(ok: () => Promise<boolean> | boolean) {
-  // Long enough for a busy CI machine. A test that passes never waits for it.
-  for (const end = Date.now() + 15_000; Date.now() < end; await Bun.sleep(20)) if (await ok()) return;
-  throw new Error("timed out waiting");
 }
 
 async function agent(token: string, name = "test-app", url = srv.url) {
@@ -234,7 +230,7 @@ describe("security", () => {
     expect(await get(once)).toBe(401);
     expect(await get(await run(sign((await run(a.key))!, "DELETE", url)))).toBe(401);
     expect(await get(await run(sign((await run(a.key))!, "GET", url)), `${url}?x=1`)).toBe(401);
-    expect(await get(await run(sign((await run(a.key))!, "GET", url, "", Math.floor(Date.now() / 1000) - 400)))).toBe(401);
+    expect(await get(await run(sign((await run(a.key))!, "GET", url, "", secondsAgo(400))))).toBe(401);
     const other = computer();
     await run(other.ensure());
     expect(await get(await run(sign({ ...(await run(a.key))!, privateKey: (await run(other.key))!.privateKey }, "GET", url)))).toBe(401);
