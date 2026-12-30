@@ -16,7 +16,7 @@ import { localClient } from "../src/mcp/local";
 import { computerLayer, createServer } from "../src/mcp/server";
 import { serve, type Host } from "../src/server/host";
 import { okRedirect, sameRedirect } from "../src/server/oauth";
-import { sha256, sign, toBase64Url } from "../src/server/signing";
+import { newKeyPair, sha256, sign, toBase64Url } from "../src/server/signing";
 import { open, run } from "./run";
 import { secondsAgo, until } from "./wait";
 
@@ -298,6 +298,23 @@ describe("security", () => {
     await new Promise((r) => { ws.onopen = r; });
     const { call } = await agent(await run(a.agentKey("x")), "test-app", quick.url);
     expect((await call("status")).text).toContain("is offline");
+  });
+
+  test("with no computer linked, the one to turn on is the one the 404 was on, not the one last used", async () => {
+    const laptop = computer();
+    await run(laptop.ensure());
+    const { stop: shut } = await link(laptop);
+    // Another computer on the account, with a name of its own, without a 404.
+    const pair = await run(newKeyPair), body = JSON.stringify({ code: await run(laptop.code()), publicKey: pair.publicKey, name: "desk" });
+    const { account, key } = (await (await fetch(`${srv.url}/v1/link`, { method: "POST", body })).json()) as { account: string; key: { id: string } };
+    const { call } = await agent(await run(laptop.agentKey("x")));
+    await shut();
+    const url = `${srv.url}/v1/account`, used = await fetch(url, { headers: { authorization: await run(sign({ account, keyId: key.id, privateKey: pair.privateKey }, "GET", url)) } });
+    expect(used.status).toBe(200);
+    await until(async () => !(await run(laptop.info())).computers.length);
+    const said = (await call("status")).text;
+    expect(said).toContain("is offline");
+    expect(said).not.toContain("(desk)");
   });
 
   test("the sign-in refuses unsafe redirects, other sites' forms, and a wrong verifier", async () => {

@@ -4,7 +4,7 @@
  * filesystem for both volumes, reports status, and emits pad hits over a fake MIDI port.
  * It is a model of the protocol, not of Roland's firmware: behaviour on real hardware wins.
  */
-import { encodeStatus, type DeviceStatus } from "../protocol/control";
+import { encodeStatus, ID_BANK, ID_PAD, type DeviceStatus } from "../protocol/control";
 import { ADDR_DEVICE, CH_CONTROL, CH_FILE, Deframer, encodeMessage, longMessage, shortMessage, type Message } from "../protocol/frame";
 import { CHUNK, dataReply, DEVICE_ROOT, encodeDirEntry, encodeStat, Op, parseRequest, statusReply } from "../protocol/fileapi";
 import { FLAG_LAST } from "../protocol/septet";
@@ -14,7 +14,7 @@ import { MidiParser, noteOff, noteOn } from "../midi/parse";
 import { buildPadconf } from "../formats/padconf";
 import { blockFromPadconf, blockName, blockToPadconf, emptyBlock, framesToBytes, ID_END, ID_LOOP_TOP, ID_START, IMPORT_BLOCK_LEN, newSampleBlock, rawName, sampleBytes, setName, setWord, wordForParam, word, type PadBlock } from "../formats/padblock";
 import { bindingsPath, buildBindings, parseBindings, type Bindings } from "../formats/bindings";
-import { decodeSettings, encodeSettingsReply, ID_BANK_PROTECT, ID_BANK_TEMPO, ID_BANK_VOLUME, ID_TEMPO, ID_TEMPO_SELECT, SETTINGS_WORDS } from "../formats/project";
+import { decodeSettings, encodeSettings, encodeSettingsReply, newProject, ID_BANK_PROTECT, ID_BANK_TEMPO, ID_BANK_VOLUME, ID_TEMPO, ID_TEMPO_SELECT, SETTINGS_WORDS } from "../formats/project";
 import { projectDir } from "../formats/pads";
 import { buildPattern, serializePattern } from "../formats/pattern";
 import { buildSmpHeader } from "../formats/smp";
@@ -221,7 +221,7 @@ export class FakeSp404 {
   }
 
   /** When pads were played, for recordings. */
-  private played: Array<{ at: number; pad: number }> = [];
+  readonly played: Array<{ at: number; pad: number }> = [];
 
   /** What a recording of the unit's output has: a tone for each pad played, at the note its instrument plays, or 440 Hz. */
   record(seconds: number): Effect.Effect<Pcm> {
@@ -457,7 +457,7 @@ export class FakeSp404 {
       for (let i = 0; i < SETTINGS_WORDS; i++) words[i] = v.getUint32(0x10 + 4 * i, false);
       name = new TextDecoder("latin1").decode(conf.slice(0x80, 0xa0)).trimEnd();
     } else {
-      words[0] = 9000 | 0x10000;
+      encodeSettings(newProject(project + 1), words).forEach((w, i) => (words[i] = w));
     }
     const pads = Array.from({ length: 160 }, (_, k) => (conf ? blockFromPadconf(conf, k) : emptyBlock(k)));
     return { project, pads, words, name };
@@ -468,7 +468,8 @@ export class FakeSp404 {
     const l = this.live;
     if (!l || this.loading) return;
     const key = `${this.projectKey(l.project)}/PADCONF.BIN`;
-    const used = l.pads.some((b) => word(b, 0) !== 0) || this.files.has(key);
+    const was = this.saved(l.project);
+    const used = l.pads.some((b) => word(b, 0) !== 0) || this.files.has(key) || l.name !== was.name || l.words.some((w, i) => w !== was.words[i]);
     if (!used) return;
     const conf = this.files.get(key)?.slice() ?? buildPadconf({ name: l.name, tempo: 90, padNames: [] });
     const v = new DataView(conf.buffer);
@@ -588,7 +589,8 @@ export class FakeSp404 {
         this.ctl([0x15, 0x00]);
         return this.tellLoaded();
       }
-      case 0x8e: { this.sound(pad16()); return this.ctl([0x0e, ...p.slice(1, 3), 0x00]); }
+      // DOOM OS plays the pad that was selected before this selects another. So a 404 with it did, on 2026-12-30.
+      case 0x8e: { const pad = pad16(); this.sound(this.opts.doomos ? this.status.bank * 16 + this.status.pad : pad); this.status = { ...this.status, bank: pad >> 4, pad: pad & 15 }; return this.ctl([0x0e, ...p.slice(1, 3), 0x00]); }
       case 0x8f: return this.ctl([0x0f, ...p.slice(1, 3), 0x00]);
       case 0xfb: case 0xfc: return;
       default: return;
@@ -598,7 +600,9 @@ export class FakeSp404 {
   private pendingBlock: { pad: number; head: Uint8Array } | null = null;
 
   private sendSettings(proj: number) {
-    const l = proj === this.status.project ? this.state() : this.saved(proj);
+    // As a real one: only for the project it's in.
+    if (proj !== this.status.project) return this.ctl([0x7d, proj, 0x00]);
+    const l = this.state();
     this.ctl(encodeSettingsReply(decodeSettings(proj + 1, l.words, l.name), l.words));
   }
 
@@ -618,7 +622,9 @@ export class FakeSp404 {
 
   private setGlobal(id: number, value: number) {
     const w = this.state().words;
-    if (id === ID_TEMPO) w[0] = ((w[0]! & ~0xffff) | (value & 0xffff)) >>> 0;
+    if (id === ID_BANK) this.status = { ...this.status, bank: value, pad: 0 };
+    else if (id === ID_PAD) this.status = { ...this.status, pad: value };
+    else if (id === ID_TEMPO) w[0] = ((w[0]! & ~0xffff) | (value & 0xffff)) >>> 0;
     else if (id === ID_TEMPO_SELECT) w[0] = value ? (w[0]! | 0x10000) >>> 0 : (w[0]! & ~0x10000) >>> 0;
     else if (id >= ID_BANK_PROTECT && id < ID_BANK_PROTECT + 10) { const k = 12 + id - ID_BANK_PROTECT; w[k] = ((w[k]! & ~1) | (value ? 1 : 0)) >>> 0; }
     else if (id >= ID_BANK_TEMPO && id < ID_BANK_TEMPO + 10) { const k = 12 + id - ID_BANK_TEMPO; w[k] = ((w[k]! & 1) | ((value & 0xffff) << 1)) >>> 0; }

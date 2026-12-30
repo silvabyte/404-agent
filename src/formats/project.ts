@@ -47,6 +47,16 @@ export function encodeSettings(s: ProjectSettings, base: number[] = new Array(SE
   return w;
 }
 
+/** What a project has the first time it's opened. */
+export const newProject = (project: number): ProjectSettings => ({
+  project, name: defaultName(project), tempo: 90, tempoSelect: "bank",
+  banks: [...BANKS].map((bank) => ({ bank, protect: false, tempo: 90, volume: 127 })),
+});
+export const defaultName = (project: number) => `PROJECT_${String(project).padStart(2, "0")}`;
+
+/** The unit only gives the settings of the project it's in. For another it answers with just the number. */
+export const isBareSettingsReply = (p: Uint8Array) => p[0] === 0x7d && p.length < 3 + 4;
+
 export function parseSettingsReply(p: Uint8Array): ProjectSettings {
   if (p.length < 3 + SETTINGS_WORDS * 4 || p[0] !== 0x7d) throw new Error("not a project settings reply");
   const v = new DataView(p.buffer, p.byteOffset, p.byteLength);

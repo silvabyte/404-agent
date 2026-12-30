@@ -165,3 +165,28 @@ test("every sound and kit is made of settings its instrument has, and settings r
   for (const i of INSTRUMENTS) expect(SOUNDS.some((s) => s.type === i.type)).toBe(true);
   for (const k of KITS) expect(k.sounds.filter((n) => !soundNamed(n))).toEqual([]);
 });
+
+test("a preview plays the pad it was asked for, though DOOM OS plays the one selected before", () => onClock(async (clock) => {
+  const { call, unit } = await onDoom(clock);
+  for (const [pad, index] of [["B2", 17], ["A1", 0]] as const) {
+    await call("preview_pad", { pad, ms: 100 });
+    expect(unit.played.at(-1)!.pad).toBe(index);
+  }
+}));
+
+test("another project's settings are its own, and one that was never opened reads as the new one it is", () => onClock(async (clock) => {
+  const { call } = await onDoom(clock);
+  await call("set_project", { project: 2, name: "OTHER", tempo: 133 });
+  expect((await call("project", { project: 2 })).data).toMatchObject({ project: 2, name: "OTHER", tempo: 133 });
+  expect((await call("project", { project: 9 })).data).toMatchObject({ project: 9, name: "PROJECT_09", tempo: 90, pads: {}, patterns: {} });
+}));
+
+test("a whole kit goes into another project in a few switches, not a few for each pad", () => onClock(async (clock) => {
+  const { call, unit } = await onDoom(clock);
+  const switches = () => unit.controlSeen.filter((c) => c === 0x9a).length;
+  const one = switches();
+  await call("load_instrument", { project: 3, pad: "A1", instrument: "FM" });
+  const many = switches();
+  expect((await call("load_kit", { project: 4, kit: "new wave" })).data.loaded).toHaveLength(16);
+  expect(switches() - many).toBe(many - one);
+}));

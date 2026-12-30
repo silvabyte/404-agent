@@ -50,6 +50,15 @@ On a unit, with files written from the computer and a project switch, and nothin
 - A 16-pad kit of our own, using many types: all 16 linked.
 - A kit the user had loaded in one project, copied to an empty one: all 17 instruments linked.
 
+Later, by recording the unit over USB:
+
+- The instruments sound themselves, not their stand-in samples: FM at 130.8 Hz on C3, Wave at 65.2 Hz on C2.
+- A stand-in's length cuts its instrument off: with a 0.5 second sample, a long FM note stops at 0.5 seconds. So a stand-in has to last as long as the sound rings.
+- Instruments ignore the pad's own pitch setting. Their pitch is one of their settings, and a note can carry its own.
+- Notes 36-60 on MIDI channel 16 play exact pitches, with 48 as the instrument's own. The unit picks the pad: the one last used in its chromatic mode, which isn't always the selected one.
+- The pad preview plays the pad that was selected before. So `preview_pad` selects its pad first.
+- The unit only gives the settings of the project it's in. For others, 404-agent reads the saved `PADCONF.BIN`.
+
 DOOM OS later added track records to the file and kept ours.
 
 ## How it's loaded

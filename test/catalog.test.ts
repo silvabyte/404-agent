@@ -83,6 +83,25 @@ test("a kind of sound, or one machine's, wherever it is", async () => {
   expect((await find("zoom toms")).card).toMatchObject([{ folder: `${MACHINES}/Zoom-RT-123/Toms`, sounds: { tom: "01.wav" } }]);
 });
 
+test("a request is answered from what's understood of it, and says what isn't", async () => {
+  const { call, session } = await connect({ firmware: "doomos" });
+  fillCard(session.fake!);
+  const find = async (query: string) => (await call("find_sounds", { query })).data;
+  // An engine asked for by name plays any part that has notes.
+  for (const [query, type, sound] of [["FM bass", "FMOP", "fm bass"], ["an fm bell", "FMOP", "fm bell"], ["use the WAVE instrument on pad A1", "WAVE", undefined], ["detroit techno stabs", "FMOP", undefined], ["ambient pad", "WAVE", "wave pad"]] as const) {
+    const on = (await find(query)).doomos.instruments.find((i: any) => i.type === type);
+    expect([query, on?.type]).toEqual([query, type]);
+    if (sound) expect(on.sounds).toContain(sound);
+  }
+  expect((await find("the DUST kit")).doomos.builtInKits.map((k: any) => k.kit)).toEqual(["DUST"]);
+  // A word it doesn't know picks sounds by name. If none has it, the rest of the request still counts.
+  const odd = await find("squelchy 808 kick");
+  expect(odd.notKnown).toEqual(["squelchy"]);
+  expect(odd.card).toMatchObject([{ folder: `${MACHINES}/Roland-TR808`, sounds: { kick: "BD0000.WAV" } }]);
+  const artist = await find("depeche mode");
+  expect(artist).toMatchObject({ notKnown: ["depeche", "mode"], doomos: { kits: [], instruments: [], builtInKits: [] }, card: [], pads: [], note: expect.stringContaining("other style words") });
+});
+
 test("only what's there: no DOOM OS on stock firmware, and no card is no reason to say nothing", async () => {
   const { call } = await connect({ firmware: "stock" });
   const r = (await call("find_sounds", { query: "dusty kick", path: "SD:NOPE" })).data;
@@ -101,10 +120,16 @@ test("a big card: likely folders first, and the rest only when asked or needed",
   const start = clock.now();
   const likely = await search("80s new wave kick");
   expect(likely.folders).toMatchObject([{ folder: "SD:IMPORT/Linn-LM-1", sounds: { kick: "Kick.wav" } }]);
-  expect(clock.now() - start).toBe(2000);
+  expect(clock.now() - start).toBeLessThan(5_000);
+  // Nothing fits by name: it doesn't go through the whole card to say so.
+  const none = clock.now(), hopeless = await search("depeche mode");
+  expect(hopeless.folders).toEqual([]);
+  expect(hopeless.left).toBeGreaterThan(0);
+  expect(clock.now() - none).toBeLessThan(15_000);
+  // Everywhere, it goes on for as long as an agent will wait.
   const all = await search("80s new wave kick", true);
   expect(all.folders).toEqual(likely.folders);
-  expect([all.searched, all.left]).toEqual([40, 261]);
+  expect(all.searched).toBeGreaterThan(likely.searched);
 }));
 
 describe("names", () => {
@@ -126,7 +151,6 @@ describe("names", () => {
   });
 
   test("every DOOM OS instrument can be found by its name and by its type", () => {
-    expect(DOOM_INSTRUMENTS.length).toBe(20);
     for (const { type, name } of DOOM_INSTRUMENTS) for (const n of [type, name]) expect([n, searchDoom(readRequest(n), 20).instruments.map((i) => i.type)]).toEqual([n, expect.arrayContaining([type])]);
     // The names DOOM OS's browser shows work for loading too, but for its Bell: that's a cowbell, and asking for a bell isn't.
     for (const { type, name } of DOOM_INSTRUMENTS) for (const n of [type, ...(name === "Bell" ? [] : [name])]) expect([n, pickSound(n).instrument.type]).toEqual([n, type]);

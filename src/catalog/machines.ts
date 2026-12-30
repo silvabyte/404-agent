@@ -33,7 +33,8 @@ const ROWS: Array<[tags: string, names: string]> = [
   ["80s, toy, lofi", `Casio-VL-1 Casio-VL-Tone Casio-PT-1 Casio-PT-30 Casio-PT-68 Casio-PT-82 Casio-MT-18 Casio-MT-100 Casio-MT-500 Casio-MT-800 Casio-CT-310 Casio-CT-403 Casio-HT-700
     Casio-SK-1 Casio-SK5 Yamaha-PS-1 Yamaha-PS-2 Yamaha-PS-3 Yamaha-PSS-130 Yamaha-PSS-140 Yamaha-VSS-100 Yamaha-DD-5 Yamaha-DD-10 Mattel-Electronics-Synsonics-DRM`],
   ["80s, fm, digital, synth", "Yamaha-DX7"],
-  ["90s, fm, digital, synth", "Yamaha-FS1R Yamaha-SY22 Yamaha-SY35 Yamaha-SY85 Yamaha-TG-33"],
+  ["90s, fm, digital, synth", "Yamaha-FS1R Yamaha-SY22 Yamaha-SY35 Yamaha-TG-33"],
+  ["90s, digital, synth", "Yamaha-SY85"],
   ["90s, digital", `Alesis-SR16 Boss-DR-550 Boss-DR-550-MK2 Boss-DR-660 Boss-DR-5 Boss-DR-202 Roland-R8-MKII Roland-R-70 Roland-CR-80 Roland-TD-7 Roland-TD10 Roland-SPD-8 Roland-SPD-20
     Roland-JD-800 Roland-JD-990 Roland-JV-2080 Roland-MC-303 Roland-MC-505 Roland-JX-305 Roland-D-70-L-A Yamaha-RY-10 Yamaha-RY-30 Yamaha-RY-8 Yamaha-RY20 Yamaha-RM-50 Yamaha-RM1X
     Yamaha-SU700 Yamaha-EX-5 Yamaha-DJX Korg-01W Korg-05R-W Korg-X5 Korg-S3 Korg-Wavestation Korg-Wavestation-SR Korg-Wavedrum Korg-Prophecy Korg-Z1 Korg-TR-Rack Korg-Triton Korg-Electribe-ER-1
