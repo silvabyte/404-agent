@@ -2,7 +2,7 @@
 // It checks the settings reach the Worker under the right names, and that the owner sees people's usage and not a test's.
 // CI runs it. This server is a throwaway, so some of what it does here poses as a person.
 //   server/.dev.vars:  STATS_KEY=ci  DASHBOARD_HOST=127.0.0.1  ACCESS_TEAM=http://127.0.0.1:8788  ACCESS_AUD=ci  OWNER_EMAIL=owner@example.test
-//   bun server/dashboard.ts
+//   bun server/dashboard.ts [8787 8788]      the server's port, and the one in ACCESS_TEAM
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,10 +12,11 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { LocalAccount } from "../src/link/account";
 import { marks } from "../src/link/mark";
 
-const SERVER = "http://localhost:8787", DASHBOARD = "http://127.0.0.1:8787", TEAM = "http://127.0.0.1:8788";
+const [port = "8787", team = "8788"] = process.argv.slice(2);
+const SERVER = `http://localhost:${port}`, DASHBOARD = `http://127.0.0.1:${port}`, TEAM = `http://127.0.0.1:${team}`;
 const { publicKey, privateKey } = await generateKeyPair("RS256");
 const keys = [{ ...(await exportJWK(publicKey)), kid: "k1", alg: "RS256" }];
-const access = Bun.serve({ port: 8788, hostname: "127.0.0.1", fetch: (r) => (new URL(r.url).pathname === "/cdn-cgi/access/certs" ? Response.json({ keys }) : new Response("", { status: 404 })) });
+const access = Bun.serve({ port: Number(team), hostname: "127.0.0.1", fetch: (r) => (new URL(r.url).pathname === "/cdn-cgi/access/certs" ? Response.json({ keys }) : new Response("", { status: 404 })) });
 
 const signedIn = async (email: string) => ({
   "cf-access-jwt-assertion": await new SignJWT({ email }).setProtectedHeader({ alg: "RS256", kid: "k1" }).setIssuer(TEAM).setAudience("ci").setIssuedAt().setExpirationTime("5m").sign(privateKey),

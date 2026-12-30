@@ -13,7 +13,9 @@ const isPipe = (path: string) => path.startsWith("\\\\.\\pipe\\");
 export function linkSocket(home: string, platform: string = process.platform): string {
   const path = join(home, "link.sock"), id = () => new Bun.CryptoHasher("sha256").update(resolve(home).toLowerCase()).digest("hex").slice(0, 16);
   if (platform === "win32") return `\\\\.\\pipe\\404-agent-${id()}`;
-  return platform === "darwin" && Buffer.byteLength(path) > 103 ? join(tmpdir(), `404-${id()}.sock`) : path;
+  if (platform !== "darwin") return path;
+  const fits = (p: string) => Buffer.byteLength(p) <= 103;
+  return [path, join(tmpdir(), `404-${id()}.sock`)].find(fits) ?? `/tmp/404-${id()}.sock`; // the temporary folder can be a long one too
 }
 
 /** Answer such requests for as long as the scope lasts. */
