@@ -5,6 +5,7 @@ import type { LiveEventType } from "../../live/events";
 import { foldGrid } from "../../formats/grid";
 import { info } from "../../formats/pattern";
 import { briefChange, timeline } from "../brief";
+import { DOOM_OS_GUIDE } from "../guide";
 import { drawPattern, hear, listNotes, resolvePattern } from "../playing";
 import { AsNotes, Listen, PatternSource, READS } from "../schemas";
 import { ok, waitAWhile, type Kit } from "../tool";
@@ -12,7 +13,7 @@ import { ok, waitAWhile, type Kit } from "../tool";
 const EVENT_TYPES = ["pad", "midi", "transport", "selection", "changed", "agent", "device-error", "connection"] as const;
 /** What the agent did itself is no news to it, so it's only told if it asks. */
 const NEWS = EVENT_TYPES.filter((t) => t !== "agent");
-/** A long poll waits for a pause this long, so that a phrase is one answer and not one per note. */
+/** By default a long poll waits for a pause this long, so that a phrase is one answer and not one per note. */
 const PAUSE_MS = 2000;
 /** The transcription of a long take: its last bars. */
 const BARS_SHOWN = 8;
@@ -30,6 +31,8 @@ export function listenTools(kit: Kit) {
     const { changedByHand, history: { undoDepth, redoDepth, lastChange }, ...now } = yield* session.status();
     return ok({
       ...now,
+      // Said where the agent finds out that it needs it.
+      ...(now.firmware === "doomos" ? { doomOsGuide: DOOM_OS_GUIDE } : {}),
       changedByHand: changedByHand.slice(-3).flatMap((e) => (e.type === "changed" ? [{ secondsAgo: Math.round((Date.now() - e.t) / 1000), ...briefChange(e, { was: false }) }] : [])),
       history: { undoDepth, redoDepth, lastChange },
     });
@@ -42,20 +45,21 @@ export function listenTools(kit: Kit) {
       "Pass the returned cursor as `since` to get only new events. waitMs waits for the person to do something and returns once they pause, so one call gets a whole phrase; listenMs listens for a fixed time. Don't poll in short steps.",
     inputSchema: z.object({
       since: z.number().int().min(0).optional().describe("Return events with seq greater than this (the cursor from the last call)"),
-      waitMs: z.number().int().min(0).max(50000).optional().describe("Wait up to this long for something to happen and then for a 2 s pause. Best long, e.g. 45000 (default 0)"),
+      waitMs: z.number().int().min(0).max(50000).optional().describe("Wait up to this long for something to happen and then for a pause (pauseMs). Best long, e.g. 45000 (default 0)"),
+      pauseMs: z.number().int().min(0).max(10000).optional().describe("With waitMs: how long nothing new has to happen before it returns, default 2000. More for sparse playing. 0 returns at the first event, to react at once"),
       listenMs: z.number().int().min(1).max(50000).optional().describe("Or: collect all events for this long, e.g. while the person plays a take"),
       types: z.array(z.enum(EVENT_TYPES)).optional().describe("Only these event types (default: all but agent, which is what you did yourself)"),
       limit: z.number().int().min(1).max(1000).optional().describe("At most this many hits and other lines (the newest), default 200"),
     }),
     annotations: READS,
-  }, function* ({ since, waitMs, listenMs, types, limit }, ctx) {
+  }, function* ({ since, waitMs, pauseMs, listenMs, types, limit }, ctx) {
     // In the background: listening to what already happened needs no unit.
     yield* Effect.forkDetach(session.ensure(), { startImmediately: true });
     const t: LiveEventType[] = types?.length ? types : NEWS;
     // No cursor: when waiting or listening, return what happens next; otherwise, the recent past.
     const base = since ?? (waitMs || listenMs ? session.events.cursor : Math.max(0, session.events.cursor - (limit ?? 200)));
     if (listenMs) yield* waitAWhile(listenMs, ctx);
-    if (waitMs && !listenMs) yield* session.events.wait(base, waitMs, t, PAUSE_MS);
+    if (waitMs && !listenMs) yield* session.events.wait(base, waitMs, t, pauseMs ?? PAUSE_MS);
     // Together, so that nothing falls between them while the names are checked.
     const got = session.events.since(base, { types: t }), cursor = session.events.cursor;
     yield* session.view.checked();

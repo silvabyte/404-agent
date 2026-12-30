@@ -83,16 +83,6 @@ export const PadSettings = z.object({
   chops: z.array(z.number().int().min(0)).max(16).optional().describe("Chop points in frames (replaces all 16)"),
 });
 
-/** The fields of an object, as text. For tools that take what another tool describes in full. */
-const fields = (o: z.ZodObject) => Object.keys(o.shape).join(", ");
-/**
- * The same input checked in full, but told to agents in one line: they get every tool's schema, so saying what each of 30
- * pad settings is in three tools costs more than all the other tools together.
- */
-export const pointTo = <S extends z.ZodObject>(full: S, description: string) => z.looseObject({}).describe(description).pipe(full);
-export const PadSettingsShort = pointTo(PadSettings, `As in set_pad: ${fields(PadSettings)}`);
-export const SynthShort = pointTo(Synth, `As in make_sound: ${fields(Synth)}. A layer: ${fields(Synth.shape.layers.element)}; wave is ${Synth.shape.layers.element.shape.wave.options.join(", ")}`);
-
 /** Hints for tools that only look, that act on the unit but leave nothing behind, and that change it (all versioned: undo/redo). */
 export const READS = { readOnlyHint: true, openWorldHint: false } as const;
 export const PLAYS = { readOnlyHint: false, destructiveHint: false, openWorldHint: false } as const;

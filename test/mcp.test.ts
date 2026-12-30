@@ -492,6 +492,32 @@ describe("mcp server", () => {
     expect(strict.text).toContain("start");
   });
 
+  test("a synth or settings that can't be are refused before anything is written, and the answer says what's wrong", async () => {
+    const { call, session } = await connect(), good = { seconds: 0.2, layers: [{ wave: "sine" }] };
+    const wrong: Array<[says: string, one: Record<string, unknown>]> = [
+      ["wave", { synth: { seconds: 0.2, layers: [{ wave: "wobble" }] } }],
+      ["freq", { synth: { seconds: 0.2, layers: [{ wave: "sine", freq: -5 }] } }],
+      ["layers", { synth: { seconds: 0.2, layers: [] } }],
+      ["seconds", { synth: { layers: good.layers } }],
+      ["level", { synth: good, settings: { level: 999 } }],
+      ["playMode", { synth: good, settings: { playMode: "sideways" } }],
+    ];
+    for (const [says, { synth, settings }] of wrong) {
+      for (const r of [await call("load_sample", { pad: "B1", synth, settings }), await call("load_kit", { pads: [{ pad: "B1", synth: good }, { pad: "B2", synth }], settings })]) {
+        expect({ says, refused: r.isError }).toEqual({ says, refused: true });
+        expect(r.text).toContain(says);
+      }
+    }
+    expect(session.fake!.writesSeen).toEqual([]);
+    expect((await call("changes")).data.undoDepth).toBe(0);
+  });
+
+  test("an agent on DOOM OS is told where the answers about it are, and one on stock isn't", async () => {
+    const doom = await connect({ firmware: "doomos" }), uri = (await doom.call("status")).data.doomOsGuide;
+    expect(((await doom.client.readResource({ uri })).contents[0] as { text: string }).text).toContain("drum kits");
+    expect((await (await connect()).call("status")).data.doomOsGuide).toBeUndefined();
+  });
+
   test("events listenMs collects everything heard in that time", async () => {
     const { session, call } = await connect();
     session.fake!.startPlayer(120);

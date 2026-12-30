@@ -28,10 +28,16 @@
      "maximum": 9007199254740991
     },
     "waitMs": {
-     "description": "Wait up to this long for something to happen and then for a 2 s pause. Best long, e.g. 45000 (default 0)",
+     "description": "Wait up to this long for something to happen and then for a pause (pauseMs). Best long, e.g. 45000 (default 0)",
      "type": "integer",
      "minimum": 0,
      "maximum": 50000
+    },
+    "pauseMs": {
+     "description": "With waitMs: how long nothing new has to happen before it returns, default 2000. More for sparse playing. 0 returns at the first event, to react at once",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 10000
     },
     "listenMs": {
      "description": "Or: collect all events for this long, e.g. while the person plays a take",
@@ -1127,9 +1133,105 @@
     },
     "synth": {
      "type": "object",
-     "properties": {},
-     "additionalProperties": {},
-     "description": "As in make_sound: seconds, layers, drive, peakDb, stereo. A layer: wave, freq, freqEnd, sweepMs, gain, attackMs, decayMs, delayMs, lowpassHz, highpassHz; wave is sine, triangle, square, saw, noise"
+     "properties": {
+      "seconds": {
+       "type": "number",
+       "minimum": 0.01,
+       "maximum": 60
+      },
+      "layers": {
+       "minItems": 1,
+       "maxItems": 16,
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "wave": {
+          "type": "string",
+          "enum": [
+           "sine",
+           "triangle",
+           "square",
+           "saw",
+           "noise"
+          ]
+         },
+         "freq": {
+          "description": "Start frequency Hz (default 220)",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 20000
+         },
+         "freqEnd": {
+          "description": "End frequency Hz (exponential sweep)",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 20000
+         },
+         "sweepMs": {
+          "description": "Sweep time (default the whole sound)",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 60000
+         },
+         "gain": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 4
+         },
+         "attackMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10000
+         },
+         "decayMs": {
+          "description": "Exponential decay time constant; omit to sustain",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 60000
+         },
+         "delayMs": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60000
+         },
+         "lowpassHz": {
+          "type": "number",
+          "minimum": 10,
+          "maximum": 24000
+         },
+         "highpassHz": {
+          "type": "number",
+          "minimum": 10,
+          "maximum": 24000
+         }
+        },
+        "required": [
+         "wave"
+        ]
+       }
+      },
+      "drive": {
+       "description": "Soft-clip drive, default 1",
+       "type": "number",
+       "minimum": 0.1,
+       "maximum": 20
+      },
+      "peakDb": {
+       "description": "Normalise to this peak, default -1 dBFS",
+       "type": "number",
+       "minimum": -40,
+       "maximum": 0
+      },
+      "stereo": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "seconds",
+      "layers"
+     ],
+     "description": "Built-in synth: layers of oscillators/noise with pitch sweeps, envelopes and filters (e.g. a kick = sine 160->45 Hz sweep 80 ms, decay 250 ms)"
     },
     "filters": {
      "description": "ffmpeg -af filter chain applied first",
@@ -1149,9 +1251,181 @@
     },
     "settings": {
      "type": "object",
-     "properties": {},
-     "additionalProperties": {},
-     "description": "As in set_pad: name, level, gate, loop, oneShot, fixedVelocity, chromatic, playMode, pitchCoarse, pitchFine, vinyl, bpmSync, bpm, timeStretch, balance, muteGroup, padLink, busFx, roll, attack, hold, release, groove, rate, humanize, start, end, loopTop, chops"
+     "properties": {
+      "name": {
+       "type": "string",
+       "maxLength": 23
+      },
+      "level": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "gate": {
+       "type": "boolean"
+      },
+      "loop": {
+       "type": "boolean"
+      },
+      "oneShot": {
+       "description": "Turning it on also turns gate and loop off, as the unit does",
+       "type": "boolean"
+      },
+      "fixedVelocity": {
+       "type": "boolean"
+      },
+      "chromatic": {
+       "type": "string",
+       "enum": [
+        "mono",
+        "legato",
+        "poly"
+       ]
+      },
+      "playMode": {
+       "type": "string",
+       "enum": [
+        "forward",
+        "reverse",
+        "fwd-pingpong",
+        "rev-pingpong"
+       ]
+      },
+      "pitchCoarse": {
+       "description": "Semitones (vinyl off)",
+       "type": "integer",
+       "minimum": -12,
+       "maximum": 12
+      },
+      "pitchFine": {
+       "description": "Cents (vinyl off)",
+       "type": "integer",
+       "minimum": -100,
+       "maximum": 100
+      },
+      "vinyl": {
+       "type": "boolean"
+      },
+      "bpmSync": {
+       "type": "boolean"
+      },
+      "bpm": {
+       "description": "The sample's own tempo",
+       "type": "number",
+       "minimum": 40,
+       "maximum": 200
+      },
+      "timeStretch": {
+       "description": "Percent",
+       "type": "number",
+       "minimum": 50,
+       "maximum": 150
+      },
+      "balance": {
+       "description": "Pan: 13 left, 64 centre, 115 right",
+       "type": "integer",
+       "minimum": 13,
+       "maximum": 115
+      },
+      "muteGroup": {
+       "description": "0 off",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "padLink": {
+       "description": "0 off",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "busFx": {
+       "description": "Which bus effect the pad goes through",
+       "type": "string",
+       "enum": [
+        "off",
+        "bus1",
+        "bus2"
+       ]
+      },
+      "roll": {
+       "description": "Roll rate index, 0 off (2 = 1/4)",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "attack": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "hold": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      },
+      "release": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "groove": {
+       "type": "string",
+       "enum": [
+        "off",
+        "8beat <",
+        "8beat <<",
+        "8beat >",
+        "8beat >>",
+        "16beat <",
+        "16beat <<",
+        "16beat >",
+        "16beat >>"
+       ]
+      },
+      "rate": {
+       "type": "integer",
+       "minimum": -7,
+       "maximum": 7
+      },
+      "humanize": {
+       "type": "string",
+       "enum": [
+        "off",
+        "low",
+        "med",
+        "high"
+       ]
+      },
+      "start": {
+       "description": "Start point, in sample frames (48 kHz)",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "end": {
+       "description": "End point, in frames",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "loopTop": {
+       "description": "Loop start, in frames",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 9007199254740991
+      },
+      "chops": {
+       "description": "Chop points in frames (replaces all 16)",
+       "maxItems": 16,
+       "type": "array",
+       "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+       }
+      }
+     }
     }
    },
    "required": [
@@ -1194,9 +1468,105 @@
        },
        "synth": {
         "type": "object",
-        "properties": {},
-        "additionalProperties": {},
-        "description": "As in make_sound: seconds, layers, drive, peakDb, stereo. A layer: wave, freq, freqEnd, sweepMs, gain, attackMs, decayMs, delayMs, lowpassHz, highpassHz; wave is sine, triangle, square, saw, noise"
+        "properties": {
+         "seconds": {
+          "type": "number",
+          "minimum": 0.01,
+          "maximum": 60
+         },
+         "layers": {
+          "minItems": 1,
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "wave": {
+             "type": "string",
+             "enum": [
+              "sine",
+              "triangle",
+              "square",
+              "saw",
+              "noise"
+             ]
+            },
+            "freq": {
+             "description": "Start frequency Hz (default 220)",
+             "type": "number",
+             "minimum": 1,
+             "maximum": 20000
+            },
+            "freqEnd": {
+             "description": "End frequency Hz (exponential sweep)",
+             "type": "number",
+             "minimum": 1,
+             "maximum": 20000
+            },
+            "sweepMs": {
+             "description": "Sweep time (default the whole sound)",
+             "type": "number",
+             "minimum": 1,
+             "maximum": 60000
+            },
+            "gain": {
+             "type": "number",
+             "minimum": 0,
+             "maximum": 4
+            },
+            "attackMs": {
+             "type": "number",
+             "minimum": 0,
+             "maximum": 10000
+            },
+            "decayMs": {
+             "description": "Exponential decay time constant; omit to sustain",
+             "type": "number",
+             "minimum": 1,
+             "maximum": 60000
+            },
+            "delayMs": {
+             "type": "number",
+             "minimum": 0,
+             "maximum": 60000
+            },
+            "lowpassHz": {
+             "type": "number",
+             "minimum": 10,
+             "maximum": 24000
+            },
+            "highpassHz": {
+             "type": "number",
+             "minimum": 10,
+             "maximum": 24000
+            }
+           },
+           "required": [
+            "wave"
+           ]
+          }
+         },
+         "drive": {
+          "description": "Soft-clip drive, default 1",
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 20
+         },
+         "peakDb": {
+          "description": "Normalise to this peak, default -1 dBFS",
+          "type": "number",
+          "minimum": -40,
+          "maximum": 0
+         },
+         "stereo": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "seconds",
+         "layers"
+        ],
+        "description": "Built-in synth: layers of oscillators/noise with pitch sweeps, envelopes and filters (e.g. a kick = sine 160->45 Hz sweep 80 ms, decay 250 ms)"
        },
        "name": {
         "type": "string",
@@ -1222,10 +1592,152 @@
      "type": "string"
     },
     "settings": {
+     "description": "Settings for every pad",
      "type": "object",
-     "properties": {},
-     "additionalProperties": {},
-     "description": "Settings for every pad, as in set_pad. Not name, start, end, loopTop or chops"
+     "properties": {
+      "level": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "gate": {
+       "type": "boolean"
+      },
+      "loop": {
+       "type": "boolean"
+      },
+      "oneShot": {
+       "description": "Turning it on also turns gate and loop off, as the unit does",
+       "type": "boolean"
+      },
+      "fixedVelocity": {
+       "type": "boolean"
+      },
+      "chromatic": {
+       "type": "string",
+       "enum": [
+        "mono",
+        "legato",
+        "poly"
+       ]
+      },
+      "playMode": {
+       "type": "string",
+       "enum": [
+        "forward",
+        "reverse",
+        "fwd-pingpong",
+        "rev-pingpong"
+       ]
+      },
+      "pitchCoarse": {
+       "description": "Semitones (vinyl off)",
+       "type": "integer",
+       "minimum": -12,
+       "maximum": 12
+      },
+      "pitchFine": {
+       "description": "Cents (vinyl off)",
+       "type": "integer",
+       "minimum": -100,
+       "maximum": 100
+      },
+      "vinyl": {
+       "type": "boolean"
+      },
+      "bpmSync": {
+       "type": "boolean"
+      },
+      "bpm": {
+       "description": "The sample's own tempo",
+       "type": "number",
+       "minimum": 40,
+       "maximum": 200
+      },
+      "timeStretch": {
+       "description": "Percent",
+       "type": "number",
+       "minimum": 50,
+       "maximum": 150
+      },
+      "balance": {
+       "description": "Pan: 13 left, 64 centre, 115 right",
+       "type": "integer",
+       "minimum": 13,
+       "maximum": 115
+      },
+      "muteGroup": {
+       "description": "0 off",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "padLink": {
+       "description": "0 off",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "busFx": {
+       "description": "Which bus effect the pad goes through",
+       "type": "string",
+       "enum": [
+        "off",
+        "bus1",
+        "bus2"
+       ]
+      },
+      "roll": {
+       "description": "Roll rate index, 0 off (2 = 1/4)",
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 10
+      },
+      "attack": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "hold": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      },
+      "release": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 127
+      },
+      "groove": {
+       "type": "string",
+       "enum": [
+        "off",
+        "8beat <",
+        "8beat <<",
+        "8beat >",
+        "8beat >>",
+        "16beat <",
+        "16beat <<",
+        "16beat >",
+        "16beat >>"
+       ]
+      },
+      "rate": {
+       "type": "integer",
+       "minimum": -7,
+       "maximum": 7
+      },
+      "humanize": {
+       "type": "string",
+       "enum": [
+        "off",
+        "low",
+        "med",
+        "high"
+       ]
+      }
+     },
+     "additionalProperties": false
     }
    }
   },

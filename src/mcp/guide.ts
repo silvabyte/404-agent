@@ -44,7 +44,7 @@ export const INSTRUCTIONS = `You're connected live to a Roland SP-404MKII over U
 - Beats: write patterns as grids, like A1 |x... x... x... x...| x4. After writing one, offer to play it with play_pattern, and play it if they say yes. Don't send them to the unit's buttons for that.
 - Undo: every change is saved first, so try things freely. undo, redo and changes work across restarts.
 
-Firmware and bootloader files are refused. Pads and pattern slots are A1..J16. Steps are 16th notes. sp404://guide has the limits and what else to read, like sp404://guide/doom-os.`;
+Firmware and bootloader files are refused. Pads and pattern slots are A1..J16. Steps are 16th notes. sp404://guide has the limits and what else to read. With DOOM OS, read sp404://guide/doom-os before you look for answers about it anywhere else.`;
 
 /** Added for agents that come in through a server (hosted or your own). */
 export const REMOTE_INSTRUCTIONS = `${INSTRUCTIONS}
@@ -52,6 +52,7 @@ export const REMOTE_INSTRUCTIONS = `${INSTRUCTIONS}
 The 404 is plugged into the person's computer, which is linked to this server. File paths are on that computer. If a tool says no computer is linked or it's offline, tell the person what the tool says to run.`;
 
 const MARKDOWN = "text/markdown";
+export const DOOM_OS_GUIDE = "sp404://guide/doom-os";
 /** The guide is read a page at a time: what an agent reads stays in its conversation, and most need only one of these. */
 export const GUIDE = {
   uri: "sp404://guide",
@@ -64,7 +65,7 @@ export const GUIDES = [
   GUIDE,
   { uri: "sp404://guide/practice", name: "guide-practice", title: "Practice and takes", description: "Play-along takes, clicks, and what the timing is measured against.", mimeType: MARKDOWN },
   { uri: "sp404://guide/midi", name: "guide-midi", title: "MIDI, effects and samples", description: "MIDI channels, notes and CCs, effects, loading and chopping samples.", mimeType: MARKDOWN },
-  { uri: "sp404://guide/doom-os", name: "guide-doom-os", title: "DOOM OS", description: "Loading its drum kits, what's on their pads, shortcuts, and patterns written from here.", mimeType: MARKDOWN },
+  { uri: DOOM_OS_GUIDE, name: "guide-doom-os", title: "DOOM OS", description: "Loading its drum kits, what's on their pads, shortcuts, and patterns written from here.", mimeType: MARKDOWN },
 ];
 
 /** A page of the guide, or null if there's no such page. */
@@ -73,7 +74,7 @@ export function guide(firmware: FirmwareMode, uri: string = GUIDE.uri): string |
     case GUIDE.uri: return main(firmware);
     case "sp404://guide/practice": return PRACTICE;
     case "sp404://guide/midi": return MIDI;
-    case "sp404://guide/doom-os": return doomOs(firmware);
+    case DOOM_OS_GUIDE: return doomOs(firmware);
     default: return null;
   }
 }
@@ -118,7 +119,7 @@ More, when you need it:
 - \`selection\`: another project or bank was selected on the unit.
 - \`changed\`: pads or settings were changed by hand on the unit, with the pads' new names. Changes in the selected bank show up within seconds, in other banks within a minute or when a pad is hit.
 - \`agent\`: things done through this server, including notes you played (they aren't echoed as \`pad\`). Left out unless you ask for this type.
-- Pass the last cursor as \`since\` to get only new events. waitMs returns when the person pauses for 2 s, with the whole phrase. Hits are written as time, pad, velocity.
+- Pass the last cursor as \`since\` to get only new events. waitMs returns when the person pauses for 2 s, with the whole phrase. pauseMs changes that: 0 to react to the first hit, more if they play less than a hit every 2 s. Hits are written as time, pad, velocity.
 
 ## Changes
 - Each change is saved before and after. If the person changed something by hand, that's saved first, so undo never loses their work.

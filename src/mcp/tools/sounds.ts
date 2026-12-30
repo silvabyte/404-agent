@@ -10,7 +10,7 @@ import type { PadEdit } from "../../formats/padblock";
 import { padLabel } from "../../formats/pads";
 import type { SampleLoad } from "../../live/session";
 import { AUDIO_EXT, describePcm, onCard, safeName, sourceAudio } from "../audio";
-import { CHANGES, padIndex, PadLabel, PadSettings, PadSettingsShort, pointTo, Project, READS, Synth, SynthShort } from "../schemas";
+import { CHANGES, padIndex, PadLabel, PadSettings, Project, READS, Synth } from "../schemas";
 import { fail, ok, report, type Kit } from "../tool";
 
 // Settings that make sense for every pad in a kit: not a name, and not points in frames (files differ in length).
@@ -46,11 +46,11 @@ export function soundTools(kit: Kit) {
       pad: PadLabel,
       project: Project,
       file: z.string().optional().describe("Local audio file, or one on the card (SD:...)"),
-      synth: SynthShort.optional(),
+      synth: Synth.optional(),
       filters: z.string().max(2000).optional().describe("ffmpeg -af filter chain applied first"),
       name: z.string().max(23).optional().describe("Pad/sample name (default from the file name)"),
       bpm: z.number().min(40).max(200).optional().describe("The sample's tempo, if it's a loop"),
-      settings: PadSettingsShort.optional(),
+      settings: PadSettings.optional(),
     }),
     annotations: CHANGES,
   }, function* (a) {
@@ -72,13 +72,13 @@ export function soundTools(kit: Kit) {
       pads: z.array(z.object({
         pad: PadLabel,
         file: z.string().optional(),
-        synth: SynthShort.optional(),
+        synth: Synth.optional(),
         name: z.string().max(23).optional(),
         bpm: z.number().min(40).max(200).optional(),
       })).max(160).optional(),
       folder: z.string().optional().describe("Or: a folder of audio files, local or on the card (SD:...)"),
       startPad: PadLabel.optional().describe("With folder: the first pad, default A1"),
-      settings: pointTo(KitSettings, "Settings for every pad, as in set_pad. Not name, start, end, loopTop or chops").optional(),
+      settings: KitSettings.optional().describe("Settings for every pad"),
     }),
     annotations: CHANGES,
   }, function* (a, ctx) {
