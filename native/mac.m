@@ -123,20 +123,28 @@ static void watch(void) {
 
 /* ---- serial */
 
-static int why(int e) { return e == EBUSY ? BUSY : e == EACCES || e == EPERM ? DENIED : e == ENOENT || e == ENXIO ? MISSING : FAILED; }
+static void cant_open(int e) {
+  /* EWOULDBLOCK: somebody else has the lock. */
+  if (e == EBUSY || e == EWOULDBLOCK) die(BUSY, @(strerror(EBUSY)));
+  die(e == EACCES || e == EPERM ? DENIED : e == ENOENT || e == ENXIO ? MISSING : FAILED, @(strerror(e)));
+}
 
 static void serial(const char *path) {
-  int fd = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK);
-  if (fd < 0) die(why(errno), @(strerror(errno)));
-  /* Nobody else, from here on. Without this another program could open it and take some of the replies. */
-  if (ioctl(fd, TIOCEXCL) < 0) die(why(errno), @(strerror(errno)));
+  /*
+   * Nobody else, from here on: another program could take some of the replies. It takes two things to say so. The lock
+   * comes with the opening, works on every device and ends with this program, but only counts for programs that ask for it.
+   * TIOCEXCL keeps all of them out, but it's up to the driver: USB serial ports do it, and pseudo-terminals only refuse root.
+   */
+  int fd = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK | O_EXLOCK);
+  if (fd < 0) cant_open(errno);
+  if (ioctl(fd, TIOCEXCL) < 0) cant_open(errno);
   struct termios t;
   if (tcgetattr(fd, &t) == 0) {
     cfmakeraw(&t);
     t.c_cflag &= ~(tcflag_t)(CSTOPB | PARENB | CRTSCTS);
     t.c_cflag |= CS8 | CLOCAL | CREAD | HUPCL;
     cfsetspeed(&t, B115200);
-    if (tcsetattr(fd, TCSANOW, &t) < 0) die(why(errno), [NSString stringWithFormat:@"can't set up the port: %s", strerror(errno)]);
+    if (tcsetattr(fd, TCSANOW, &t) < 0) die(FAILED, [NSString stringWithFormat:@"can't set up the port: %s", strerror(errno)]);
     /* termios stops at 230400. */
     speed_t speed = 921600;
     ioctl(fd, IOSSIOSPEED, &speed);
