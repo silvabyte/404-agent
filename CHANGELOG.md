@@ -10,6 +10,9 @@ line to a commit message to choose the bump; the default is a patch.
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
 - `find_sounds` says sooner that it found nothing: about 5 seconds, not 15. Folders with only one of the words in their name no longer keep it looking.
+- `warm pad` and `wave pad` were far quieter than the other sounds, and `syn drum` and `808 conga` a bit. They're now about as loud.
+- Fixed: pads that were deleted still showed up in `project` and `find_sounds` once another project was open. The unit doesn't save that a pad was deleted.
+- Fixed: undoing a big kit said that it "didn't take effect", because the unit was still deleting pads.
 
 ## 0.7.2 (2026-12-30)
 

@@ -13,7 +13,7 @@
 import { Deferred, Effect } from "effect";
 import type { Sp404Client } from "../device/client";
 import { attempt, type UnitError } from "../errors";
-import { parseKey } from "../history/keys";
+import { parseKey, smpPath } from "../history/keys";
 import { blockName, describeBlock, isEmpty, sampleBytes, type PadBlock } from "../formats/padblock";
 import { parsePadconf } from "../formats/padconf";
 import { BANKS, padLabel, projectDir } from "../formats/pads";
@@ -37,16 +37,20 @@ const bankOf = (pad: number) => Math.floor(pad / 16);
 const bankPads = (bank: number) => Array.from({ length: 16 }, (_, i) => bank * 16 + i);
 const ALL_PADS = Array.from({ length: 160 }, (_, i) => i);
 
-/** Pads' names as they are on the unit now, by pad index. Only the project it's in is live; the others are in their files, which the unit saves when it leaves them. */
+/**
+ * Pads' names as they are on the unit now, by pad index. Only the project it's in is live; the others are in their files, which the unit saves when it leaves them.
+ * It doesn't save that a pad was deleted. It finds out when it opens the project and the sample isn't there, and so does this.
+ */
 export const readPadNames = Effect.fnUntraced(function* (client: Sp404Client, project1: number, pads: Iterable<number> = ALL_PADS, onRead?: (b: PadBlock) => void): Effect.fn.Return<string[], UnitError> {
   const names: string[] = [];
   const readLive = Effect.forEach(new Set(pads), (pad) => Effect.map(client.readPad(pad), (b) => { names[pad] = blockName(b).trim(); onRead?.(b); }), { discard: true });
   if (yield* client.whereItIs((now) => (now === project1 ? Effect.as(readLive, true) : Effect.succeed(false)))) return names;
-  const path = `${yield* attempt(() => projectDir(project1))}/PADCONF.BIN`;
-  if (!(yield* client.stat(path))) return names;
+  const dir = yield* attempt(() => projectDir(project1)), path = `${dir}/PADCONF.BIN`;
+  if (!(yield* client.stat(path)) || !(yield* client.stat(`${dir}/SMPL`))) return names;
+  const samples = new Set((yield* client.listDir(`${dir}/SMPL`)).map((e) => `${dir}/SMPL/${e.name}`));
   const bytes = yield* client.readFile(path);
   const saved = yield* attempt(() => parsePadconf(bytes).padNames);
-  for (const pad of pads) names[pad] = saved[pad]!.trim();
+  for (const pad of pads) names[pad] = samples.has(smpPath(project1, pad)) ? saved[pad]!.trim() : "";
   return names;
 });
 

@@ -190,3 +190,17 @@ test("a whole kit goes into another project in a few switches, not a few for eac
   expect((await call("load_kit", { project: 4, kit: "new wave" })).data.loaded).toHaveLength(16);
   expect(switches() - many).toBe(many - one);
 }));
+
+test("pads that were deleted are gone, also for who looks from another project, and undo waits for the unit to delete them", () => onClock(async (clock) => {
+  const { call } = await onDoom(clock, { unit: new FakeSp404({ doomos: true, slowLoad: 3, slowDelete: 3 }) });
+  await call("select_project", { project: 4 });
+  await call("load_kit", { kit: "new wave" });
+  // Leaving saves the pads. The unit doesn't save it when they're deleted later.
+  await call("select_project", { project: 1 });
+  await call("select_project", { project: 4 });
+  const undone = (await call("undo")).data.undone[0];
+  expect(undone).not.toHaveProperty("warnings");
+  expect((await call("project")).data.pads).toEqual({});
+  await call("select_project", { project: 1 });
+  expect((await call("project", { project: 4 })).data.pads).toEqual({});
+}));

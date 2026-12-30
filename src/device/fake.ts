@@ -41,6 +41,8 @@ export interface FakeOptions {
   seed?: boolean;
   /** How many status polls it takes to load a project's samples after switching to it, as a real unit takes a second. Default 0. */
   slowLoad?: number;
+  /** A pad is deleted only after it was read this many times, though the unit said it was done. */
+  slowDelete?: number;
 }
 
 export class FakeSp404 {
@@ -459,7 +461,8 @@ export class FakeSp404 {
     } else {
       encodeSettings(newProject(project + 1), words).forEach((w, i) => (words[i] = w));
     }
-    const pads = Array.from({ length: 160 }, (_, k) => (conf ? blockFromPadconf(conf, k) : emptyBlock(k)));
+    // A pad whose sample is gone is empty.
+    const pads = Array.from({ length: 160 }, (_, k) => (conf && this.files.has(this.smpKey(project, k)) ? blockFromPadconf(conf, k) : emptyBlock(k)));
     return { project, pads, words, name };
   }
 
@@ -471,6 +474,9 @@ export class FakeSp404 {
     const was = this.saved(l.project);
     const used = l.pads.some((b) => word(b, 0) !== 0) || this.files.has(key) || l.name !== was.name || l.words.some((w, i) => w !== was.words[i]);
     if (!used) return;
+    // A pad that was deleted is no reason to save: the file keeps it, as on a real one.
+    const same = l.name === was.name && l.words.every((w, i) => w === was.words[i]) && l.pads.every((b, k) => Buffer.from(b.body).equals(Buffer.from(was.pads[k]!.body)));
+    if (this.files.has(key) && same) return;
     const conf = this.files.get(key)?.slice() ?? buildPadconf({ name: l.name, tempo: 90, padNames: [] });
     const v = new DataView(conf.buffer);
     l.words.forEach((w, i) => v.setUint32(0x10 + 4 * i, w >>> 0, false));
@@ -486,6 +492,15 @@ export class FakeSp404 {
 
   smpKey(project0: number, pad: number) {
     return `${this.projectKey(project0)}/SMPL/BANK${Math.floor(pad / 16) + 1}-${String((pad % 16) + 1).padStart(2, "0")}.SMP`;
+  }
+
+  private deleting = new Map<number, number>();
+
+  private deletePad(pad: number) {
+    this.deleting.delete(pad);
+    this.files.delete(this.smpKey(this.status.project, pad));
+    this.state().pads[pad] = emptyBlock(pad);
+    this.tellLoaded();
   }
 
   private channelsOf(pad: number): number {
@@ -520,7 +535,11 @@ export class FakeSp404 {
         for (let i = 0; i < 16; i++) this.ctl([0x35, i, ...new TextEncoder().encode(i === this.status.project ? this.state().name : `PROJECT_${String(i + 1).padStart(2, "0")}`)]);
         return;
       }
-      case 0x9e: return this.ctl([0x1e, ...p.slice(1, 3), ...this.padBlock(pad16()).body]);
+      case 0x9e: {
+        const reads = this.deleting.get(pad16());
+        if (reads !== undefined) (reads > 0 ? this.deleting.set(pad16(), reads - 1) : this.deletePad(pad16()));
+        return this.ctl([0x1e, ...p.slice(1, 3), ...this.padBlock(pad16()).body]);
+      }
       case 0x01: {
         const id = p[1]!, target = v.getUint16(3, true), value = v.getInt32(5, true);
         if (target === 0xffff) this.setGlobal(id, value);
@@ -547,10 +566,9 @@ export class FakeSp404 {
       case 0x91: {
         const pad = pad16();
         if (p[3] === 0) {
-          this.files.delete(this.smpKey(this.status.project, pad));
-          this.state().pads[pad] = emptyBlock(pad);
           this.ctl([0x11, 0x00]);
-          this.tellLoaded();
+          if (this.opts.slowDelete) this.deleting.set(pad, this.opts.slowDelete);
+          else this.deletePad(pad);
         }
         return this.ctl([0x11, 0x00]);
       }
