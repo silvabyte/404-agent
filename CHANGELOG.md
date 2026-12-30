@@ -9,6 +9,8 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.5.4 (2026-12-30)
+
 - The tool and the server are rewritten with Effect. Tools, commands and addresses work as before.
 - Unplug the 404 or turn it off at any point, even while 404-agent is connecting: it reconnects on its own a few seconds after the 404 is back. Before, it needed a restart.
 - If the 404 goes away during a request, the agent hears so at once instead of waiting for a timeout.
@@ -17,6 +19,27 @@ line to a commit message to choose the bump; the default is a patch.
 - If the cable comes out in the middle of a change, undo takes back that change. Before, it skipped to the one before it.
 - When 404-agent lets go of the 404, it lets go completely. Before, it could keep MIDI busy and swallow the next program's first reply.
 - `analyze_playing` names the right pad when one is out of time with the rest. Before, busy hats that rushed could put the blame on the kick or snare.
+
+<details><summary>Commits</summary>
+
+### Tool
+- Rewrite the MCP tools, server, link and CLI with Effect ([b080545](https://github.com/silvabyte/404-agent/commit/b080545b328137acb504cd7e0ea302354a31c52d))
+
+### Fix
+- Undo after an unplug, and letting go of the 404 completely ([b5090dc](https://github.com/silvabyte/404-agent/commit/b5090dc414437df4ace2515ebdd621ce203f40a6))
+- Unplugging or turning off the 404 at any point, and reconnecting ([f574f1f](https://github.com/silvabyte/404-agent/commit/f574f1fe6a39301fcf279dd31081a3e10560fa1a))
+- Name the pad that's really out of time ([df8f369](https://github.com/silvabyte/404-agent/commit/df8f369c60203dad823b957c6e6bb6ea72c12f0b))
+
+### Repo
+- Keep AI attribution out of commits and pull requests ([8566b0d](https://github.com/silvabyte/404-agent/commit/8566b0d88114b4d4578d8bf8d48a9586ca2deedf))
+
+### Tests
+- Give each simulated 404 its own terminal ([b080356](https://github.com/silvabyte/404-agent/commit/b0803565ed0e1fbf2546ee282662bbe63e0e4a55))
+- Measure time on a clock of their own, never the real one ([1663b65](https://github.com/silvabyte/404-agent/commit/1663b65db306374b64f6e59b339e5ba2d75955f8))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.5.3...v0.5.4
 
 ## 0.5.3 (2026-12-29)
 
