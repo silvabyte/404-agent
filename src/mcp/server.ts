@@ -13,7 +13,7 @@ import { z } from "zod";
 import { Session } from "../live/session";
 import { PadAudio } from "./audio";
 import { anyFiles, type LocalFiles } from "./files";
-import { guide, GUIDE, INSTRUCTIONS } from "./guide";
+import { guide, GUIDES, INSTRUCTIONS } from "./guide";
 import { FOCUS, promptDescription, PROMPTS, promptText } from "./prompts";
 import { Computer, registrar, type Kit } from "./tool";
 import { fileTools } from "./tools/files";
@@ -59,11 +59,8 @@ export const createServer = (version: string): Effect.Effect<McpServer, never, S
   // The order agents see them in.
   for (const add of [listenTools, readTools, playTools, patternTools, soundTools, padTools, settingsTools, fileTools, undoTools]) add(kit);
 
-  server.registerResource("guide", GUIDE.uri, {
-    title: GUIDE.title,
-    description: GUIDE.description,
-    mimeType: GUIDE.mimeType,
-  }, async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: guide(session.firmware) }] }));
+  for (const { uri, name, ...about } of GUIDES)
+    server.registerResource(name, uri, about, async () => ({ contents: [{ uri, mimeType: about.mimeType, text: guide(session.firmware, uri)! }] }));
 
   for (const p of PROMPTS)
     server.registerPrompt(p.name, {

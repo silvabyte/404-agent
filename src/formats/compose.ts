@@ -14,6 +14,9 @@ import { STEP, stepNote, type StepNote } from "./steps";
 /** What the letters in a grid mean. The digits 1-9 are velocities 14-126. */
 export const GRID_LETTERS = "x = hit (velocity 110), X = accent (127), o = soft (70), 1-9 = velocity from 14 to 126, - = hold the note before it, . = rest";
 
+/** The same, as short as it goes. */
+export const GRID_KEY = "X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest";
+
 interface Row { pad: number; steps: number; notes: StepNote[] }
 export interface Grid { bars: number; beatsPerBar: number; rows: Row[] }
 

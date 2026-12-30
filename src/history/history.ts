@@ -248,12 +248,15 @@ export class History {
   stacks(limit = 20) {
     const s = this.loadStacks();
     const show = (e: Entry) => ({ id: e.id, label: e.label, at: e.at, keys: e.keys });
-    return { undo: s.undo.slice(-limit).reverse().map(show), redo: s.redo.slice(-limit).reverse().map(show), undoDepth: s.undo.length, redoDepth: s.redo.length };
+    // Not slice(-limit): slice(-0) is all of it.
+    const newest = (es: Entry[]) => es.slice(Math.max(0, es.length - limit)).reverse().map(show);
+    return { undo: newest(s.undo), redo: newest(s.redo), undoDepth: s.undo.length, redoDepth: s.redo.length };
   }
 
+  /** The latest commits, one per line. */
   log(limit = 20): string {
     if (!existsSync(join(this.dir, ".git"))) return "no changes yet";
-    return String(this.git(["log", `-${limit}`, "--stat", "--format=%h %ad %s", "--date=iso"]).stdout);
+    return String(this.git(["log", `-${limit}`, "--format=%h %ad %s", "--date=format:%Y-%m-%d %H:%M"]).stdout);
   }
 
   /** The diff a change made (text keys show as readable diffs). */

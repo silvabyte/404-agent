@@ -2,9 +2,9 @@
 import { z } from "zod";
 import { attempt } from "../../errors";
 import { ctrlNames, EFFECTS, effectName, effectNumber } from "../../formats/effects";
-import { BANKS } from "../../formats/pads";
 import { FX_TARGETS, type FxTarget } from "../../history/unit";
-import { CHANGES, Project, READS } from "../schemas";
+import { briefSettings } from "../brief";
+import { Bank, CHANGES, Project, READS } from "../schemas";
 import { json, ok, type Kit } from "../tool";
 
 const FxTargetEnum = z.enum(Object.keys(FX_TARGETS) as [FxTarget, ...FxTarget[]]);
@@ -32,7 +32,7 @@ export function settingsTools(kit: Kit) {
       tempo: z.number().min(40).max(200).optional(),
       tempoSelect: z.enum(["project", "bank"]).optional(),
       banks: z.array(z.object({
-        bank: z.enum(BANKS.split("") as [string, ...string[]]),
+        bank: Bank,
         tempo: z.number().min(40).max(200).optional(),
         volume: z.number().int().min(0).max(127).optional(),
         protect: z.boolean().optional(),
@@ -42,19 +42,20 @@ export function settingsTools(kit: Kit) {
     annotations: CHANGES,
   }, function* ({ project, ...edit }) {
     const r = yield* session.editProject(yield* kit.project(project), edit);
-    return ok({ tempoNow: r.tempoNow, settings: r.settings, ...changed(r.change) });
+    return ok({ tempoNow: r.tempoNow, settings: briefSettings(r.settings), ...changed(r.change) });
   });
 
   tool("list_effects", {
     title: "List effects",
-    description: "The effects each target (bus1-4, input) can run, by name and number, with what CTRL 1-3 do on each.",
+    description: "The effects each target (bus1-4, input) can run, by name and number, and for one target also what CTRL 1-3 do on each. set_effect takes the names.",
     inputSchema: z.object({ target: FxTargetEnum.optional().describe("Default: all targets") }),
     annotations: READS,
   }, function* ({ target }) {
     const groups: Array<[string, FxTarget]> = target ? [[target, target]] : [["bus1, bus2", "bus1"], ["bus3, bus4", "bus3"], ["input", "input"]];
     const lines = groups.flatMap(([label, t]) => [
       `${label}:`,
-      ...EFFECTS[t].map((n, i) => `  ${i} ${n}${ctrlNames(n) ? ` (CTRL 1-3: ${ctrlNames(n)!.join(", ")})` : ""}`),
+      ...(target ? [] : [EFFECTS[t].map((n, i) => `${i} ${n}`).join(", ")]),
+      ...(target ? EFFECTS[t].map((n, i) => `  ${i} ${n}${ctrlNames(n) ? ` (CTRL 1-3: ${ctrlNames(n)!.join(", ")})` : ""}`) : []),
     ]);
     const known = (target ? [target] : (Object.keys(FX_TARGETS) as FxTarget[])).filter((t) => session.fx[t]).map((t) => ({ target: t, ...describeFx(t, session.fx[t]!) }));
     return ok(lines.join("\n") + "\n\nOn bus1/bus2, Direct FX1-5 are the effects assigned to the unit's five effect buttons. CTRL 4-6 have no published names.",

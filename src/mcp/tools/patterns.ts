@@ -1,6 +1,6 @@
 /** Save, back up and write patterns and chains. */
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { z } from "zod";
@@ -8,9 +8,10 @@ import { attempt } from "../../errors";
 import { compose } from "../../formats/compose";
 import { info, notes as notesIn } from "../../formats/pattern";
 import { snapshotProject } from "../../projects/snapshot";
-import { drawPattern, readPattern } from "../playing";
+import { parsePattern } from "../../formats/pattern";
+import { drawPattern, namesIn, readPattern } from "../playing";
 import { Bars, CHANGES, Grid, padIndex, PadLabel, PLAYS, Project, READS, StepNote } from "../schemas";
-import { ok, type Kit } from "../tool";
+import { fail, ok, type Kit } from "../tool";
 
 export function patternTools(kit: Kit) {
   const { session, computer, tool } = kit;
@@ -24,7 +25,7 @@ export function patternTools(kit: Kit) {
   }, function* ({ grid, notes, bars, name, bpm }) {
     const { pattern, dropped } = yield* attempt(() => compose({ grid, notes, bars }));
     const tempo = bpm ?? (yield* Effect.orElseSucceed(session.view.tempoNow(), () => null))?.bpm ?? 90;
-    return ok({ files: yield* session.savePattern(pattern, tempo, name), droppedNotes: dropped }, yield* drawPattern(session, pattern));
+    return ok({ files: yield* session.savePattern(pattern, tempo, name), droppedNotes: dropped }, ...(notes ? [yield* drawPattern(session, pattern)] : []));
   });
 
   tool("snapshot", {
@@ -41,19 +42,19 @@ export function patternTools(kit: Kit) {
   tool("history", {
     title: "Snapshot history",
     description: "List project backups.",
-    inputSchema: z.object({ limit: z.number().int().min(1).max(200).optional() }),
+    inputSchema: z.object({ limit: z.number().int().min(1).max(100).optional().describe("Default 10") }),
     annotations: READS,
   }, function* ({ limit }) {
     const store = computer.storeDir();
     if (!existsSync(join(store, ".git"))) return ok("no snapshots yet");
-    const r = spawnSync("git", ["-C", store, "log", `-${limit ?? 20}`, "--stat", "--format=%h %ad %s", "--date=iso"], { encoding: "utf8" });
+    const r = spawnSync("git", ["-C", store, "log", `-${limit ?? 10}`, "--shortstat", "--format=%h %ad %s", "--date=format:%Y-%m-%d %H:%M"], { encoding: "utf8" });
     return ok(r.stdout || r.stderr);
   });
 
   tool("write_pattern", {
     title: "Write a pattern to the unit",
     description:
-      "Write a pattern slot, replacing it, from a grid (the easiest way) or step notes. " +
+      "Write a pattern slot, replacing it, from a grid (the easiest way), step notes, or a .BIN file from capture_playing. " +
       "To change a pattern, set startFrom and give only the rows to replace: the other pads keep their exact timing and velocity. A row of rests clears a pad. Undoable.",
     inputSchema: z.object({
       slot: PadLabel.describe("Pattern slot A1..J16"),
@@ -61,22 +62,28 @@ export function patternTools(kit: Kit) {
       notes: z.array(StepNote).optional().describe("Or: a list of notes"),
       bars: Bars.optional().describe("Length in bars. Required with notes; otherwise the grid's length, or startFrom's"),
       repeat: z.number().int().min(1).max(64).optional().describe("Write all of it this many times in a row"),
+      file: z.string().optional().describe("Or: a local .BIN pattern file, written exactly as it is"),
       startFrom: PadLabel.optional().describe("Pattern slot to start from, often the same as slot. Alone, it copies that pattern"),
       atBar: z.number().int().min(1).max(64).optional().describe("With startFrom: put the grid at this bar and keep the pads' other bars, e.g. 4 for a fill in the last of 4"),
       project: Project,
     }),
     annotations: CHANGES,
-  }, function* ({ slot, project, startFrom, ...what }) {
+  }, function* ({ slot, project, startFrom, file, ...what }) {
+    if (file && (startFrom || what.grid !== undefined || what.notes)) return fail("file is a whole pattern: leave out grid, notes and startFrom");
     yield* session.ensure();
     const proj = yield* kit.project(project);
-    const from = startFrom === undefined ? undefined : yield* readPattern(yield* session.requireClient(), proj, startFrom);
+    const path = file && (yield* computer.files.read(file));
+    const from = path ? yield* attempt(() => parsePattern(readFileSync(path))) : startFrom === undefined ? undefined : yield* readPattern(yield* session.requireClient(), proj, startFrom);
     const { pattern, dropped } = yield* attempt(() => compose({ ...what, from }));
     const r = yield* session.writePattern(proj, yield* padIndex(slot), pattern);
+    // A grid that was written as given needn't be read back: only whose pads they are.
+    const asGiven = what.grid !== undefined && startFrom === undefined;
     return ok({
-      wrote: r.path, project: proj, slot: slot.toUpperCase(), bars: info(pattern).bars, noteCount: notesIn(pattern).length, droppedNotes: dropped, ...changed(r.change),
+      wrote: r.path, project: proj, slot: slot.toUpperCase(), bars: info(pattern).bars, noteCount: notesIn(pattern).length, ...(dropped ? { droppedNotes: dropped } : {}), ...changed(r.change),
+      ...(asGiven ? { pads: yield* namesIn(session, pattern, proj) } : {}),
       next: `Offer to play it: play_pattern with slot ${slot.toUpperCase()}${project ? ` and project ${proj}` : ""}`,
       ...(r.notes.length ? { notes: r.notes } : {}),
-    }, yield* drawPattern(session, pattern, proj));
+    }, ...(asGiven ? [] : [yield* drawPattern(session, pattern, proj)]));
   });
 
   tool("confirm_doom_os", {

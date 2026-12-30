@@ -5,8 +5,8 @@ import { Effect } from "effect";
 import type { z } from "zod";
 import type { Sp404Client } from "../device/client";
 import { attempt, problem, type UnitError } from "../errors";
-import { renderGrid } from "../formats/grid";
-import { patternFileName, projectDir } from "../formats/pads";
+import { foldGrid, renderGrid } from "../formats/grid";
+import { padLabel, patternFileName, projectDir } from "../formats/pads";
 import { parsePattern, type Pattern } from "../formats/pattern";
 import { compose, padsIn } from "../formats/compose";
 import { patternToSteps } from "../formats/steps";
@@ -15,8 +15,13 @@ import { padIndex, type StepNote } from "./schemas";
 import { waitAWhile, type Kit } from "./tool";
 
 /** A pattern as a step grid, with the pads' names in its project (default: the one the unit is in). */
-export const drawPattern = (session: LiveSession, p: Pattern, project?: number) => Effect.map(session.view.padNames(padsIn(p), project), (names) => renderGrid(p, names));
-export const describePattern = (session: LiveSession, p: Pattern, project?: number) => Effect.map(drawPattern(session, p, project), (grid) => ({ ...patternToSteps(p), grid }));
+export const drawPattern = (session: LiveSession, p: Pattern, project?: number) => Effect.map(session.view.padNames(padsIn(p), project), (names) => foldGrid(renderGrid(p, names, { exact: true })));
+
+/** The pads a pattern plays, by name: {A1: "KICK"}. */
+export const namesIn = (session: LiveSession, p: Pattern, project?: number) => Effect.map(session.view.padNames(padsIn(p), project), (names) => Object.fromEntries([...padsIn(p)].sort((a, b) => a - b).map((pad) => [padLabel(pad), names[pad] ?? ""])));
+
+/** A pattern as step notes, as the tools take them: a length of 1 is left out. For when a grid isn't exact enough. */
+export const listNotes = (p: Pattern) => patternToSteps(p).notes.map(({ lengthSteps, ...n }) => (lengthSteps === 1 ? n : { ...n, lengthSteps }));
 
 export const readPattern = Effect.fnUntraced(function* (client: Sp404Client, project: number, slot: string): Effect.fn.Return<Pattern, UnitError> {
   const index = yield* padIndex(slot);

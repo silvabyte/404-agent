@@ -9,6 +9,12 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+- Agents use far less of your plan. Your agent sends the whole conversation again with every call it makes, and following you play took one call per note. Now it takes one per phrase: `events` with `waitMs` waits until you pause for 2 seconds.
+- Shorter answers from the tools, with the same facts. Patterns come as grids that also show velocities and held notes; ask for `notes` to get every note too. `events` lists hits compactly, one line for a knob's turn. `project`, `list_files`, `changes`, `history` and others are shorter as well, and `project` can show one bank.
+- `write_pattern` takes the `.BIN` from `capture_playing` as `file`, so a take goes onto the 404 exactly as played.
+- The guide is split into pages (practice, MIDI, DOOM OS), read when they're needed.
+- Fixed: `undo` and `redo` answered with the whole change history. `events` could skip a hit that came in while it was answering.
+
 ## 0.6.0 (2026-12-30)
 
 ### Changes

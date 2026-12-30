@@ -86,7 +86,7 @@ test.concurrent("turned on after 404-agent started, then turned off and on: an a
     await connection(cursor, ...BOTH);
     const heard = call("events", { since: session.events.cursor, waitMs: 5000, types: ["pad"] });
     await unit.hit(1);
-    expect((await heard).text).toContain('"pad":"A2"');
+    expect((await heard).text).toMatch(/ A2 \d+/);
     await unit.unplug();
     await connection(cursor, ...LOST);
   }

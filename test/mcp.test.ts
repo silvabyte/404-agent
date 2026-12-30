@@ -19,10 +19,13 @@ describe("mcp server", () => {
       "load_sample", "make_sound", "export_sample", "read_pad", "set_pad", "pad_action", "move_pad", "set_project", "set_effect", "write_file", "delete_file", "undo", "redo", "changes"]) expect(tools).toContain(t);
     expect(tools.some((t) => /^(coach|tips?|review|generate)/.test(t))).toBe(false);
     expect((await client.listPrompts()).prompts.map((p) => p.name).sort()).toEqual(["coach", "jam", "practice", "produce", "teach"]);
-    const g = await client.readResource({ uri: "sp404://guide" });
-    const text = (g.contents[0] as { text: string }).text;
-    expect(text).toContain("Firmware: doomos");
-    expect(text).toContain("SHIFT + pad 1 toggles FIXED VELOCITY");
+    const page = async (uri: string) => ((await client.readResource({ uri })).contents[0] as { text: string }).text;
+    expect(await page("sp404://guide")).toContain("Firmware: doomos");
+    expect(await page("sp404://guide/doom-os")).toContain("SHIFT + pad 1 toggles FIXED VELOCITY");
+    // The first page leads to all the others.
+    const pages = (await client.listResources()).resources.map((r) => r.uri).filter((uri) => uri !== "sp404://guide");
+    expect(pages.length).toBeGreaterThan(0);
+    for (const uri of pages) expect(await page("sp404://guide")).toContain(`${uri}:`);
     const st = (await call("status")).data;
     expect(st.connection.simulated).toBe(true);
     expect(st.project).toMatchObject({ name: "DEMO BEAT", tempo: 88, nonStockData: ["FAKE_DOOMOS_DATA.DAT"] });
@@ -35,7 +38,8 @@ describe("mcp server", () => {
     const start = (await call("status")).data.eventCursor;
     session.fake!.startPlayer(120);
     const ev = await clock.until(call("events", { since: start, waitMs: 3000, types: ["pad"] }));
-    expect(ev.text).toMatch(/"type":"pad","pad":"A[123]","name":"(KICK DUSTY|SNARE CRACK|HAT CLOSED)","velocity":100/);
+    expect(ev.text).toMatch(/pads: .*A1 KICK DUSTY/);
+    expect(ev.text).toMatch(/\d\.\d\d A[123] 100/);
     const cursor = Number(/cursor: (\d+)/.exec(ev.text)![1]);
     expect(cursor).toBeGreaterThan(start);
     session.fake!.stopPlayer();
@@ -58,7 +62,13 @@ describe("mcp server", () => {
     expect(a.text).toContain("Transcription (16th grid)");
     const c = await call("capture_playing", { seconds: 30, bpm: 120, name: "take1" });
     expect(c.isError).toBe(false);
-    expect(c.data.notes.length).toBeGreaterThan(10);
+    expect(c.text).toMatch(/A3  HAT CLOSED   \|/);
+    // The take goes onto the unit exactly as captured, without the agent typing it out.
+    expect((await clock.until(call("write_pattern", { slot: "C1", file: c.data.files.bin }))).isError).toBe(false);
+    const taken = (await call("capture_playing", { seconds: 30, bpm: 120, name: "take1", notes: true })).data.notes;
+    expect(taken.length).toBeGreaterThan(10);
+    expect((await call("read_pattern", { slot: "C1", notes: true })).data.notes).toEqual(taken);
+    expect((await call("write_pattern", { slot: "C1", file: c.data.files.bin, grid: "A1 |x... x... x... x...|" })).text).toContain("file is a whole pattern");
     expect(existsSync(c.data.files.bin) && existsSync(c.data.files.mid)).toBe(true);
   }));
 
@@ -93,13 +103,16 @@ describe("mcp server", () => {
   test("reads: project, patterns and files", async () => {
     const { call } = await connect();
     const pr = (await call("project")).data;
-    expect(pr.pads).toContainEqual({ pad: "A1", name: "KICK DUSTY" });
-    expect(pr.patterns).toEqual([{ slot: "A1", bars: 1, notes: 12 }, { slot: "A2", bars: 2, notes: 2 }]);
-    const rp = await call("read_pattern", { slot: "A1" });
-    expect(rp.data.notes[0]).toEqual({ step: 0, pad: "A1", velocity: 127, lengthSteps: 1 });
-    expect(rp.text).toContain("A2  SNARE CRACK  |.... x... .... x...|");
+    expect(pr.pads.A1).toBe("KICK DUSTY");
+    expect(pr.patterns).toEqual({ A1: "1 bar(s), 12 notes", A2: "2 bar(s), 2 notes" });
+    expect((await call("project", { bank: "B" })).data).toMatchObject({ pads: {}, patterns: {} });
+    const rp = await call("read_pattern", { slot: "A1", notes: true });
+    expect(rp.data.notes[0]).toEqual({ step: 0, pad: "A1", velocity: 127 });
+    expect(rp.text).toMatch(/A2  SNARE CRACK  \|\.{4} [xXo1-9]\.{3} \.{4} [xXo1-9]\.{3}\|/);
+    // Notes only when asked for.
+    expect((await call("read_pattern", { slot: "A1" })).data.notes).toBeUndefined();
     expect((await call("read_pattern", { slot: "J16" })).isError).toBe(true);
-    expect((await call("list_files", { path: "ROLAND/SP-404MKII/PROJECT_01" })).data.entries.map((e: any) => e.name)).toContain("PADCONF.BIN");
+    expect((await call("list_files", { path: "ROLAND/SP-404MKII/PROJECT_01" })).data.files["PADCONF.BIN"]).toBeGreaterThan(0);
   });
 
   test("writes are on by default, versioned, and undo/redo put the old state back", async () => {
@@ -112,10 +125,7 @@ describe("mcp server", () => {
     expect(w.isError).toBe(false);
     expect(w.data.change).toMatch(/^#1 \(commit [0-9a-f]+/);
     expect(w.data.notes[0]).toContain("DOOM OS");
-    expect((await call("read_pattern", { slot: "A1" })).data.notes).toEqual([
-      { step: 0, pad: "A1", velocity: 110, lengthSteps: 1 },
-      { step: 8, pad: "A2", velocity: 70, lengthSteps: 1 },
-    ]);
+    expect((await call("read_pattern", { slot: "A1", notes: true })).data.notes).toEqual([{ step: 0, pad: "A1", velocity: 110 }, notes[1]]);
     const w2 = await call("write_pattern", { slot: "A5", bars: 1, notes });
     expect(w2.data.change).toMatch(/^#2 /);
 
@@ -126,7 +136,7 @@ describe("mcp server", () => {
     expect(fake.status.project).toBe(0); // reload dance went back to the project
     const r = await call("redo");
     expect(r.data.redone[0].id).toBe(1);
-    expect((await call("read_pattern", { slot: "A1" })).data.notes.length).toBe(2);
+    expect((await call("read_pattern", { slot: "A1" })).text).toContain("2 note(s)");
     const ch = await call("changes");
     expect(ch.data).toMatchObject({ undoDepth: 1, redoDepth: 1 });
     expect(ch.text).toContain("write pattern A1 in project 1");
@@ -164,7 +174,7 @@ describe("mcp server", () => {
     expect(l.isError).toBe(false);
     expect(l.data.settings).toMatchObject({ empty: false, name: "808 KICK", level: 100, pitchCoarse: -2, oneShot: true, gate: false, busFx: "bus1", lengthFrames: 19200, channels: 1 });
     expect(fake.files.get("dev:ROLAND/SP-404MKII/PROJECT_01/SMPL/BANK1-05.SMP")!.length).toBe(512 + 19200 * 2);
-    expect((await call("project")).data.pads).toContainEqual({ pad: "A5", name: "808 KICK" });
+    expect((await call("project")).data.pads.A5).toBe("808 KICK");
 
     const s = await call("set_pad", { pad: "A5", settings: { level: 64, chops: [4800, 9600], playMode: "reverse" } });
     expect(s.data.settings).toMatchObject({ level: 64, chops: [4800, 9600], playMode: "reverse" });
@@ -212,7 +222,7 @@ describe("mcp server", () => {
 
     const p = await call("set_project", { tempo: 96, banks: [{ bank: "C", volume: 90, protect: true }], name: "LATE NIGHT" });
     expect(p.data.settings).toMatchObject({ tempo: 96, name: "LATE NIGHT" });
-    expect(p.data.settings.banks[2]).toMatchObject({ bank: "C", volume: 90, protect: true });
+    expect(p.data.settings.banks.C).toMatchObject({ volume: 90, protect: true });
     expect((await call("status")).data.project).toMatchObject({ tempo: 96 });
     await call("undo");
     expect((await call("project")).data).toMatchObject({ name: "DEMO BEAT", tempo: 88 });
@@ -463,11 +473,11 @@ describe("mcp server", () => {
     const before = (await call("status")).data.history.undoDepth;
     const r = await call("load_kit", { folder: kit, startPad: "C1", settings: { level: 90 } });
     expect(r.isError).toBe(false);
-    expect(r.data.loaded.map((p: any) => [p.pad, p.name])).toEqual([["C1", "1 kick"], ["C2", "2 snare"], ["C3", "10 hat"]]);
+    expect(r.data.loaded).toEqual(["C1 1 kick (0.1 s)", "C2 2 snare (0.1 s)", "C3 10 hat (0.1 s)"]);
     expect((await call("read_pad", { pad: "C2" })).data).toMatchObject({ name: "2 snare", level: 90 });
     expect((await call("status")).data.history.undoDepth).toBe(before + 1);
     const list = await call("load_kit", { pads: [{ pad: "D1", synth: { seconds: 0.2, layers: [{ wave: "sine", freq: 150, freqEnd: 45, decayMs: 120 }] }, name: "808" }, { pad: "D2", file: join(kit, "1 kick.wav") }] });
-    expect(list.data.loaded.map((p: any) => p.pad)).toEqual(["D1", "D2"]);
+    expect(list.data.loaded.map((p: string) => p.split(" ")[0])).toEqual(["D1", "D2"]);
     await call("undo");
     expect((await call("read_pad", { pad: "D1" })).data.empty).toBe(true);
     expect((await call("read_pad", { pad: "C1" })).data.empty).toBe(false);

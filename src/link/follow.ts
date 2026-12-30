@@ -7,7 +7,7 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import type { Server } from "@modelcontextprotocol/server";
 import { Effect, type Scope } from "effect";
 import { messageOf } from "../errors";
-import { guide, GUIDE } from "../mcp/guide";
+import { guide } from "../mcp/guide";
 import { relayServer } from "../server/mcp";
 import type { ToolResult } from "../server/protocol";
 import type { AccountError } from "./account";
@@ -45,7 +45,7 @@ export const follow = Effect.fnUntraced(function* (o: FollowOptions): Effect.fn.
   const server = relayServer({
     version: o.version,
     run: Effect.runPromise,
-    guide: ask((c) => c.readResource({ uri: GUIDE.uri })).pipe(Effect.map((r) => (r.contents[0] as { text: string }).text), Effect.orElseSucceed(() => guide("unknown"))),
+    guide: (uri) => ask((c) => c.readResource({ uri })).pipe(Effect.map((r) => (r.contents[0] as { text: string }).text), Effect.orElseSucceed(() => guide("unknown", uri) ?? "")),
     call: (name, args, { signal, onProgress }) => ask(async (c) => (await c.callTool({ name, arguments: args }, {
       signal, timeout: CALL_MS, ...(onProgress ? { onprogress: onProgress } : {}),
     })) as ToolResult).pipe(Effect.catch((e) => Effect.succeed(explain(e)))),

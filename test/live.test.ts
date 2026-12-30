@@ -11,7 +11,7 @@ afterAll(closeAll);
 const KIT = ["909 KICK", "909 SNARE", "909 CH", "909 OH", "909 CLAP", "909 RIM", "909 LO TOM", "909 MID TOM", "909 HI TOM", "909 CRASH", "909 KICK LONG", "909 SNARE 2", "909 CH 2", "909 CLAP ACC", "909 RIDE", "909 KICK HARD"];
 const loadKit = (unit: FakeSp404, bank = 0) => KIT.forEach((name, i) => unit.loadByHand(bank * 16 + i, name));
 type Agent = Awaited<ReturnType<typeof connect>>;
-const changes = async (a: Agent) => (await a.call("events", { since: 0, types: ["changed"] })).text.split("\n").slice(2).filter(Boolean).map((l) => JSON.parse(l));
+const changes = async (a: Agent) => (await a.call("events", { since: 0, types: ["changed"] })).text.split("\n").flatMap((l) => /^[\d.]+ changed (.*)$/.exec(l)?.[1] ?? []).map((l) => JSON.parse(l));
 
 /** How each tool that looks at the unit is asked. The last one stands for playing and scoring, which use the tempo and names. */
 const LOOKS: Array<[string, Record<string, unknown>]> = [["project", {}], ["project", { project: 2 }], ["read_pattern", { slot: "A1" }], ["read_pad", { pad: "A2" }], ["read_pad", { pad: "B1", project: 2 }],
@@ -72,10 +72,10 @@ test("a kit loaded over pads named from here: grids, the project and the next hi
   await clock.pass(5000);
   loadKit(unit);
   unit.hit(1);
-  expect((await clock.until(a.call("events", { since: 0, types: ["pad"] }))).text).toContain('"pad":"A2","name":"909 SNARE"');
+  expect((await clock.until(a.call("events", { since: 0, types: ["pad"] }))).text).toContain("pads: A2 909 SNARE");
   expect((await clock.until(a.call("read_pattern", { slot: "A1" }))).text).toContain("A2  909 SNARE    |");
   const pads = (await clock.until(a.call("project"))).data.pads;
-  expect(pads.map((p: any) => p.name)).toEqual(KIT);
+  expect(Object.values(pads)).toEqual(KIT);
 }));
 
 test("changes by hand are noticed on their own, one event for a kit, and none for what the agent did", () => onClock(async (clock) => {
@@ -96,13 +96,13 @@ test("changes by hand are noticed on their own, one event for a kit, and none fo
   await clock.pass(60_000);
   const [kit, ...more] = await changes(a);
   expect(more).toEqual([]);
-  expect(kit).toMatchObject({ project: 1, what: "pads", bank: "B" });
-  expect(kit.pads.map((p: any) => p.name)).toEqual(KIT);
+  expect(kit).toMatchObject({ project: 1, bank: "B" });
+  expect(Object.values(kit.pads)).toEqual(KIT);
 
   // The tempo knob, on its way to 120.
   for (const [i, bpm] of [100, 105, 111, 118, 120].entries()) clock.in(i * 300, () => unit.turnTempo(bpm));
   await clock.pass(10_000);
-  expect((await changes(a)).slice(1)).toMatchObject([{ what: "settings", settings: { tempo: 120 } }]);
+  expect((await changes(a)).slice(1)).toMatchObject([{ settings: { tempo: 120 } }]);
   expect((await clock.until(a.call("status"))).data.changedByHand).toHaveLength(2);
 }), 30_000);
 
@@ -136,5 +136,5 @@ test("the tempo they hear: a pattern plays at it, a take is scored at it, and it
   await clock.until(a.call("set_project", { tempoSelect: "project", tempoHeard: 101 }));
   const now = (await clock.until(a.call("project"))).data;
   expect(now.tempoNow).toEqual({ bpm: 101, from: "project" });
-  expect(now.settings.banks[0].tempo).toBe(140);
+  expect(now.banks.A.tempo).toBe(140);
 }));

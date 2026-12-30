@@ -57,14 +57,18 @@ export class EventLog {
     return this.events.filter((e) => e.t >= from && (!types || types.includes(e.type)));
   }
 
-  /** The matching events newer than `seq`, as soon as there's at least one. Empty after `timeoutMs` without any. */
-  wait(seq: number, timeoutMs: number, types?: LiveEventType[]): Effect.Effect<LiveEvent[]> {
+  /**
+   * The matching events newer than `seq`, as soon as there's at least one. Empty after `timeoutMs` without any.
+   * With `quietMs`, it goes on until that long has passed with nothing new, so a phrase comes back whole.
+   */
+  wait(seq: number, timeoutMs: number, types?: LiveEventType[], quietMs = 0): Effect.Effect<LiveEvent[]> {
     const next: Effect.Effect<LiveEvent[]> = Effect.suspend(() => {
-      const got = this.since(seq, { types });
-      if (got.length) return Effect.succeed(got);
+      const got = this.since(seq, { types }), left = got.length ? got.at(-1)!.t + quietMs - Date.now() : Infinity;
+      if (left <= 0) return Effect.succeed(got);
       const more = Deferred.makeUnsafe<void>();
       this.waiters.add(more);
-      return Deferred.await(more).pipe(Effect.ensuring(Effect.sync(() => { this.waiters.delete(more); })), Effect.andThen(next));
+      const heard = Deferred.await(more).pipe(Effect.ensuring(Effect.sync(() => { this.waiters.delete(more); })));
+      return Effect.andThen(left === Infinity ? heard : Effect.raceFirst(heard, Effect.sleep(left)), next);
     });
     return next.pipe(Effect.timeoutOrElse({ duration: Math.max(0, timeoutMs), orElse: () => Effect.sync(() => this.since(seq, { types })) }));
   }

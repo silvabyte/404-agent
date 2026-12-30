@@ -10,7 +10,7 @@ import type { PadEdit } from "../../formats/padblock";
 import { padLabel } from "../../formats/pads";
 import type { SampleLoad } from "../../live/session";
 import { AUDIO_EXT, describePcm, onCard, safeName, sourceAudio } from "../audio";
-import { CHANGES, padIndex, PadLabel, PadSettings, Project, READS, Synth } from "../schemas";
+import { CHANGES, padIndex, PadLabel, PadSettings, PadSettingsShort, pointTo, Project, READS, Synth, SynthShort } from "../schemas";
 import { fail, ok, report, type Kit } from "../tool";
 
 // Settings that make sense for every pad in a kit: not a name, and not points in frames (files differ in length).
@@ -46,11 +46,11 @@ export function soundTools(kit: Kit) {
       pad: PadLabel,
       project: Project,
       file: z.string().optional().describe("Local audio file, or one on the card (SD:...)"),
-      synth: Synth.optional(),
+      synth: SynthShort.optional(),
       filters: z.string().max(2000).optional().describe("ffmpeg -af filter chain applied first"),
       name: z.string().max(23).optional().describe("Pad/sample name (default from the file name)"),
       bpm: z.number().min(40).max(200).optional().describe("The sample's tempo, if it's a loop"),
-      settings: PadSettings.optional(),
+      settings: PadSettingsShort.optional(),
     }),
     annotations: CHANGES,
   }, function* (a) {
@@ -72,13 +72,13 @@ export function soundTools(kit: Kit) {
       pads: z.array(z.object({
         pad: PadLabel,
         file: z.string().optional(),
-        synth: Synth.optional(),
+        synth: SynthShort.optional(),
         name: z.string().max(23).optional(),
         bpm: z.number().min(40).max(200).optional(),
       })).max(160).optional(),
       folder: z.string().optional().describe("Or: a folder of audio files, local or on the card (SD:...)"),
       startPad: PadLabel.optional().describe("With folder: the first pad, default A1"),
-      settings: KitSettings.optional().describe("Settings for every pad"),
+      settings: pointTo(KitSettings, "Settings for every pad, as in set_pad. Not name, start, end, loopTop or chops").optional(),
     }),
     annotations: CHANGES,
   }, function* (a, ctx) {
@@ -114,7 +114,7 @@ export function soundTools(kit: Kit) {
       items.push({ pad: yield* padIndex(it.pad), pcm, name: name.slice(0, 23), bpm: it.bpm, edit: a.settings as PadEdit | undefined, source });
     }
     const r = yield* session.loadSamples(proj, items);
-    return ok({ project: proj, loaded: r.pads.map((p) => ({ pad: p.pad, name: (p.settings as { name?: string }).name, seconds: p.seconds })), ...changed(r.change) });
+    return ok({ project: proj, loaded: r.pads.map((p) => `${p.pad} ${(p.settings as { name?: string }).name ?? ""} (${p.seconds} s)`), ...changed(r.change) });
   });
 
   tool("export_sample", {
@@ -133,13 +133,14 @@ export function soundTools(kit: Kit) {
   tool("analyze_sample", {
     title: "Measure a sample",
     description:
-      "Measure a pad's sample (or a local audio file): length, peak and RMS level, silence at the ends, transients (in frames and ms), and a tempo guess for loops. Reads only.",
+      "Measure a pad's sample (or a local audio file): length, peak and RMS level, silence at the ends, the first 32 transients (as [frame, peak dB]; 48000 frames a second), and a tempo guess for loops. Reads only.",
     inputSchema: z.object({ pad: PadLabel.optional(), project: Project, file: z.string().optional().describe("Or: a local audio file") }),
     annotations: READS,
   }, function* ({ pad, project, file }) {
     if (!pad && !file) return fail("give pad or file");
     const pcm = pad ? yield* audio.read(yield* kit.project(project), pad) : (yield* sourceAudio(kit, { file })).pcm;
-    return ok(analyzeSample(pcm));
+    const { onsets, ...report } = analyzeSample(pcm);
+    return ok({ ...report, onsets: onsets.map((o) => [o.frame, o.peakDb]) });
   });
 
   tool("chop_pad", {

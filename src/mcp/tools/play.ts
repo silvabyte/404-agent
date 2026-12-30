@@ -4,7 +4,7 @@ import { z } from "zod";
 import { problem, type Problem } from "../../errors";
 import { notes } from "../../formats/pattern";
 import type { MidiOut } from "../../live/session";
-import { drawPattern, resolvePattern } from "../playing";
+import { resolvePattern } from "../playing";
 import { padIndex, PadLabel, PatternSource, PLAYS } from "../schemas";
 import { fail, ok, type Kit } from "../tool";
 
@@ -83,11 +83,11 @@ export function playTools(kit: Kit) {
       loops,
       seconds: s1(len.totalMs),
       ...(countIn ? { countInSeconds: s1(len.countInMs) } : {}),
-      droppedNotes: dropped,
+      ...(dropped ? { droppedNotes: dropped } : {}),
       ...(clickPad === undefined ? {} : notes(p).length
         ? { next: `To score the take: compare_playing with listenSeconds ${listenFor}` }
         : { next: `To time playing over it: analyze_playing with listenSeconds ${listenFor}` }),
-    }, yield* drawPattern(session, p, project));
+    });
   });
 
   tool("stop_playback", {

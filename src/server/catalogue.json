@@ -16,7 +16,7 @@
  {
   "name": "events",
   "title": "Live events",
-  "description": "Live events: pad hits, MIDI from the unit, transport, project/bank selection, pads and settings changed by hand on the unit (type changed), and actions taken through this server. Pass the returned cursor as `since` to get only new events. waitMs returns at the next event; listenMs collects everything for that long.",
+  "description": "Live events: pad hits, MIDI from the unit, transport, project/bank selection, pads and settings changed by hand on the unit (type changed). Pass the returned cursor as `since` to get only new events. waitMs waits for the person to do something and returns once they pause, so one call gets a whole phrase; listenMs listens for a fixed time. Don't poll in short steps.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -28,7 +28,7 @@
      "maximum": 9007199254740991
     },
     "waitMs": {
-     "description": "Long-poll: wait up to this long for a new event (default 0)",
+     "description": "Wait up to this long for something to happen and then for a 2 s pause. Best long, e.g. 45000 (default 0)",
      "type": "integer",
      "minimum": 0,
      "maximum": 50000
@@ -40,7 +40,7 @@
      "maximum": 50000
     },
     "types": {
-     "description": "Only these event types",
+     "description": "Only these event types (default: all but agent, which is what you did yourself)",
      "type": "array",
      "items": {
       "type": "string",
@@ -57,10 +57,10 @@
      }
     },
     "limit": {
-     "description": "At most this many (the newest), default 200",
+     "description": "At most this many hits and other lines (the newest), default 200",
      "type": "integer",
      "minimum": 1,
-     "maximum": 2000
+     "maximum": 1000
     }
    }
   },
@@ -105,7 +105,7 @@
  {
   "name": "capture_playing",
   "title": "Capture recent playing as a pattern",
-  "description": "Turn the last N seconds of pad hits into a pattern. Saves it locally as .BIN and .mid and returns step notes you can edit, play or write to the unit.",
+  "description": "Turn the last N seconds of pad hits into a pattern. Saves it on the computer as .BIN and .mid and returns it as a step grid. write_pattern and play_pattern take the .BIN as file, which keeps it exact.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -137,6 +137,10 @@
      "type": "number",
      "minimum": 1,
      "maximum": 50
+    },
+    "notes": {
+     "description": "Also list every note, for exact velocities and lengths. Long: the grid has velocities to within 7",
+     "type": "boolean"
     }
    }
   },
@@ -154,7 +158,7 @@
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "properties": {
     "grid": {
-     "description": "Steps as text, one row per pad, 16 per bar, as read_pattern draws them: \"A1 |x... x... x... x...| x4\". x = hit (velocity 110), X = accent (127), o = soft (70), 1-9 = velocity from 14 to 126, - = hold the note before it, . = rest. x4 repeats a row, and shorter rows loop to fill the pattern",
+     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop",
      "type": "string",
      "maxLength": 20000
     },
@@ -168,20 +172,20 @@
         "type": "integer",
         "minimum": 0,
         "maximum": 9007199254740991,
-        "description": "16th-note step from 0 (16 per 4/4 bar)"
+        "description": "16th note, from 0"
        },
        "pad": {
         "type": "string",
-        "description": "Pad label, A1..J16 (bank letter + pad number)"
+        "description": "A1..J16"
        },
        "velocity": {
-        "description": "1-127, default 110",
+        "description": "Default 110",
         "type": "integer",
         "minimum": 1,
         "maximum": 127
        },
        "lengthSteps": {
-        "description": "Gate length in 16th steps, default 1",
+        "description": "Default 1",
         "type": "integer",
         "minimum": 1,
         "maximum": 9007199254740991
@@ -241,7 +245,7 @@
  {
   "name": "project",
   "title": "Project overview",
-  "description": "A project's name, settings, named pads, pattern slots, and any DOOM OS data. Use read_pad for one pad's settings.",
+  "description": "A project's name, settings, pads that have a sound (by name), pattern slots, and any DOOM OS data. Use read_pad for one pad's settings.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -251,6 +255,22 @@
      "type": "integer",
      "minimum": 1,
      "maximum": 16
+    },
+    "bank": {
+     "description": "Only this bank's pads and patterns",
+     "type": "string",
+     "enum": [
+      "A",
+      "B",
+      "C",
+      "D",
+      "E",
+      "F",
+      "G",
+      "H",
+      "I",
+      "J"
+     ]
     }
    }
   },
@@ -262,7 +282,7 @@
  {
   "name": "read_pattern",
   "title": "Read a pattern",
-  "description": "A pattern from the unit as step notes and as a step grid. write_pattern and play_pattern take either.",
+  "description": "A pattern from the unit as a step grid, which write_pattern and play_pattern take. To change one, use write_pattern with startFrom, which keeps the rest exact.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -276,6 +296,10 @@
      "type": "integer",
      "minimum": 1,
      "maximum": 16
+    },
+    "notes": {
+     "description": "Also list every note, for exact velocities and lengths. Long: the grid has velocities to within 7",
+     "type": "boolean"
     }
    },
    "required": [
@@ -290,7 +314,7 @@
  {
   "name": "list_files",
   "title": "List files on the unit",
-  "description": "List a folder on the unit (e.g. ROLAND/SP-404MKII/PROJECT_01) or SD card (e.g. SD:IMPORT), 300 entries at a time. To look for something, use find_files.",
+  "description": "List a folder on the unit (e.g. ROLAND/SP-404MKII/PROJECT_01) or SD card (e.g. SD:IMPORT), 100 entries at a time: folders, and files with their size in bytes. To look for something, use find_files.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -304,6 +328,12 @@
      "type": "integer",
      "minimum": 0,
      "maximum": 9007199254740991
+    },
+    "limit": {
+     "description": "Default 100",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 300
     }
    }
   },
@@ -315,7 +345,7 @@
  {
   "name": "find_files",
   "title": "Search the SD card",
-  "description": "Find sounds and folders on the SD card (or the unit's storage) by words in their path, like \"909 kick\". Give a result's path to load_sample, or a folder's to load_kit. Big cards take a while: search a folder to go faster.",
+  "description": "Find sounds and folders on the SD card (or the unit's storage) by words in their path, like \"909 kick\". Give a result to load_sample, or a folder (it ends in /) to load_kit. Big cards take a while: search a folder to go faster.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -331,10 +361,10 @@
      "type": "string"
     },
     "limit": {
-     "description": "Default 50",
+     "description": "Default 25",
      "type": "integer",
      "minimum": 1,
-     "maximum": 300
+     "maximum": 200
     }
    },
    "required": [
@@ -363,7 +393,7 @@
       "properties": {
        "pad": {
         "type": "string",
-        "description": "Pad label, A1..J16 (bank letter + pad number)"
+        "description": "A1..J16"
        },
        "velocity": {
         "type": "integer",
@@ -402,7 +432,7 @@
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "properties": {
     "grid": {
-     "description": "Steps as text, one row per pad, 16 per bar, as read_pattern draws them: \"A1 |x... x... x... x...| x4\". x = hit (velocity 110), X = accent (127), o = soft (70), 1-9 = velocity from 14 to 126, - = hold the note before it, . = rest. x4 repeats a row, and shorter rows loop to fill the pattern",
+     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop",
      "type": "string",
      "maxLength": 20000
     },
@@ -416,20 +446,20 @@
         "type": "integer",
         "minimum": 0,
         "maximum": 9007199254740991,
-        "description": "16th-note step from 0 (16 per 4/4 bar)"
+        "description": "16th note, from 0"
        },
        "pad": {
         "type": "string",
-        "description": "Pad label, A1..J16 (bank letter + pad number)"
+        "description": "A1..J16"
        },
        "velocity": {
-        "description": "1-127, default 110",
+        "description": "Default 110",
         "type": "integer",
         "minimum": 1,
         "maximum": 127
        },
        "lengthSteps": {
-        "description": "Gate length in 16th steps, default 1",
+        "description": "Default 1",
         "type": "integer",
         "minimum": 1,
         "maximum": 9007199254740991
@@ -628,7 +658,7 @@
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "properties": {
     "grid": {
-     "description": "Steps as text, one row per pad, 16 per bar, as read_pattern draws them: \"A1 |x... x... x... x...| x4\". x = hit (velocity 110), X = accent (127), o = soft (70), 1-9 = velocity from 14 to 126, - = hold the note before it, . = rest. x4 repeats a row, and shorter rows loop to fill the pattern",
+     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop",
      "type": "string",
      "maxLength": 20000
     },
@@ -642,20 +672,20 @@
         "type": "integer",
         "minimum": 0,
         "maximum": 9007199254740991,
-        "description": "16th-note step from 0 (16 per 4/4 bar)"
+        "description": "16th note, from 0"
        },
        "pad": {
         "type": "string",
-        "description": "Pad label, A1..J16 (bank letter + pad number)"
+        "description": "A1..J16"
        },
        "velocity": {
-        "description": "1-127, default 110",
+        "description": "Default 110",
         "type": "integer",
         "minimum": 1,
         "maximum": 127
        },
        "lengthSteps": {
-        "description": "Gate length in 16th steps, default 1",
+        "description": "Default 1",
         "type": "integer",
         "minimum": 1,
         "maximum": 9007199254740991
@@ -731,9 +761,10 @@
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "properties": {
     "limit": {
+     "description": "Default 10",
      "type": "integer",
      "minimum": 1,
-     "maximum": 200
+     "maximum": 100
     }
    }
   },
@@ -745,7 +776,7 @@
  {
   "name": "write_pattern",
   "title": "Write a pattern to the unit",
-  "description": "Write a pattern slot, replacing it, from a grid (the easiest way) or step notes. To change a pattern, set startFrom and give only the rows to replace: the other pads keep their exact timing and velocity. A row of rests clears a pad. Undoable.",
+  "description": "Write a pattern slot, replacing it, from a grid (the easiest way), step notes, or a .BIN file from capture_playing. To change a pattern, set startFrom and give only the rows to replace: the other pads keep their exact timing and velocity. A row of rests clears a pad. Undoable.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -755,7 +786,7 @@
      "description": "Pattern slot A1..J16"
     },
     "grid": {
-     "description": "Steps as text, one row per pad, 16 per bar, as read_pattern draws them: \"A1 |x... x... x... x...| x4\". x = hit (velocity 110), X = accent (127), o = soft (70), 1-9 = velocity from 14 to 126, - = hold the note before it, . = rest. x4 repeats a row, and shorter rows loop to fill the pattern",
+     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop",
      "type": "string",
      "maxLength": 20000
     },
@@ -769,20 +800,20 @@
         "type": "integer",
         "minimum": 0,
         "maximum": 9007199254740991,
-        "description": "16th-note step from 0 (16 per 4/4 bar)"
+        "description": "16th note, from 0"
        },
        "pad": {
         "type": "string",
-        "description": "Pad label, A1..J16 (bank letter + pad number)"
+        "description": "A1..J16"
        },
        "velocity": {
-        "description": "1-127, default 110",
+        "description": "Default 110",
         "type": "integer",
         "minimum": 1,
         "maximum": 127
        },
        "lengthSteps": {
-        "description": "Gate length in 16th steps, default 1",
+        "description": "Default 1",
         "type": "integer",
         "minimum": 1,
         "maximum": 9007199254740991
@@ -805,6 +836,10 @@
      "type": "integer",
      "minimum": 1,
      "maximum": 64
+    },
+    "file": {
+     "description": "Or: a local .BIN pattern file, written exactly as it is",
+     "type": "string"
     },
     "startFrom": {
      "description": "Pattern slot to start from, often the same as slot. Alone, it copies that pattern",
@@ -866,7 +901,7 @@
    "properties": {
     "slot": {
      "type": "string",
-     "description": "Pad label, A1..J16 (bank letter + pad number)"
+     "description": "A1..J16"
     },
     "project": {
      "description": "Project 1-16 (default: the unit's current project)",
@@ -905,7 +940,7 @@
      "type": "array",
      "items": {
       "type": "string",
-      "description": "Pad label, A1..J16 (bank letter + pad number)"
+      "description": "A1..J16"
      },
      "description": "Pattern slots in play order"
     },
@@ -1078,7 +1113,7 @@
    "properties": {
     "pad": {
      "type": "string",
-     "description": "Pad label, A1..J16 (bank letter + pad number)"
+     "description": "A1..J16"
     },
     "project": {
      "description": "Project 1-16 (default: the unit's current project)",
@@ -1092,105 +1127,9 @@
     },
     "synth": {
      "type": "object",
-     "properties": {
-      "seconds": {
-       "type": "number",
-       "minimum": 0.01,
-       "maximum": 60
-      },
-      "layers": {
-       "minItems": 1,
-       "maxItems": 16,
-       "type": "array",
-       "items": {
-        "type": "object",
-        "properties": {
-         "wave": {
-          "type": "string",
-          "enum": [
-           "sine",
-           "triangle",
-           "square",
-           "saw",
-           "noise"
-          ]
-         },
-         "freq": {
-          "description": "Start frequency Hz (default 220)",
-          "type": "number",
-          "minimum": 1,
-          "maximum": 20000
-         },
-         "freqEnd": {
-          "description": "End frequency Hz (exponential sweep)",
-          "type": "number",
-          "minimum": 1,
-          "maximum": 20000
-         },
-         "sweepMs": {
-          "description": "Sweep time (default the whole sound)",
-          "type": "number",
-          "minimum": 1,
-          "maximum": 60000
-         },
-         "gain": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 4
-         },
-         "attackMs": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 10000
-         },
-         "decayMs": {
-          "description": "Exponential decay time constant; omit to sustain",
-          "type": "number",
-          "minimum": 1,
-          "maximum": 60000
-         },
-         "delayMs": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 60000
-         },
-         "lowpassHz": {
-          "type": "number",
-          "minimum": 10,
-          "maximum": 24000
-         },
-         "highpassHz": {
-          "type": "number",
-          "minimum": 10,
-          "maximum": 24000
-         }
-        },
-        "required": [
-         "wave"
-        ]
-       }
-      },
-      "drive": {
-       "description": "Soft-clip drive, default 1",
-       "type": "number",
-       "minimum": 0.1,
-       "maximum": 20
-      },
-      "peakDb": {
-       "description": "Normalise to this peak, default -1 dBFS",
-       "type": "number",
-       "minimum": -40,
-       "maximum": 0
-      },
-      "stereo": {
-       "type": "boolean"
-      }
-     },
-     "required": [
-      "seconds",
-      "layers"
-     ],
-     "description": "Built-in synth: layers of oscillators/noise with pitch sweeps, envelopes and filters (e.g. a kick = sine 160->45 Hz sweep 80 ms, decay 250 ms)"
+     "properties": {},
+     "additionalProperties": {},
+     "description": "As in make_sound: seconds, layers, drive, peakDb, stereo. A layer: wave, freq, freqEnd, sweepMs, gain, attackMs, decayMs, delayMs, lowpassHz, highpassHz; wave is sine, triangle, square, saw, noise"
     },
     "filters": {
      "description": "ffmpeg -af filter chain applied first",
@@ -1210,181 +1149,9 @@
     },
     "settings": {
      "type": "object",
-     "properties": {
-      "name": {
-       "type": "string",
-       "maxLength": 23
-      },
-      "level": {
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 127
-      },
-      "gate": {
-       "type": "boolean"
-      },
-      "loop": {
-       "type": "boolean"
-      },
-      "oneShot": {
-       "description": "Turning it on also turns gate and loop off, as the unit does",
-       "type": "boolean"
-      },
-      "fixedVelocity": {
-       "type": "boolean"
-      },
-      "chromatic": {
-       "type": "string",
-       "enum": [
-        "mono",
-        "legato",
-        "poly"
-       ]
-      },
-      "playMode": {
-       "type": "string",
-       "enum": [
-        "forward",
-        "reverse",
-        "fwd-pingpong",
-        "rev-pingpong"
-       ]
-      },
-      "pitchCoarse": {
-       "description": "Semitones (vinyl off)",
-       "type": "integer",
-       "minimum": -12,
-       "maximum": 12
-      },
-      "pitchFine": {
-       "description": "Cents (vinyl off)",
-       "type": "integer",
-       "minimum": -100,
-       "maximum": 100
-      },
-      "vinyl": {
-       "type": "boolean"
-      },
-      "bpmSync": {
-       "type": "boolean"
-      },
-      "bpm": {
-       "description": "The sample's own tempo",
-       "type": "number",
-       "minimum": 40,
-       "maximum": 200
-      },
-      "timeStretch": {
-       "description": "Percent",
-       "type": "number",
-       "minimum": 50,
-       "maximum": 150
-      },
-      "balance": {
-       "description": "Pan: 13 left, 64 centre, 115 right",
-       "type": "integer",
-       "minimum": 13,
-       "maximum": 115
-      },
-      "muteGroup": {
-       "description": "0 off",
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 10
-      },
-      "padLink": {
-       "description": "0 off",
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 10
-      },
-      "busFx": {
-       "description": "Which bus effect the pad goes through",
-       "type": "string",
-       "enum": [
-        "off",
-        "bus1",
-        "bus2"
-       ]
-      },
-      "roll": {
-       "description": "Roll rate index, 0 off (2 = 1/4)",
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 10
-      },
-      "attack": {
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 127
-      },
-      "hold": {
-       "type": "integer",
-       "minimum": 1,
-       "maximum": 100
-      },
-      "release": {
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 127
-      },
-      "groove": {
-       "type": "string",
-       "enum": [
-        "off",
-        "8beat <",
-        "8beat <<",
-        "8beat >",
-        "8beat >>",
-        "16beat <",
-        "16beat <<",
-        "16beat >",
-        "16beat >>"
-       ]
-      },
-      "rate": {
-       "type": "integer",
-       "minimum": -7,
-       "maximum": 7
-      },
-      "humanize": {
-       "type": "string",
-       "enum": [
-        "off",
-        "low",
-        "med",
-        "high"
-       ]
-      },
-      "start": {
-       "description": "Start point, in sample frames (48 kHz)",
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 9007199254740991
-      },
-      "end": {
-       "description": "End point, in frames",
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 9007199254740991
-      },
-      "loopTop": {
-       "description": "Loop start, in frames",
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 9007199254740991
-      },
-      "chops": {
-       "description": "Chop points in frames (replaces all 16)",
-       "maxItems": 16,
-       "type": "array",
-       "items": {
-        "type": "integer",
-        "minimum": 0,
-        "maximum": 9007199254740991
-       }
-      }
-     }
+     "properties": {},
+     "additionalProperties": {},
+     "description": "As in set_pad: name, level, gate, loop, oneShot, fixedVelocity, chromatic, playMode, pitchCoarse, pitchFine, vinyl, bpmSync, bpm, timeStretch, balance, muteGroup, padLink, busFx, roll, attack, hold, release, groove, rate, humanize, start, end, loopTop, chops"
     }
    },
    "required": [
@@ -1420,112 +1187,16 @@
       "properties": {
        "pad": {
         "type": "string",
-        "description": "Pad label, A1..J16 (bank letter + pad number)"
+        "description": "A1..J16"
        },
        "file": {
         "type": "string"
        },
        "synth": {
         "type": "object",
-        "properties": {
-         "seconds": {
-          "type": "number",
-          "minimum": 0.01,
-          "maximum": 60
-         },
-         "layers": {
-          "minItems": 1,
-          "maxItems": 16,
-          "type": "array",
-          "items": {
-           "type": "object",
-           "properties": {
-            "wave": {
-             "type": "string",
-             "enum": [
-              "sine",
-              "triangle",
-              "square",
-              "saw",
-              "noise"
-             ]
-            },
-            "freq": {
-             "description": "Start frequency Hz (default 220)",
-             "type": "number",
-             "minimum": 1,
-             "maximum": 20000
-            },
-            "freqEnd": {
-             "description": "End frequency Hz (exponential sweep)",
-             "type": "number",
-             "minimum": 1,
-             "maximum": 20000
-            },
-            "sweepMs": {
-             "description": "Sweep time (default the whole sound)",
-             "type": "number",
-             "minimum": 1,
-             "maximum": 60000
-            },
-            "gain": {
-             "type": "number",
-             "minimum": 0,
-             "maximum": 4
-            },
-            "attackMs": {
-             "type": "number",
-             "minimum": 0,
-             "maximum": 10000
-            },
-            "decayMs": {
-             "description": "Exponential decay time constant; omit to sustain",
-             "type": "number",
-             "minimum": 1,
-             "maximum": 60000
-            },
-            "delayMs": {
-             "type": "number",
-             "minimum": 0,
-             "maximum": 60000
-            },
-            "lowpassHz": {
-             "type": "number",
-             "minimum": 10,
-             "maximum": 24000
-            },
-            "highpassHz": {
-             "type": "number",
-             "minimum": 10,
-             "maximum": 24000
-            }
-           },
-           "required": [
-            "wave"
-           ]
-          }
-         },
-         "drive": {
-          "description": "Soft-clip drive, default 1",
-          "type": "number",
-          "minimum": 0.1,
-          "maximum": 20
-         },
-         "peakDb": {
-          "description": "Normalise to this peak, default -1 dBFS",
-          "type": "number",
-          "minimum": -40,
-          "maximum": 0
-         },
-         "stereo": {
-          "type": "boolean"
-         }
-        },
-        "required": [
-         "seconds",
-         "layers"
-        ],
-        "description": "Built-in synth: layers of oscillators/noise with pitch sweeps, envelopes and filters (e.g. a kick = sine 160->45 Hz sweep 80 ms, decay 250 ms)"
+        "properties": {},
+        "additionalProperties": {},
+        "description": "As in make_sound: seconds, layers, drive, peakDb, stereo. A layer: wave, freq, freqEnd, sweepMs, gain, attackMs, decayMs, delayMs, lowpassHz, highpassHz; wave is sine, triangle, square, saw, noise"
        },
        "name": {
         "type": "string",
@@ -1551,152 +1222,10 @@
      "type": "string"
     },
     "settings": {
-     "description": "Settings for every pad",
      "type": "object",
-     "properties": {
-      "level": {
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 127
-      },
-      "gate": {
-       "type": "boolean"
-      },
-      "loop": {
-       "type": "boolean"
-      },
-      "oneShot": {
-       "description": "Turning it on also turns gate and loop off, as the unit does",
-       "type": "boolean"
-      },
-      "fixedVelocity": {
-       "type": "boolean"
-      },
-      "chromatic": {
-       "type": "string",
-       "enum": [
-        "mono",
-        "legato",
-        "poly"
-       ]
-      },
-      "playMode": {
-       "type": "string",
-       "enum": [
-        "forward",
-        "reverse",
-        "fwd-pingpong",
-        "rev-pingpong"
-       ]
-      },
-      "pitchCoarse": {
-       "description": "Semitones (vinyl off)",
-       "type": "integer",
-       "minimum": -12,
-       "maximum": 12
-      },
-      "pitchFine": {
-       "description": "Cents (vinyl off)",
-       "type": "integer",
-       "minimum": -100,
-       "maximum": 100
-      },
-      "vinyl": {
-       "type": "boolean"
-      },
-      "bpmSync": {
-       "type": "boolean"
-      },
-      "bpm": {
-       "description": "The sample's own tempo",
-       "type": "number",
-       "minimum": 40,
-       "maximum": 200
-      },
-      "timeStretch": {
-       "description": "Percent",
-       "type": "number",
-       "minimum": 50,
-       "maximum": 150
-      },
-      "balance": {
-       "description": "Pan: 13 left, 64 centre, 115 right",
-       "type": "integer",
-       "minimum": 13,
-       "maximum": 115
-      },
-      "muteGroup": {
-       "description": "0 off",
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 10
-      },
-      "padLink": {
-       "description": "0 off",
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 10
-      },
-      "busFx": {
-       "description": "Which bus effect the pad goes through",
-       "type": "string",
-       "enum": [
-        "off",
-        "bus1",
-        "bus2"
-       ]
-      },
-      "roll": {
-       "description": "Roll rate index, 0 off (2 = 1/4)",
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 10
-      },
-      "attack": {
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 127
-      },
-      "hold": {
-       "type": "integer",
-       "minimum": 1,
-       "maximum": 100
-      },
-      "release": {
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 127
-      },
-      "groove": {
-       "type": "string",
-       "enum": [
-        "off",
-        "8beat <",
-        "8beat <<",
-        "8beat >",
-        "8beat >>",
-        "16beat <",
-        "16beat <<",
-        "16beat >",
-        "16beat >>"
-       ]
-      },
-      "rate": {
-       "type": "integer",
-       "minimum": -7,
-       "maximum": 7
-      },
-      "humanize": {
-       "type": "string",
-       "enum": [
-        "off",
-        "low",
-        "med",
-        "high"
-       ]
-      }
-     },
-     "additionalProperties": false
+     "properties": {},
+     "additionalProperties": {},
+     "description": "Settings for every pad, as in set_pad. Not name, start, end, loopTop or chops"
     }
    }
   },
@@ -1717,7 +1246,7 @@
    "properties": {
     "pad": {
      "type": "string",
-     "description": "Pad label, A1..J16 (bank letter + pad number)"
+     "description": "A1..J16"
     },
     "project": {
      "description": "Project 1-16 (default: the unit's current project)",
@@ -1742,14 +1271,14 @@
  {
   "name": "analyze_sample",
   "title": "Measure a sample",
-  "description": "Measure a pad's sample (or a local audio file): length, peak and RMS level, silence at the ends, transients (in frames and ms), and a tempo guess for loops. Reads only.",
+  "description": "Measure a pad's sample (or a local audio file): length, peak and RMS level, silence at the ends, the first 32 transients (as [frame, peak dB]; 48000 frames a second), and a tempo guess for loops. Reads only.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "properties": {
     "pad": {
      "type": "string",
-     "description": "Pad label, A1..J16 (bank letter + pad number)"
+     "description": "A1..J16"
     },
     "project": {
      "description": "Project 1-16 (default: the unit's current project)",
@@ -1778,7 +1307,7 @@
    "properties": {
     "pad": {
      "type": "string",
-     "description": "Pad label, A1..J16 (bank letter + pad number)"
+     "description": "A1..J16"
     },
     "slices": {
      "type": "integer",
@@ -1823,7 +1352,7 @@
    "properties": {
     "pad": {
      "type": "string",
-     "description": "Pad label, A1..J16 (bank letter + pad number)"
+     "description": "A1..J16"
     },
     "project": {
      "description": "Project 1-16 (default: the unit's current project)",
@@ -1851,7 +1380,7 @@
    "properties": {
     "pad": {
      "type": "string",
-     "description": "Pad label, A1..J16 (bank letter + pad number)"
+     "description": "A1..J16"
     },
     "project": {
      "description": "Project 1-16 (default: the unit's current project)",
@@ -2060,7 +1589,7 @@
    "properties": {
     "pad": {
      "type": "string",
-     "description": "Pad label, A1..J16 (bank letter + pad number)"
+     "description": "A1..J16"
     },
     "action": {
      "type": "string",
@@ -2100,11 +1629,11 @@
    "properties": {
     "from": {
      "type": "string",
-     "description": "Pad label, A1..J16 (bank letter + pad number)"
+     "description": "A1..J16"
     },
     "to": {
      "type": "string",
-     "description": "Pad label, A1..J16 (bank letter + pad number)"
+     "description": "A1..J16"
     },
     "mode": {
      "description": "Default exchange",
@@ -2143,7 +1672,7 @@
    "properties": {
     "pad": {
      "type": "string",
-     "description": "Pad label, A1..J16 (bank letter + pad number)"
+     "description": "A1..J16"
     },
     "ms": {
      "description": "How long to hold it, default 800",
@@ -2250,7 +1779,7 @@
  {
   "name": "list_effects",
   "title": "List effects",
-  "description": "The effects each target (bus1-4, input) can run, by name and number, with what CTRL 1-3 do on each.",
+  "description": "The effects each target (bus1-4, input) can run, by name and number, and for one target also what CTRL 1-3 do on each. set_effect takes the names.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2410,7 +1939,7 @@
  {
   "name": "read_file",
   "title": "Download a file from the unit",
-  "description": "Copy a file from the unit to the computer. Small text files are also shown.",
+  "description": "Copy a file from the unit to the computer. The start of a text file is also shown.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2422,6 +1951,12 @@
     "saveAs": {
      "description": "Local path (default the sounds/downloads folder)",
      "type": "string"
+    },
+    "show": {
+     "description": "Show at most this many characters of a text file, default 2000",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 15000
     }
    },
    "required": [
@@ -2516,14 +2051,15 @@
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "properties": {
     "limit": {
+     "description": "Default 10",
      "type": "integer",
      "minimum": 1,
-     "maximum": 200
+     "maximum": 100
     },
     "id": {
      "type": "integer",
      "minimum": 1,
-     "maximum": 9007199254740991
+     "maximum": 1000000000
     }
    }
   },
