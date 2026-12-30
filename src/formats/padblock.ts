@@ -105,6 +105,9 @@ export function blockName(b: PadBlock): string {
   return new TextDecoder("latin1").decode(b.body.slice(NAME_AT, NAME_AT + NAME_LEN)).replace(/\0.*$/s, "").trimEnd();
 }
 
+/** The name as it's stored, all 24 bytes. */
+export const rawName = (b: PadBlock): Uint8Array => b.body.slice(NAME_AT, NAME_AT + NAME_LEN);
+
 export function setName(b: PadBlock, name: string): void {
   const n = new Uint8Array(NAME_LEN).fill(0x20);
   n.set(new TextEncoder().encode(name.slice(0, NAME_LEN - 1)).slice(0, NAME_LEN - 1));

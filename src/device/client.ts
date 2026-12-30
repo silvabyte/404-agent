@@ -13,7 +13,7 @@ import {
   setParam, setProjectName, STATUS_POLL, truncatePad, type DeviceStatus,
 } from "../protocol/control";
 import { CHUNK, OpenFlags, parseDirEntry, parseReply, parseStat, req, WRITE_BATCH, type DirEntry, type Reply, type Stat } from "../protocol/fileapi";
-import { encodeBlock, IMPORT_BLOCK_LEN, parseBlock, type PadBlock, type SetParam } from "../formats/padblock";
+import { encodeBlock, IMPORT_BLOCK_LEN, parseBlock, sampleBytes, type PadBlock, type SetParam } from "../formats/padblock";
 import { parseSettingsReply, type ProjectSettings } from "../formats/project";
 import { assertWritable } from "./safety";
 import type { Transport } from "./transport";
@@ -48,6 +48,8 @@ export interface ClientOptions {
   timeoutMs?: number;
   /** Wait this long after the last message before closing the port (closing mid-session can freeze the unit). */
   closeDelayMs?: number;
+  /** How long to wait for a project's samples after the unit has switched to it, if it doesn't say when it's done. */
+  loadMs?: number;
   /** After an edit, wait this long for an unsolicited device error (failed edits are still acknowledged). */
   settleMs?: number;
 }
@@ -85,8 +87,18 @@ export class Sp404Client {
   /** In another project for a moment, for a change or a look of ours. Not the person's doing. */
   away = false;
   last: DeviceStatus | undefined;
+  /** Until when the unit may be loading the project it just switched to. */
+  private loadingUntil = 0;
+  /** The project it last said it has loaded, since the last switch. An empty one can be done before a status shows the switch. */
+  private loaded: number | null = null;
   /** Why the link broke, if it did. Nothing sent after that arrives: open a new one. */
   lost: string | undefined;
+
+  /**
+   * The unit says it's in a project about a second before that project's pads are there. Until then they read as empty,
+   * and a sample put on one is lost.
+   */
+  get loading(): boolean { return Date.now() < this.loadingUntil; }
 
   private constructor(private transport: Transport, private opts: Required<ClientOptions>, private poll: FiberHandle.FiberHandle<void, DeviceError>) {
     transport.onData((b) => this.onBytes(b));
@@ -100,7 +112,7 @@ export class Sp404Client {
       let made: Sp404Client | undefined;
       yield* Effect.addFinalizer(() => Effect.suspend(() => made?.settle() ?? Effect.void));
       const poll = yield* FiberHandle.make<void, DeviceError>();
-      return (made = new Sp404Client(transport, { pollMs: opts.pollMs ?? 500, timeoutMs: opts.timeoutMs ?? 4000, closeDelayMs: opts.closeDelayMs ?? 3000, settleMs: opts.settleMs ?? 150 }, poll));
+      return (made = new Sp404Client(transport, { pollMs: opts.pollMs ?? 500, timeoutMs: opts.timeoutMs ?? 4000, closeDelayMs: opts.closeDelayMs ?? 3000, settleMs: opts.settleMs ?? 150, loadMs: opts.loadMs ?? 6000 }, poll));
     });
   }
 
@@ -215,7 +227,11 @@ export class Sp404Client {
         try { s = parseSettingsReply(m.payload); } catch {}
         if (s) for (const l of this.settingsListeners) l(s);
       }
-      if (m.payload[0] === 0x1a) for (const l of this.reloadListeners) l();
+      if (m.payload[0] === 0x1a) {
+        // A bare 1A 00 only acknowledges a project switch. This is the end of one, or of an edit to a sample.
+        if (m.payload.length >= 5) { this.loadingUntil = 0; this.loaded = m.payload[1]!; }
+        for (const l of this.reloadListeners) l();
+      }
       const w = this.controlWaiters.findIndex((x) => x.match(m.payload));
       if (w >= 0) {
         const [waiter] = this.controlWaiters.splice(w, 1);
@@ -225,6 +241,10 @@ export class Sp404Client {
       const s = parseStatus(m.payload);
       if (s) {
         const hit = detectHit(this.last, s);
+        if (this.last && this.last.project !== s.project) {
+          this.loadingUntil = this.loaded === s.project ? 0 : Date.now() + this.opts.loadMs;
+          this.loaded = null;
+        }
         this.last = s;
         for (const l of this.statusListeners) l(s);
         for (const w of this.statusWaiters.splice(0)) Deferred.doneUnsafe(w, Effect.succeed(s));
@@ -403,19 +423,25 @@ export class Sp404Client {
     if (!(yield* this.stat(parent))) yield* this.mkdir(parent);
   });
 
-  /** Select a project (1-16) and wait for the unit to report it. */
+  /** Select a project (1-16) and wait until the unit has loaded it. */
   selectProject(project1: number): Effect.Effect<void, DeviceError> {
     return this.place.withPermit(this.select(project1));
   }
 
   private select = Effect.fnUntraced(function* (this: Sp404Client, project1: number): Effect.fn.Return<void, DeviceError> {
-    yield* this.sendControl(selectProject(project1 - 1));
-    const deadline = Date.now() + this.opts.timeoutMs;
-    while (Date.now() < deadline) {
-      yield* Effect.sleep(150);
-      if ((yield* this.status()).project === project1 - 1) return;
+    const there = Effect.map(this.status(), (s) => s.project === project1 - 1);
+    if (!(yield* there)) {
+      yield* this.sendControl(selectProject(project1 - 1));
+      const deadline = Date.now() + this.opts.timeoutMs;
+      do {
+        if (Date.now() >= deadline) return yield* fail(`unit did not switch to project ${project1}`);
+        yield* Effect.sleep(150);
+      } while (!(yield* there));
     }
-    return yield* fail(`unit did not switch to project ${project1}`);
+    while (this.loading) {
+      yield* Effect.sleep(150);
+      if (!(yield* there)) return yield* fail(`the unit left project ${project1} while it was loading`);
+    }
   });
 
   /** Run `use` with the project and bank (0-based) the unit is in. Nothing here switches projects meanwhile. */
@@ -556,7 +582,9 @@ export class Sp404Client {
       yield* this.tell([...(yield* attempt(() => encodeBlock(block, IMPORT_BLOCK_LEN)))]);
       yield* this.control("commit pad", commitPad(pad), (r) => r[0] === 0x1f && u16(r, 1) === pad);
     });
-    return Effect.andThen(assertWritable(smpPath), this.edit(`load a sample onto pad ${pad}`, Effect.andThen(this.bracket(0xa0, load), Effect.suspend(() => this.readPad(pad)))));
+    const check = Effect.flatMap(Effect.suspend(() => this.readPad(pad)), (after) => (sampleBytes(after) === smp.length ? Effect.succeed(after)
+      : fail(`the unit took the sample for pad ${pad} but didn't keep it. Try again`)));
+    return Effect.andThen(assertWritable(smpPath), this.edit(`load a sample onto pad ${pad}`, Effect.andThen(this.bracket(0xa0, load), check)));
   }
 }
 

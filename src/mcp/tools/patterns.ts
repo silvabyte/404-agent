@@ -8,7 +8,7 @@ import { attempt } from "../../errors";
 import { compose } from "../../formats/compose";
 import { info, notes as notesIn } from "../../formats/pattern";
 import { snapshotProject } from "../../projects/snapshot";
-import { drawPattern, readPattern } from "../playing";
+import { drawPattern, readPattern, rootsFor } from "../playing";
 import { Bars, CHANGES, Grid, padIndex, PadLabel, PLAYS, Project, READS, StepNote } from "../schemas";
 import { ok, type Kit } from "../tool";
 
@@ -22,7 +22,8 @@ export function patternTools(kit: Kit) {
     inputSchema: z.object({ grid: Grid, notes: z.array(StepNote).optional().describe("Or: a list of notes"), bars: Bars.optional().describe("Required with notes"), name: z.string().min(1).max(64), bpm: z.number().min(30).max(300).optional() }),
     annotations: READS,
   }, function* ({ grid, notes, bars, name, bpm }) {
-    const { pattern, dropped } = yield* attempt(() => compose({ grid, notes, bars }));
+    const roots = yield* rootsFor(session, grid);
+    const { pattern, dropped } = yield* attempt(() => compose({ grid, notes, bars, roots }));
     const tempo = bpm ?? (yield* Effect.orElseSucceed(session.view.tempoNow(), () => null))?.bpm ?? 90;
     return ok({ files: yield* session.savePattern(pattern, tempo, name), droppedNotes: dropped }, yield* drawPattern(session, pattern));
   });
@@ -54,7 +55,8 @@ export function patternTools(kit: Kit) {
     title: "Write a pattern to the unit",
     description:
       "Write a pattern slot, replacing it, from a grid (the easiest way) or step notes. " +
-      "To change a pattern, set startFrom and give only the rows to replace: the other pads keep their exact timing and velocity. A row of rests clears a pad. Undoable.",
+      "To change a pattern, set startFrom and give only the rows to replace: the other pads keep their exact timing and velocity. A row of rests clears a pad. " +
+      "Basslines, melodies and chords: give a pad a row per pitch, like B1 @Eb2 |x--. ....| (instruments) or B1 @+3 |...| (any pad). Undoable.",
     inputSchema: z.object({
       slot: PadLabel.describe("Pattern slot A1..J16"),
       grid: Grid,
@@ -70,7 +72,8 @@ export function patternTools(kit: Kit) {
     yield* session.ensure();
     const proj = yield* kit.project(project);
     const from = startFrom === undefined ? undefined : yield* readPattern(yield* session.requireClient(), proj, startFrom);
-    const { pattern, dropped } = yield* attempt(() => compose({ ...what, from }));
+    const roots = yield* rootsFor(session, what.grid, proj);
+    const { pattern, dropped } = yield* attempt(() => compose({ ...what, from, roots }));
     const r = yield* session.writePattern(proj, yield* padIndex(slot), pattern);
     return ok({
       wrote: r.path, project: proj, slot: slot.toUpperCase(), bars: info(pattern).bars, noteCount: notesIn(pattern).length, droppedNotes: dropped, ...changed(r.change),

@@ -130,7 +130,7 @@ export class UnitView {
       this.epoch++;
       if (k.kind === "project") this.settingsSeen = this.settingsUnsettled = null;
       else {
-        const pad = k.kind === "pad" ? k.pad : k.smpPad;
+        const pad = k.kind === "file" ? k.smpPad : k.pad;
         if (pad !== null) this.forgetPad(pad);
         // Another file of the project, like PADCONF.BIN: that can be anything, except for patterns.
         else if (k.kind === "file" && !/\/PTN\//i.test(k.path)) {
@@ -149,8 +149,8 @@ export class UnitView {
     this.due.add(pad);
   }
 
-  /** Whether what's read now could be halfway a change of our own. */
-  private get unsteady(): boolean { return this.host.changing() || !!this.host.client()?.away; }
+  /** Whether what's read now could be halfway a change of our own, or a project that's still loading. */
+  private get unsteady(): boolean { const c = this.host.client(); return this.host.changing() || !!c?.away || !!c?.loading; }
 
   /** Takes in pads read now. What's read across a change of our own is dropped. */
   private reader(project1: number): (b: PadBlock) => void {
