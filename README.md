@@ -20,9 +20,9 @@ Website: [404agent.dev](https://404agent.dev)
    ```sh
    curl -fsSL https://404agent.dev/install.sh | sh
    ```
-2. **Let your user open the 404's serial port** (one time, then log out and back in):
+2. **Let your user open the 404's USB port.** It asks for your password, once. You don't have to log out or restart.
    ```sh
-   sudo usermod -aG uucp $USER     # Debian, Ubuntu: dialout
+   404-agent access
    ```
 3. **Plug the 404 straight into the computer** with USB-C. Don't use a hub. Then power it on.
 4. **On the 404, turn on pad notes:** `UTILITY > SYSTEM > MIDI > PAD Note Out: ON`.
@@ -57,7 +57,19 @@ claude mcp add --transport http -s user sp404 https://mcp.404agent.dev/mcp
 
 Sign in with `/mcp` and press Connect. Ask for something, and it gives you the one command that links your 404.
 
-All your agents share the same 404 and the same undo history.
+All your agents share the same 404.
+
+## More than one computer
+
+Move the 404 between computers and your agents follow it. Set up each computer once:
+
+1. On a computer that's already set up, get a code: `404-agent account code`
+2. On the other one, install 404-agent and run `404-agent link CODE`
+
+From then on, plug the 404 into either one. Agents on both reach it wherever it is, also the ones you left open. If the two computers had an account each, the code makes them one, and agents on both keep working.
+
+- **Agents that start 404-agent themselves** (`404-agent mcp`) follow the 404 too once their computer is linked. Restart them after linking, or reconnect with `/mcp` in Claude Code. To keep one on its own computer's USB, set it up with `--local`.
+- **Files and undo stay on the computer.** File paths are those of the computer the 404 is plugged into. Each computer can undo the changes made while the 404 was plugged into it. Your agent is told when the 404 has moved.
 
 ## Your account
 
@@ -65,7 +77,7 @@ There's no sign-up. Your account is made the first time you connect. It has no n
 
 ```sh
 404-agent account                 # your agents and computers
-404-agent account code            # a code to connect from somewhere else (works once, 15 minutes)
+404-agent account code            # a code for another computer or app (works once, 15 minutes)
 404-agent account remove NAME     # disconnect an agent or computer
 404-agent account delete          # delete the account
 404-agent unlink                  # stop linking this computer
@@ -150,23 +162,16 @@ Use `--firmware doomos`. Pad hits, playback, reading and snapshots work the same
 |---|---|
 | `doctor` finds no serial port | Plug in without a hub and power the unit on. |
 | You unplugged the 404 or turned it off | Plug it back in and turn it on. 404-agent reconnects within a few seconds. If a change was cut short, undo takes it back. |
-| Permission denied on `/dev/ttyACM*` | `sudo usermod -aG uucp $USER`, then log in again. |
-| The port keeps disappearing | ModemManager is probing it. Stop it: `sudo systemctl disable --now ModemManager`. |
-| No MIDI device | Check `amidi -l` lists the SP-404MKII. Over SSH, run `sudo usermod -aG audio $USER`. |
+| Permission denied on `/dev/ttyACM*` or `/dev/snd/midi*` | `404-agent access`. To see what it runs as root: `404-agent access --print`. |
+| The port keeps disappearing | ModemManager is probing it. `404-agent access` tells it not to. |
+| No MIDI device | Check `amidi -l` lists the SP-404MKII. |
 | MIDI port `EBUSY` | Close the other program using it (a DAW in raw MIDI mode, `amidi --dump`, `a2jmidid`). |
 | No velocity on pad hits | Turn on PAD Note Out (step 4). |
 | Your 404 uses MIDI Mode B | Add `--midi-mode B`. |
 | Loading mp3/flac fails | `sudo pacman -S ffmpeg`. |
+| Your agent says no linked computer has the 404 | Plug it into a linked one, or [link the computer it's in](#more-than-one-computer). |
 | Your agent says the computer is offline | Turn it on, then run `404-agent link` on it. |
 | Something still doesn't work | `journalctl --user -u 404-agent -n 50` shows what the link is doing. |
-
-Prefer a udev rule over the `uucp` group? This one gives the logged-in user access and adds `/dev/sp404`:
-
-```sh
-echo 'SUBSYSTEM=="tty", ATTRS{idVendor}=="0582", ATTRS{idProduct}=="02e7", TAG+="uaccess", SYMLINK+="sp404"' \
-  | sudo tee /etc/udev/rules.d/70-sp404mkii.rules
-sudo udevadm control --reload && sudo udevadm trigger
-```
 
 ## Command line
 
@@ -174,6 +179,7 @@ To update, run the install command again.
 
 ```sh
 404-agent doctor              # find the unit and check access
+404-agent access              # let your user open the unit
 404-agent setup opencode      # connect an agent (claude, opencode, app, json)
 404-agent link                # link this computer's 404 again
 404-agent account             # your agents and computers
@@ -217,11 +223,11 @@ bun scripts/catalogue.ts                 # after changing a tool: update the ser
 src/errors.ts   everything that can go wrong, as typed errors
 src/mcp/        MCP tools (one file per group in tools/), the sp404://guide resource, starter prompts, in-process client for `call`
 src/server/     the hosted server: accounts, sign-in, relay, usage. Runs on Cloudflare or with `404-agent serve`
-src/link/       this computer's side: its account, the link to the server, the background service
+src/link/       this computer's side: its account, the link to the server, the background service, agents that follow the 404
 src/live/       the live session: serial + MIDI link, events, playback
 src/analysis/   timing, swing and dynamics; practice drills; sample transients and tempo
 src/protocol/   the unit's serial protocol
-src/device/     unit client, serial transport, firmware write guard, fake unit for the tests
+src/device/     unit client, serial transport, access to the port (udev), firmware write guard, fake unit for the tests
 src/history/    git-backed undo and redo
 src/audio/      WAV/SMP conversion, ffmpeg, built-in synth
 src/formats/    patterns, pads, project settings and other file formats

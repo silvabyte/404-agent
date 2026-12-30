@@ -9,6 +9,13 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+- Move the 404 between computers and your agents follow it. Link each computer once: `404-agent account code` on one, `404-agent link CODE` on the other.
+- Agents that start `404-agent mcp` themselves follow it too, once you run `404-agent link` on their computer. With `--local` they stay on that computer's own USB, and `setup --local` now adds that.
+- Setup needs no logout or restart any more. `404-agent access` lets your user open the 404 at once, also over SSH. It asks for your password once, and setup runs it for you. It also keeps ModemManager off the port.
+- The background link waits for the network after a restart instead of failing first, and links again sooner after the computer wakes up.
+- A computer that was taken off its account no longer makes itself a new one at the next login.
+- `doctor` no longer ends with `EBADF: bad file descriptor, close` (fixed in 0.5.4, and tested from now on). It also uses the port set with `--port`.
+
 ## 0.5.4 (2026-12-30)
 
 - The tool and the server are rewritten with Effect. Tools, commands and addresses work as before.

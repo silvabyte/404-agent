@@ -1,0 +1,178 @@
+/** The 404 moves between computers. Each computer here is a home folder, and runs the real commands as programs of their own. */
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Account } from "../src/server/account";
+import { serve } from "../src/server/host";
+import type { FromComputer } from "../src/server/protocol";
+import type { LinkSocket } from "../src/server/store";
+import { onClock } from "./clock";
+import { PluggedUnit } from "./plugged";
+import { open } from "./run";
+import { until } from "./wait";
+
+setDefaultTimeout(60_000);
+const CLI = join(import.meta.dir, "..", "src", "cli.ts");
+const tmp = mkdtempSync(join(tmpdir(), "404-agent-follow-"));
+const cleanup: Array<() => unknown> = [];
+afterAll(async () => { for (const c of cleanup.reverse()) await c(); });
+
+/** A server that can go away and come back at the same address, like a network that isn't up yet. */
+async function network() {
+  const dir = mkdtempSync(join(tmp, "server-"));
+  let port = 0, stop: (() => Promise<void>) | null = null;
+  const down = async () => { await stop?.(); stop = null; };
+  const up = async () => {
+    const s = await open(serve({ port, hostname: "127.0.0.1", dir, version: "test", statsKey: "x" }));
+    port = Number(new URL(s.value.url).port);
+    stop = s.close;
+  };
+  await up();
+  cleanup.push(down);
+  return { up, down, url: `http://127.0.0.1:${port}` };
+}
+
+function computer(server: string) {
+  const env = { ...(process.env as Record<string, string>), SP404_AGENT_HOME: mkdtempSync(join(tmp, "pc-")), SP404_SERVER: server };
+  const cli = async (...args: string[]) => {
+    const p = Bun.spawn(["bun", CLI, ...args], { env, stdout: "pipe", stderr: "pipe" });
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return { out, err, code };
+  };
+  return {
+    cli,
+    /** The background service, with a 404 plugged in. */
+    link() {
+      const p = Bun.spawn(["bun", CLI, "link", "--foreground", "--fake"], { env, stdout: "ignore", stderr: "pipe" });
+      let log = "";
+      void (async () => { for await (const b of p.stderr) log += new TextDecoder().decode(b); })();
+      const stop = async () => { p.kill(); await p.exited; };
+      cleanup.push(stop);
+      return { stop, says: (text: string) => until(() => log.includes(text), () => `"${text}", got: ${log}`), running: () => p.exitCode === null };
+    },
+    /** An agent that starts `404-agent mcp` itself, with no 404 on this computer. */
+    async agent() {
+      const client = new Client({ name: "left-open", version: "1" });
+      await client.connect(new StdioClientTransport({ command: "bun", args: [CLI, "mcp"], env, stderr: "ignore" }));
+      cleanup.push(() => client.close());
+      const call = async (name: string, args: Record<string, unknown> = {}) => {
+        const r = (await client.callTool({ name, arguments: args })) as { content: Array<{ text: string }>; isError?: boolean };
+        return { first: r.content[0]!.text, text: r.content.map((c) => c.text).join("\n"), isError: !!r.isError };
+      };
+      return { client, call };
+    },
+  };
+}
+
+test("an agent left open at home plays the 404 on the road, and again once it's back home", async () => {
+  const net = await network(), home = computer(net.url), laptop = computer(net.url);
+  // The laptop was set up first, with an account of its own. One code puts the two together.
+  expect((await laptop.cli("link", "--fake")).out).toContain("Made your account");
+  const code = (await laptop.cli("account", "code")).out.split("\n")[0]!;
+  expect((await home.cli("link", code, "--fake")).out).toContain("Linked");
+  const onTheRoad = laptop.link();
+  await onTheRoad.says("linked to");
+
+  const agent = await home.agent();
+  expect((await agent.client.listTools()).tools.length).toBeGreaterThan(35);
+  expect(JSON.parse((await agent.call("status")).first).project.name).toBe("DEMO BEAT");
+  expect((await agent.call("set_pad", { pad: "A1", settings: { level: 40 } })).isError).toBe(false);
+
+  // Back home. Nothing is restarted or set up again, and the agent hears that it's on another computer.
+  const atHome = home.link();
+  await atHome.says("linked to");
+  await onTheRoad.stop();
+  const moved = await agent.call("read_pad", { pad: "A1" });
+  expect(JSON.parse(moved.first).level).toBe(127); // The other simulated 404: this one wasn't changed.
+  expect(moved.text).toContain("now plugged into another computer");
+  expect((await agent.call("status")).text).not.toContain("now plugged into another computer");
+
+  // Unlinked, an agent started here is back to this computer's own USB.
+  await atHome.stop();
+  await home.cli("unlink");
+  expect((await (await home.agent()).call("read_pad", { pad: "A1" })).text).not.toContain("offline");
+});
+
+test("started before the network is up, the link and an agent wait for it instead of failing", async () => {
+  const net = await network(), known = computer(net.url), fresh = computer(net.url);
+  await known.cli("link", "--fake");
+  await net.down();
+  const links = [known.link(), fresh.link()];
+  await links[0]!.says("trying again");
+  await links[1]!.says("trying again");
+  const agent = await known.agent();
+  const early = await agent.call("status");
+  expect(early.isError).toBe(true);
+  expect(early.text).toContain("Can't reach the 404 through");
+  await net.up();
+  for (const l of links) { await l.says("linked to"); expect(l.running()).toBe(true); }
+  expect(JSON.parse((await agent.call("status")).first).project.name).toBe("DEMO BEAT");
+});
+
+test("a computer that was taken off its account stops, and doesn't make itself a new one", async () => {
+  const net = await network(), a = computer(net.url), b = computer(net.url);
+  await a.cli("link", "--fake");
+  await b.cli("link", (await a.cli("account", "code")).out.split("\n")[0]!, "--fake");
+  const id = /computer .* (\S+) +offline \(this one\)/;
+  expect((await b.cli("account")).out).toMatch(id);
+  await b.cli("account", "remove", /computer +(\S+)/.exec((await b.cli("account")).out)![1]!);
+  const link = b.link();
+  await link.says("no longer on the account");
+  await until(() => !link.running());
+  expect((await b.cli("account")).err).toContain("no longer works");
+});
+
+describe("which computer has the 404", () => {
+  /** An account with computers that say what they like. */
+  function account(now: () => number) {
+    const db = new Database(":memory:"), sockets: LinkSocket[] = [];
+    const account = new Account({ all: (q, ...p) => db.query(q).all(...p) as never[] }, () => sockets);
+    account.create("a");
+    const link = (name: string) => {
+      const s: LinkSocket = { state: { keyId: name, name, version: "", unit: { connected: false, firmware: "unknown" }, since: now() }, send() {}, close() {} };
+      sockets.push(s);
+      const say = (type: "hello" | "unit", connected: boolean) => account.message(s, JSON.stringify({ type, protocol: 1, version: "1", unit: { connected, firmware: "stock" } } as FromComputer));
+      say("hello", false);
+      return { plug: () => say("unit", true), unplug: () => say("unit", false), again: () => say("unit", true) };
+    };
+    return { link, has: () => account.computer()?.state.name };
+  }
+
+  test("the last one it was plugged into, even if another went to sleep with it still in", () => onClock(async (clock) => {
+    const { link, has } = account(clock.now);
+    const home = link("home");
+    await clock.pass(1000);
+    const laptop = link("laptop");
+    await clock.pass(1000);
+    laptop.plug();
+    expect(has()).toBe("laptop");
+    // The laptop is shut and says nothing more.
+    await clock.pass(1000);
+    home.plug();
+    expect(has()).toBe("home");
+    // The same news twice doesn't count as plugging it in.
+    await clock.pass(1000);
+    laptop.again();
+    expect(has()).toBe("home");
+    home.unplug();
+    expect(has()).toBe("laptop");
+  }));
+});
+
+test("doctor on a real port ends without an error", async () => {
+  const ran = await Promise.all([1, 2, 3].map(async () => {
+    const unit = new PluggedUnit(mkdtempSync(join(tmp, "dev-")));
+    cleanup.push(() => unit.end());
+    await unit.plug();
+    return computer("http://127.0.0.1:1").cli("doctor", "--port", unit.serial, "--midi", unit.midi);
+  }));
+  for (const r of ran) {
+    expect(r.out).toContain("unit: project 1");
+    expect(r.err).toBe("");
+    expect(r.code).toBe(0);
+  }
+});

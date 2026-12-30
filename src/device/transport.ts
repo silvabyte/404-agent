@@ -68,12 +68,12 @@ export function findSerialPorts(sysTty = "/sys/class/tty"): FoundSerial[] {
   return out;
 }
 
-/** What to do when opening the serial port fails, phrased for Arch first (uucp), Debian/Ubuntu second (dialout). */
+/** What to do when opening the serial port fails. */
 export function serialOpenHint(e: unknown): string {
   const code = (e as NodeJS.ErrnoException)?.code ?? "";
   const msg = String((e as Error)?.message ?? "");
   if (code === "EACCES" || /permission denied/i.test(msg))
-    return "Run `sudo usermod -aG uucp $USER` (`dialout` on Debian/Ubuntu), then log in again.";
+    return "Run `404-agent access` to let your user open it. It asks for your password once, and you don't have to log out.";
   if (code === "EBUSY" || /busy/i.test(msg))
     return "Another program has the port open. Close it (or stop ModemManager) and retry.";
   return "Plug USB-C straight in (no hub) and run `404-agent doctor`.";

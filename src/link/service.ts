@@ -19,10 +19,11 @@ export function canService(): boolean {
 /** systemd splits ExecStart on spaces and expands % and $. */
 const quote = (s: string) => `"${s.replace(/[\\"]/g, "\\$&").replace(/%/g, "%%").replace(/\$/g, "$$$$")}"`;
 
+/** It can start before the network is there: user services can't wait for that, so the link does (cli.ts, link.ts). */
 export function unitFile(command: string[], env: Record<string, string>): string {
   return `[Unit]
 Description=404-agent: links your SP-404MKII to your AI
-After=network-online.target sound.target
+After=sound.target
 
 [Service]
 ExecStart=${command.map(quote).join(" ")}

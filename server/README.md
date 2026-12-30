@@ -80,6 +80,8 @@ nothing until all of this is set:
 - **Apps with just the address** use OAuth (dynamic registration, PKCE). There's nothing to sign in to: pressing Connect is all of it.
 - **Codes** (`XXXX-XXXX`) join two sides. They work once, for 15 minutes. If both sides already have an account, the two become one.
   A code an agent hands you links the first computer only.
+- **An account can have several computers.** Tool calls go to the one the 404 was plugged into last, and an agent is told when
+  that's another one than before.
 - An agent's key can use the 404. Only a computer's key can manage the account.
 - Agents that come in through a server can't use hidden files, files outside the home folder and mounted drives, or ffmpeg filters that open files. They
   can't overwrite files on the computer. ([`../src/mcp/files.ts`](../src/mcp/files.ts))

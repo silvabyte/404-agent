@@ -4,12 +4,14 @@
  * `404-agent link` serves it through a server (mcp.404agent.dev or your own), `404-agent mcp` straight over stdio.
  * The other commands are plumbing for humans.
  */
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { closeSync, existsSync, openSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { Cause, Data, Deferred, Effect, Exit, Fiber, type Scope } from "effect";
+import { Cause, Data, Deferred, Effect, Exit, Fiber, Schedule, type Scope } from "effect";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import pkg from "../package.json" with { type: "json" };
+import { accessScript, hasAccess, unitPorts } from "./device/access";
 import { identifyApp1 } from "./device/firmware";
 import type { FirmwareMode } from "./device/safety";
 import { findSerialPorts } from "./device/transport";
@@ -27,7 +29,8 @@ import { LiveSession, Session } from "./live/session";
 import { computerLayer, createServer, type ComputerOptions } from "./mcp/server";
 import { localClient, type LocalClient, type ToolResult } from "./mcp/local";
 import { remoteFiles } from "./mcp/files";
-import { LocalAccount, type AccountError } from "./link/account";
+import { LocalAccount, unreachable, type AccountError } from "./link/account";
+import { follow } from "./link/follow";
 import { Link } from "./link/link";
 import { askRelease, listen } from "./link/release";
 import { canService, serviceInstalled, startService, stopService } from "./link/service";
@@ -40,10 +43,11 @@ Usage: 404-agent <command> [options]
 Start here
   doctor                 Find the unit and check access
   setup [claude|opencode|app|json]   Connect an agent (app: Claude Desktop, claude.ai and others)
-  link [CODE]            Link this computer's 404, and keep it linked in the background
+  access                 Let your user open the 404 (asks for your password once; no logout)
+  link [CODE]            Link this computer, and keep it linked in the background
   unlink                 Stop that
   account                Show your account: its agents and computers
-  account code           Get a code to connect from somewhere else
+  account code           Get a code for another computer or app
   account remove NAME    Disconnect an agent or computer
   account delete         Delete the account
 
@@ -71,7 +75,8 @@ More
   history                List backups
   audition FILE.BIN      Play a pattern file on the unit (--bpm N, --loops N)
   config set KEY VALUE   Save firmware, port, midi, midiMode or server (no args: show settings)
-  mcp                    The MCP server your agent starts with --local
+  mcp                    The MCP server your agent starts itself. On a linked computer it uses the 404
+                         wherever it's plugged in; with --local, always this computer's
 
 Options
   --firmware stock|doomos|auto   What the unit runs (default auto)
@@ -108,6 +113,7 @@ const { values: flags, positionals } = parseArgs({
     server: { type: "string" },
     local: { type: "boolean" },
     foreground: { type: "boolean" },
+    print: { type: "boolean" },
     host: { type: "string" },
     url: { type: "string" },
     data: { type: "string" },
@@ -207,21 +213,29 @@ function historyDir(): string {
 
 // ---------------------------------------------------------------- commands
 
-const cmdMcp = Effect.fnUntraced(function* (): Command {
-  yield* takeUnit();
-  const session = yield* newSession;
-  const server = yield* toolServer(session);
+/** Serve an agent over stdin and stdout until it hangs up. */
+const overStdio = Effect.fnUntraced(function* (server: { connect(t: StdioServerTransport): Promise<void> }, connected: Effect.Effect<unknown>): Command {
   const transport = new StdioServerTransport();
   const over = Deferred.makeUnsafe<void>();
   const end = () => { Deferred.doneUnsafe(over, Effect.void); };
   transport.onclose = end;
   process.stdin.on("end", end);
   yield* Effect.promise(() => server.connect(transport));
+  yield* connected;
+  yield* Deferred.await(over);
+});
+
+const cmdMcp = Effect.fnUntraced(function* (): Command {
+  const a = account();
+  if (!flags.local && !flags.fake && (yield* a.key)?.follow)
+    return yield* overStdio(yield* follow({ server, version: pkg.version, token: a.sharedAgentKey() }), Effect.sync(() => log(`404-agent MCP server ready, through ${server}.`)));
+  yield* takeUnit();
+  const session = yield* newSession;
   // Answer the client's handshake first: some clients (OpenCode) give up on a server after 5 s,
   // and opening the serial link can take longer than that. Tool calls wait for the connection.
-  yield* connectInBackground(session);
-  log(`404-agent MCP server ready (${flags.fake ? "simulated unit" : "hardware"}). Changes are saved in ${historyDir()}.`);
-  yield* Deferred.await(over);
+  yield* overStdio(yield* toolServer(session), Effect.andThen(connectInBackground(session), Effect.sync(() => {
+    log(`404-agent MCP server ready (${flags.fake ? "simulated unit" : "hardware"}). Changes are saved in ${historyDir()}.`);
+  })));
 });
 
 const cmdWatch = Effect.fnUntraced(function* (): Command {
@@ -247,13 +261,15 @@ const cmdWatch = Effect.fnUntraced(function* (): Command {
 const cmdDoctor = Effect.fnUntraced(function* (): Command {
   console.log(`404-agent ${pkg.version}, home: ${HOME}`);
   console.log(`firmware setting: ${firmwareSetting}${firmwareSetting === "auto" ? " (to set it: 404-agent config set firmware stock|doomos)" : ""}`);
-  const ports = findSerialPorts();
+  const given = flags.port ?? config.port;
+  const ports = given ? [{ path: given, product: "as set" }] : findSerialPorts();
   if (flags.fake) console.log("serial and midi: simulated unit");
   else console.log(ports.length ? `serial: ${ports.map((p) => `${p.path} (${p.product || "Roland 0582:02E7"})`).join(", ")}` : "serial: none found. Plug the unit in without a hub and power it on.");
   const midis = listRawMidi();
   const sp = findSp404Midi();
   if (!flags.fake) console.log(midis.length ? `midi: ${midis.map((m) => `${m.path} [${m.name}]${m.path === sp?.path ? "  <- using" : ""}`).join("\n      ")}` : "midi: none found. Check `amidi -l`.");
   if (!ports.length && !flags.fake) return;
+  if (!flags.fake && process.platform === "linux" && !hasAccess(process.getuid!(), [...ports, ...(sp ? [sp] : [])].map((p) => p.path))) console.log(`access: your user can't open the 404 yet. Run: ${me} access`);
   yield* withDevice((d) => Effect.gen(function* () {
     const st = yield* d.client!.status();
     console.log(`unit: project ${st.project + 1}, bank ${"ABCDEFGHIJ"[st.bank]}, pad ${st.pad + 1}${st.workingMode ? " (menu screen)" : ""}; firmware mode: ${d.firmware}`);
@@ -454,6 +470,9 @@ function unitArgs(): string[] {
 const cli = join(import.meta.dir, "cli.ts");
 const quoted = (args: string[]) => args.map((s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`)).join(" ");
 
+/** How to run this command here: by name if it's installed. */
+const me = Bun.which("404-agent") ? "404-agent" : quoted([process.execPath, cli]);
+
 const APPS: Record<string, string> = { claude: "Claude Code", opencode: "OpenCode", json: "MCP app" };
 
 const cmdSetup = Effect.fnUntraced(function* (client = "claude"): Command {
@@ -471,7 +490,8 @@ const cmdSetup = Effect.fnUntraced(function* (client = "claude"): Command {
 
   if (flags.local) {
     if (client === "app") return yield* die("for apps on this computer: 404-agent setup json --local");
-    const command = [process.execPath, cli, "mcp", ...unitArgs()];
+    yield* getAccess();
+    const command = [process.execPath, cli, "mcp", "--local", ...unitArgs()];
     return print({
       claude: `claude mcp add -s user ${name} -- ${quoted(command)}`,
       opencode: { type: "local", command, enabled: true },
@@ -481,7 +501,8 @@ const cmdSetup = Effect.fnUntraced(function* (client = "claude"): Command {
 
   const a = account();
   // The JSON is for pasting or piping, so everything else goes to stderr.
-  if ((yield* a.ensure()).created) log(`Made your account on ${server}.`);
+  const { created } = yield* a.ensure().pipe(Effect.catchIf(unreachable, (e) => die(`${e.message}. To work without a server: 404-agent setup ${client === "app" ? "json" : client} --local`)));
+  if (created) log(`Made your account on ${server}. Do you use the 404 with another computer too? Run 404-agent account code there, then 404-agent link CODE here, and it works from both.`);
   yield* keepLinked();
   const url = `${server}/mcp`;
   if (client === "app") {
@@ -498,9 +519,44 @@ const cmdSetup = Effect.fnUntraced(function* (client = "claude"): Command {
 
 // ---------------------------------------------------------------- the server side: link, account, serve, stats
 
+/** Is there a person to type a password? Not by stdin: with `curl ... | sh` that's the script. sudo asks on the terminal itself. */
+function someoneThere(): boolean {
+  if (!process.stderr.isTTY) return false;
+  try { closeSync(openSync("/dev/tty", "r+")); return true; } catch { return false; }
+}
+
+/** Let this user open the 404, if they can't yet. Without someone there to type a password, say how. */
+const getAccess = Effect.fnUntraced(function* (): Command {
+  const uid = process.getuid?.();
+  if (flags.fake || process.platform !== "linux" || uid === undefined || hasAccess(uid)) return;
+  if (!someoneThere()) return log(`One more step: your user can't open the 404's USB port yet. Run this in a terminal (it asks for your password once, no logout needed):\n\n  ${me} access\n`);
+  yield* giveAccess(uid).pipe(Effect.catchTag("CliError", (e) => Effect.sync(() => log(`404-agent: ${e.message}`))));
+});
+
+const giveAccess = Effect.fnUntraced(function* (uid: number): Command {
+  const ports = unitPorts(), input = accessScript(uid, ports), root = process.getuid?.() === 0;
+  if (!root) log("Letting your user open the 404's USB port. This adds a udev rule, once, so it asks for your password.");
+  const [run, ...args] = root ? ["sh"] : ["sudo", "sh"];
+  const r = spawnSync(run!, args, { input, stdio: ["pipe", "inherit", "inherit"] });
+  if (r.status !== 0) return yield* die(`that didn't work${r.error ? ` (${r.error.message})` : ""}, so your user can't open the 404 yet. Try again: ${me} access\nOr without sudo: ${me} access --print | su -c sh`);
+  // As root it's for someone else, so there's nothing to try.
+  if (!root && !hasAccess(uid)) return yield* die(`the rule is in place, but ${ports.join(" and ") || "it"} still won't open. Unplug the 404, plug it back in and run: ${me} doctor`);
+  log(`Your user can open the 404 now${ports.length ? "" : ", as soon as it's plugged in"}. No need to log out.`);
+});
+
+const cmdAccess = Effect.fnUntraced(function* (): Command {
+  if (process.platform !== "linux") return yield* die("404-agent needs Linux to reach the 404");
+  // With `sudo 404-agent access`, it's for whoever ran sudo.
+  const uid = Number((process.getuid!() === 0 && process.env.SUDO_UID) || process.getuid!());
+  if (flags.print) return void process.stdout.write(accessScript(uid, unitPorts()));
+  if (hasAccess(uid)) return console.log(uid === 0 ? "root can already open the 404." : "Your user can already open the 404.");
+  yield* giveAccess(uid);
+});
+
 /** Start (or restart) the background link, or say how to run it by hand. */
 const keepLinked = Effect.fnUntraced(function* (): Command {
   const command = [process.execPath, cli, "link", "--foreground", ...unitArgs(), "--server", server];
+  yield* getAccess();
   const byHand = `Keep this running so your agents can reach the 404:\n\n  ${quoted(command)}\n`;
   if (flags.fake || !canService()) return log(byHand);
   // systemd starts with a bare environment. The link runs git, ffmpeg and stty, so it needs this PATH.
@@ -517,11 +573,18 @@ const cmdLink = Effect.fnUntraced(function* (code?: string): Command {
     const i = yield* a.info(), others = i.keys.filter((k) => k.kind === "computer" && k.id !== i.me).map((k) => k.name);
     if (others.length) console.log(`Also on this account: ${others.join(", ")}. Not yours? 404-agent account remove NAME`);
   } else if ((yield* a.ensure()).created) console.log(`Made your account on ${server}. Next: 404-agent setup claude`);
+  yield* a.follow();
+  console.log("Agents on this computer use the 404 wherever it's plugged in, also the ones that start 404-agent mcp themselves. Restart those, or reconnect them with /mcp in Claude Code.");
   yield* keepLinked();
 });
 
 const runLink = Effect.fnUntraced(function* (a: LocalAccount): Command {
-  yield* a.ensure();
+  // At login the network may not be there yet, so wait for it. A computer that has its account needs nothing more here:
+  // the link keeps dialing by itself. And one that was taken off its account shouldn't quietly make itself another.
+  if (!(yield* a.key)) yield* a.ensure().pipe(
+    Effect.tapError((e) => Effect.sync(() => { if (unreachable(e)) log(`${e.message}, trying again`); })),
+    Effect.retry({ while: unreachable, schedule: Schedule.min([Schedule.exponential("1 second"), Schedule.spaced("30 seconds")]) }),
+  );
   if ((yield* askRelease(linkSocket)) !== "none") return yield* die("404-agent is already linked on this computer. To stop it: 404-agent unlink");
   dir();
   const session = yield* newSession;
@@ -531,14 +594,14 @@ const runLink = Effect.fnUntraced(function* (a: LocalAccount): Command {
   log(yield* link.run());
 });
 
-const cmdUnlink = Effect.map(stopService, (was) => {
+const cmdUnlink = Effect.map(Effect.andThen(account().unfollow(), stopService), (was) => {
   console.log(was ? "Unlinked. Your agents can't reach this 404 until you run 404-agent link." : "This computer wasn't linked in the background.");
 });
 
 const cmdAccount = Effect.fnUntraced(function* (op?: string, name?: string): Command {
   const a = account();
   if (!(yield* a.key)) return yield* die(`this computer has no account on ${server} yet. Run: 404-agent setup claude`);
-  if (op === "code") return console.log(`${yield* a.code()}\n\nWorks once, for 15 minutes. Type it when an app asks, or on another computer: 404-agent link CODE`);
+  if (op === "code") return console.log(`${yield* a.code()}\n\nWorks once, for 15 minutes. Type it when an app asks. Or run 404-agent link CODE on another computer, and the 404 works from both, whichever it's plugged into.`);
   if (op === "remove") {
     if (!name) return yield* die("remove needs a name from 404-agent account");
     for (const k of yield* a.remove(name)) console.log(`Removed ${k.name}. It can't use this account any more.`);
@@ -611,6 +674,7 @@ const commands: Record<string, () => Effect.Effect<number | void, Failure, Scope
   mcp: cmdMcp,
   watch: cmdWatch,
   doctor: cmdDoctor,
+  access: cmdAccess,
   status: cmdStatus,
   ls: () => cmdLs(rest[0]),
   show: () => cmdShow(rest[0]),
