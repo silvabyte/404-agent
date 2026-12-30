@@ -1,55 +1,15 @@
 /** The MCP server, driven by a real MCP client over an in-memory transport, against the simulated unit. */
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
-import { LiveSession, Session, encodeMidi } from "../src/live/session";
-import { Effect } from "effect";
-import { computerLayer, createServer } from "../src/mcp/server";
-import type { FirmwareMode } from "../src/device/safety";
+import { encodeMidi } from "../src/live/session";
 import { encodeWav } from "../src/audio/pcm";
+import { closeAll, connect, tmp } from "./agent";
 import { onClock } from "./clock";
 import { run } from "./run";
 import { until } from "./wait";
 
-const tmp = mkdtempSync(join(tmpdir(), "404-agent-mcp-"));
-const sessions: LiveSession[] = [];
-
-async function connect(o: { firmware?: FirmwareMode | "auto"; fake?: boolean } = {}) {
-  const home = mkdtempSync(join(tmp, "h-"));
-  const session = new LiveSession({
-    fake: o.fake ?? true,
-    firmware: o.firmware ?? "stock",
-    midiMap: { mode: "A" },
-    // Never pick up real hardware during tests.
-    port: "/nonexistent/sp404-test",
-    midi: "/nonexistent/sp404-test-midi",
-    log: () => {},
-    patternsDir: () => { const d = join(home, "patterns"); mkdirSync(d, { recursive: true }); return d; },
-    historyDir: () => join(home, "history"),
-  });
-  sessions.push(session);
-  await run(session.start());
-  const server = await run(createServer("test").pipe(
-    Effect.provideService(Session, session),
-    Effect.provide(computerLayer({ storeDir: () => join(home, "projects"), soundsDir: () => join(home, "sounds") })),
-  ));
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  await server.connect(b);
-  const client = new Client({ name: "test", version: "0" });
-  await client.connect(a);
-  const call = async (name: string, args: Record<string, unknown> = {}) => {
-    const r = (await client.callTool({ name, arguments: args })) as { content: Array<{ text: string }>; isError?: boolean };
-    const text = r.content.map((c) => c.text).join("\n");
-    let data: any = null;
-    try { data = JSON.parse(r.content[0]!.text); } catch {}
-    return { text, data, isError: !!r.isError };
-  };
-  return { session, client, call, home };
-}
-
-afterAll(async () => { for (const s of sessions) await run(s.close()); });
+afterAll(closeAll);
 
 describe("mcp server", () => {
   test("exposes primitives, a guide and starter prompts (no built-in coach)", async () => {

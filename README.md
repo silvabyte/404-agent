@@ -132,6 +132,8 @@ More in [server/README.md](server/README.md). To go back: `404-agent config set 
 - "Make a dusty 808 kick on A5 and tune it down two semitones."
 - "Chop the loop on B1 at the hits into 8 and put SX Reverb on bus 3."
 - "Load every sample in ~/kits/dusty onto bank C."
+- "Find some 909 kicks on my SD card and put the best one on A1."
+- "Set the tempo to 92 and write a boom bap beat with what's on bank A."
 - "Write a half-time variation of pattern A1 and play it."
 - "That was worse. Undo it."
 - "Watch me play and tell me if I'm rushing."
@@ -154,7 +156,9 @@ Every change is saved to a local git repo before and after, so you can undo it, 
 
 ## DOOM OS
 
-Use `--firmware doomos`. Pad hits, playback, reading and snapshots work the same as on stock, and snapshots keep DOOM OS's own project data. After writing a pattern, the agent checks with you that DOOM OS shows it right. If something looks wrong, undo.
+Use `--firmware doomos`. Pad hits, playback, reading and snapshots work the same as on stock, and snapshots keep DOOM OS's own project data. The first time it writes a pattern, the agent asks you to check that DOOM OS shows it right, and remembers your answer. If something looks wrong, undo.
+
+You load DOOM OS drum kits on the unit; the agent can tell you how. It notices when one is loaded and which sounds are on which pads. [Why it can't load them itself](docs/doom-os-bindings.md)
 
 ## Troubleshooting
 
@@ -205,6 +209,8 @@ Every tool your agent gets also runs from the shell, with the same undo:
 404-agent tools chop_pad                         # what one takes
 404-agent call set_effect '{"target":"bus1","effect":"Lo-fi","on":true}'
 404-agent call load_kit '{"folder":"/home/me/kits/dusty","startPad":"C1"}'
+404-agent call find_files '{"query":"909 kick"}'                       # on the unit's SD card
+404-agent call write_pattern '{"slot":"A1","grid":"A1 |x... x... x... x...| x4\nA2 |.... x... .... x...| x4"}'
 echo '{"seconds":8}' | 404-agent call analyze_playing -
 ```
 
@@ -224,7 +230,7 @@ src/errors.ts   everything that can go wrong, as typed errors
 src/mcp/        MCP tools (one file per group in tools/), the sp404://guide resource, starter prompts, in-process client for `call`
 src/server/     the hosted server: accounts, sign-in, relay, usage. Runs on Cloudflare or with `404-agent serve`
 src/link/       this computer's side: its account, the link to the server, the background service, agents that follow the 404
-src/live/       the live session: serial + MIDI link, events, playback
+src/live/       the live session: serial + MIDI link, events, playback, and what's on the unit (view.ts: ask it, don't keep a copy)
 src/analysis/   timing, swing and dynamics; practice drills; sample transients and tempo
 src/protocol/   the unit's serial protocol
 src/device/     unit client, serial transport, access to the port (udev), firmware write guard, fake unit for the tests

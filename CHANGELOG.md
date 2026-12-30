@@ -16,6 +16,13 @@ line to a commit message to choose the bump; the default is a patch.
 - Setup needs no logout or restart any more. `404-agent access` lets your user open the 404 at once, also over SSH. It asks for your password once, and setup runs it for you. It also keeps ModemManager off the port.
 - The background link waits for the network after a restart instead of failing first, and links again sooner after the computer wakes up.
 - A computer that was taken off its account no longer makes itself a new one at the next login.
+- Pad names, tempo and pattern grids always show what's on the 404 now, also after you change a pad, a kit or the tempo by hand. Before, they could show old names and an old tempo.
+- Your agent notices what you change on the 404, like a kit you loaded, so you don't have to tell it.
+- Beats are quicker to write: agents write patterns as step grids, the same ones they print, with repeats. They can also change part of a pattern and leave the rest exactly as it was.
+- Agents offer to play a pattern after writing it.
+- Set the tempo you hear in one step, also in projects with a tempo for each bank.
+- Load samples and kits from the 404's SD card, and search it by name with `find_files`. `list_files` can go past 300 entries.
+- DOOM OS: agents know how to load its drum kits and what's on their pads. They ask once whether written patterns show up right, and remember your answer.
 - `doctor` no longer ends with `EBADF: bad file descriptor, close` (fixed in 0.5.4, and tested from now on). It also uses the port set with `--port`.
 
 <details><summary>Commits</summary>

@@ -25,9 +25,10 @@ export function settingsTools(kit: Kit) {
 
   tool("set_project", {
     title: "Change project settings",
-    description: "Change tempo, tempo select, per-bank tempo/volume/protect, or the project name. Undoable.",
+    description: "Change tempo, tempo select, per-bank tempo/volume/protect, or the project name. To set the tempo they hear, use tempoHeard: projects can follow a tempo per bank. Undoable.",
     inputSchema: z.object({
       project: Project,
+      tempoHeard: z.number().min(40).max(200).optional().describe("Set the tempo that's playing, in one step: the project's, and the selected bank's too if the project follows bank tempos"),
       tempo: z.number().min(40).max(200).optional(),
       tempoSelect: z.enum(["project", "bank"]).optional(),
       banks: z.array(z.object({
@@ -41,7 +42,7 @@ export function settingsTools(kit: Kit) {
     annotations: CHANGES,
   }, function* ({ project, ...edit }) {
     const r = yield* session.editProject(yield* kit.project(project), edit);
-    return ok({ settings: r.settings, ...changed(r.change) });
+    return ok({ tempoNow: r.tempoNow, settings: r.settings, ...changed(r.change) });
   });
 
   tool("list_effects", {

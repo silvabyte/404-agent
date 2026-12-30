@@ -12,7 +12,7 @@ import { buildChain } from "../formats/chain";
 import { noteToPad, padToNote, type MidiMapOptions } from "../midi/map";
 import { MidiParser, noteOff, noteOn } from "../midi/parse";
 import { buildPadconf } from "../formats/padconf";
-import { blockFromPadconf, blockName, blockToPadconf, bytesToFrames, emptyBlock, framesToBytes, ID_END, ID_LOOP_TOP, ID_START, IMPORT_BLOCK_LEN, newSampleBlock, setName, setWord, wordForParam, word, type PadBlock } from "../formats/padblock";
+import { blockFromPadconf, blockName, blockToPadconf, emptyBlock, framesToBytes, ID_END, ID_LOOP_TOP, ID_START, IMPORT_BLOCK_LEN, newSampleBlock, setName, setWord, wordForParam, word, type PadBlock } from "../formats/padblock";
 import { decodeSettings, encodeSettingsReply, ID_BANK_PROTECT, ID_BANK_TEMPO, ID_BANK_VOLUME, ID_TEMPO, ID_TEMPO_SELECT, SETTINGS_WORDS } from "../formats/project";
 import { projectDir } from "../formats/pads";
 import { buildPattern, serializePattern } from "../formats/pattern";
@@ -220,6 +220,8 @@ export class FakeSp404 {
   /** Simulate someone hitting a pad on the unit. */
   hit(pad: number, velocity = 100) {
     this.sound(pad);
+    // With a host connected the unit sends its settings with each hit (01-transport.md).
+    if (this.connected) this.sendSettings(this.status.project);
     if (this.opts.padNoteOut !== false) {
       const [ch, note] = padToNote(pad, this.opts.midiMap);
       for (const l of this.midiListeners) l(noteOn(ch, note, velocity));
@@ -364,7 +366,12 @@ export class FakeSp404 {
   /** The current project's live state, loaded from its PADCONF.BIN the first time. */
   private state() {
     const project = this.status.project;
-    if (this.live?.project === project) return this.live;
+    if (this.live?.project !== project) this.live = this.saved(project);
+    return this.live!;
+  }
+
+  /** A project as its PADCONF.BIN has it. */
+  private saved(project: number) {
     const conf = this.files.get(`${this.projectKey(project)}/PADCONF.BIN`);
     const words = new Array<number>(SETTINGS_WORDS).fill(0);
     let name = `PROJECT_${String(project + 1).padStart(2, "0")}`;
@@ -376,8 +383,7 @@ export class FakeSp404 {
       words[0] = 9000 | 0x10000;
     }
     const pads = Array.from({ length: 160 }, (_, k) => (conf ? blockFromPadconf(conf, k) : emptyBlock(k)));
-    this.live = { project, pads, words, name };
-    return this.live;
+    return { project, pads, words, name };
   }
 
   /** Persist live state to PADCONF.BIN, as the unit does when it leaves a project. */
@@ -432,12 +438,7 @@ export class FakeSp404 {
         return this.ctl([0x1a, 0x00]);
       }
       case 0xfd: {
-        const proj = p[1]!;
-        const l = this.state();
-        const words = proj === l.project ? l.words : (() => { const save = this.status.project; this.status = { ...this.status, project: proj }; const w = this.state().words; this.status = { ...this.status, project: save }; return w; })();
-        const name = proj === l.project ? l.name : `PROJECT_${String(proj + 1).padStart(2, "0")}`;
-        this.ctl(encodeSettingsReply({ ...decodeSettings(proj + 1, words, name) }, words));
-        if (this.live?.project !== this.status.project) this.live = null;
+        this.sendSettings(p[1]!);
         for (let i = 0; i < 16; i++) this.ctl([0x35, i, ...new TextEncoder().encode(i === this.status.project ? this.state().name : `PROJECT_${String(i + 1).padStart(2, "0")}`)]);
         return;
       }
@@ -518,6 +519,25 @@ export class FakeSp404 {
   }
 
   private pendingBlock: { pad: number; head: Uint8Array } | null = null;
+
+  private sendSettings(proj: number) {
+    const l = proj === this.status.project ? this.state() : this.saved(proj);
+    this.ctl(encodeSettingsReply(decodeSettings(proj + 1, l.words, l.name), l.words));
+  }
+
+  /** Simulate someone turning the tempo: the project's, or a bank's (0-based) and the unit set to follow it. */
+  turnTempo(bpm: number, bank?: number) {
+    this.setGlobal(ID_TEMPO_SELECT, bank === undefined ? 1 : 0);
+    this.setGlobal(bank === undefined ? ID_TEMPO : ID_BANK_TEMPO + bank, Math.round(bpm * 100));
+  }
+
+  /** Simulate someone putting a sound on a pad, as loading a DOOM OS kit does. PADCONF.BIN doesn't have it until the unit saves. */
+  loadByHand(pad: number, name: string, frames = 4800) {
+    const smp = new Uint8Array(512 + frames * 4);
+    smp.set(buildSmpHeader(frames, 2));
+    this.putFile(this.smpKey(this.status.project, pad), smp);
+    this.state().pads[pad] = newSampleBlock(pad, smp.length, name);
+  }
 
   private setGlobal(id: number, value: number) {
     const w = this.state().words;

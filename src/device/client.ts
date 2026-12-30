@@ -4,7 +4,7 @@
  * runs throughout, both to follow the unit and to keep the host session (and its file
  * handles) alive.
  */
-import { Clock, Deferred, Effect, FiberHandle, Schedule, Scope } from "effect";
+import { Clock, Deferred, Effect, FiberHandle, Schedule, Scope, Semaphore } from "effect";
 import { attempt, DeviceError, messageOf, type Problem, type WriteRefused } from "../errors";
 import { CH_CONTROL, CH_FILE, Deframer, encodeMessage, longMessage, shortMessage, type Message } from "../protocol/frame";
 import {
@@ -72,12 +72,18 @@ export class Sp404Client {
   private hitListeners: Listener<PadHit>[] = [];
   private errorListeners: Listener<number>[] = [];
   private lostListeners: Listener<string>[] = [];
+  private settingsListeners: Listener<ProjectSettings>[] = [];
+  private reloadListeners: Array<() => void> = [];
   private statusWaiters: Array<Deferred.Deferred<DeviceStatus, DeviceError>> = [];
   private controlWaiters: ControlWaiter[] = [];
   private errors: Array<{ t: number; code: number }> = [];
   /** Everything being waited for. If the link breaks no answer comes, so they fail then instead of at their timeouts. */
   private waiting = new Set<Deferred.Deferred<any, DeviceError>>();
   private started = false;
+  /** Pad and settings commands act on the project the unit is in, so what depends on that and what changes it take turns. */
+  private place = Semaphore.makeUnsafe(1);
+  /** In another project for a moment, for a change or a look of ours. Not the person's doing. */
+  away = false;
   last: DeviceStatus | undefined;
   /** Why the link broke, if it did. Nothing sent after that arrives: open a new one. */
   lost: string | undefined;
@@ -107,6 +113,10 @@ export class Sp404Client {
   onStatus(cb: Listener<DeviceStatus>) { this.statusListeners.push(cb); }
   onHit(cb: Listener<PadHit>) { this.hitListeners.push(cb); }
   onDeviceError(cb: Listener<number>) { this.errorListeners.push(cb); }
+  /** Project settings, whenever the unit sends them: it does with every pad hit, and when asked. */
+  onSettings(cb: Listener<ProjectSettings>) { this.settingsListeners.push(cb); }
+  /** The unit says it loaded something again: a pad's sample was edited, deleted or moved, or a project was selected. */
+  onReload(cb: () => void) { this.reloadListeners.push(cb); }
   /** Called once if the link breaks, or at once if it already has. */
   onLost(cb: Listener<string>) {
     if (this.lost !== undefined) cb(this.lost);
@@ -200,6 +210,12 @@ export class Sp404Client {
       return;
     }
     if (m.channel === CH_CONTROL) {
+      if (m.payload[0] === 0x7d && this.settingsListeners.length) {
+        let s: ProjectSettings | undefined;
+        try { s = parseSettingsReply(m.payload); } catch {}
+        if (s) for (const l of this.settingsListeners) l(s);
+      }
+      if (m.payload[0] === 0x1a) for (const l of this.reloadListeners) l();
       const w = this.controlWaiters.findIndex((x) => x.match(m.payload));
       if (w >= 0) {
         const [waiter] = this.controlWaiters.splice(w, 1);
@@ -388,7 +404,11 @@ export class Sp404Client {
   });
 
   /** Select a project (1-16) and wait for the unit to report it. */
-  selectProject = Effect.fnUntraced(function* (this: Sp404Client, project1: number): Effect.fn.Return<void, DeviceError> {
+  selectProject(project1: number): Effect.Effect<void, DeviceError> {
+    return this.place.withPermit(this.select(project1));
+  }
+
+  private select = Effect.fnUntraced(function* (this: Sp404Client, project1: number): Effect.fn.Return<void, DeviceError> {
     yield* this.sendControl(selectProject(project1 - 1));
     const deadline = Date.now() + this.opts.timeoutMs;
     while (Date.now() < deadline) {
@@ -398,15 +418,26 @@ export class Sp404Client {
     return yield* fail(`unit did not switch to project ${project1}`);
   });
 
+  /** Run `use` with the project and bank (0-based) the unit is in. Nothing here switches projects meanwhile. */
+  whereItIs<A, E>(use: (project1: number, bank: number) => Effect.Effect<A, E>): Effect.Effect<A, E | DeviceError> {
+    return this.place.withPermit(Effect.flatMap(this.status(), (s) => use(s.project + 1, s.bank)));
+  }
+
+  /** Run `use` in `there`, then go back. */
+  private visit<A, E>(there: number, back: number, use: Effect.Effect<A, E>): Effect.Effect<A, E | DeviceError> {
+    return Effect.acquireUseRelease(
+      Effect.suspend(() => { this.away = true; return this.select(there); }).pipe(Effect.onError(() => Effect.sync(() => { this.away = false; }))),
+      () => use,
+      () => Effect.ensuring(this.select(back), Effect.sync(() => { this.away = false; })),
+    );
+  }
+
   /**
    * Run `use` while `project1` is the current project, then go back to where the unit was.
    * Pad and project-settings commands only act on the current project.
    */
   inProject<A, E>(project1: number, use: Effect.Effect<A, E>): Effect.Effect<A, E | DeviceError> {
-    return Effect.flatMap(this.status(), (s) => {
-      const current = s.project + 1;
-      return current === project1 ? use : Effect.acquireUseRelease(this.selectProject(project1), () => use, () => this.selectProject(current));
-    });
+    return this.whereItIs((current): Effect.Effect<A, E | DeviceError> => (current === project1 ? use : this.visit(project1, current, use)));
   }
 
   /**
@@ -415,8 +446,7 @@ export class Sp404Client {
    * (SparkyMK2 docs/re/04-patterns.md). Playback stops during the switch.
    */
   withReload<A, E>(project1: number, use: Effect.Effect<A, E>): Effect.Effect<A, E | DeviceError> {
-    return Effect.flatMap(this.status(), (s) =>
-      s.project + 1 !== project1 ? use : Effect.acquireUseRelease(this.selectProject(project1 === 16 ? 15 : project1 + 1), () => use, () => this.selectProject(project1)));
+    return this.whereItIs((current): Effect.Effect<A, E | DeviceError> => (current !== project1 ? use : this.visit(project1 === 16 ? 15 : project1 + 1, project1, use)));
   }
 
   /** Write a pattern so the unit hears it (see withReload). */

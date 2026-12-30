@@ -4,6 +4,7 @@
  * in one sequenced log. Readers poll with a cursor (`since`) or long-poll (`wait`).
  */
 import { Deferred, Effect } from "effect";
+import type { HandChange } from "./view";
 
 export type LiveEventBody =
   | { type: "pad"; pad: string; name: string; velocity: number | null; source: "midi" | "serial" | "fake" }
@@ -12,6 +13,7 @@ export type LiveEventBody =
   | { type: "midi"; kind: "chromatic"; channel: number; semitone: number; velocity: number }
   | { type: "transport"; kind: "start" | "stop" | "continue" }
   | { type: "selection"; project: number; bank: string; pad: string; name: string }
+  | ({ type: "changed" } & HandChange)
   | { type: "agent"; action: string; detail?: unknown }
   | { type: "device-error"; code: number }
   | { type: "connection"; state: string; detail?: string };
@@ -43,6 +45,11 @@ export class EventLog {
     const types = opts.types?.length ? new Set(opts.types) : null;
     const out = this.events.filter((e) => e.seq > seq && (!types || types.has(e.type)));
     return opts.limit && out.length > opts.limit ? out.slice(out.length - opts.limit) : out;
+  }
+
+  /** The newest `n` events of a type, oldest first. */
+  latest(type: LiveEventType, n: number): LiveEvent[] {
+    return this.events.filter((e) => e.type === type).slice(-n);
   }
 
   /** Events with t >= from (ms epoch). */

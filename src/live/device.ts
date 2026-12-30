@@ -10,7 +10,8 @@ import { FakeSp404 } from "../device/fake";
 import { unknownProjectEntries } from "../device/firmware";
 import type { FirmwareMode } from "../device/safety";
 import { findSerialPorts, openSerial, serialOpenHint, type Transport } from "../device/transport";
-import { parsePadconf } from "../formats/padconf";
+import { readPadNames } from "./view";
+import type { ProjectSettings } from "../formats/project";
 import { projectDir, slotFromPatternFileName } from "../formats/pads";
 import { parsePattern, type Pattern } from "../formats/pattern";
 import { findSp404Midi, midiOpenHint, openRawMidi, type MidiPort } from "../midi/io";
@@ -142,8 +143,7 @@ export function pluggedIn(o: Pick<DeviceOptions, "port" | "midi">, fake: FakeSp4
 
 export interface ProjectContext {
   project: number;
-  name: string | null;
-  tempo: number;
+  settings: ProjectSettings;
   /** Index 0 = A1; empty string for unnamed pads. */
   padNames: string[];
   patterns: Array<{ slot: number; file: string; pattern: Pattern | null }>;
@@ -151,17 +151,16 @@ export interface ProjectContext {
   nonStock: string[];
 }
 
-/** Read a project's settings, pad names and pattern list. `maxPatterns` limits how many are parsed. */
-export const loadProject = Effect.fnUntraced(function* (client: Sp404Client, project1: number, maxPatterns = 16): Effect.fn.Return<ProjectContext, UnitError> {
-  const ctx: ProjectContext = { project: project1, name: null, tempo: 90, padNames: new Array(160).fill(""), patterns: [], nonStock: [] };
+/** Entries in a project's folder that stock firmware isn't known to write. */
+export const nonStockData = Effect.fnUntraced(function* (client: Sp404Client, project1: number): Effect.fn.Return<string[], UnitError> {
   const base = yield* attempt(() => projectDir(project1));
-  if (!(yield* client.stat(base))) return ctx;
-  ctx.nonStock = unknownProjectEntries((yield* client.listDir(base)).map((e) => e.name));
-  if (yield* client.stat(`${base}/PADCONF.BIN`)) {
-    const bytes = yield* client.readFile(`${base}/PADCONF.BIN`);
-    const c = yield* attempt(() => parsePadconf(bytes));
-    Object.assign(ctx, { name: c.name, tempo: c.tempo, padNames: c.padNames });
-  }
+  return (yield* client.stat(base)) ? unknownProjectEntries((yield* client.listDir(base)).map((e) => e.name)) : [];
+});
+
+/** A project's settings, pad names and patterns, as they are on the unit now. `maxPatterns` limits how many are parsed. */
+export const loadProject = Effect.fnUntraced(function* (client: Sp404Client, project1: number, maxPatterns = 16): Effect.fn.Return<ProjectContext, UnitError> {
+  const base = yield* attempt(() => projectDir(project1));
+  const ctx: ProjectContext = { project: project1, settings: yield* client.projectSettings(project1), padNames: yield* readPadNames(client, project1), patterns: [], nonStock: yield* nonStockData(client, project1) };
   if (yield* client.stat(`${base}/PTN`)) {
     for (const e of yield* client.listDir(`${base}/PTN`)) {
       const slot = slotFromPatternFileName(e.name);

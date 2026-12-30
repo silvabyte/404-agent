@@ -9,11 +9,9 @@ import { attempt, problem } from "../../errors";
 import type { PadEdit } from "../../formats/padblock";
 import { padLabel } from "../../formats/pads";
 import type { SampleLoad } from "../../live/session";
-import { describePcm, safeName, sourceAudio } from "../audio";
+import { AUDIO_EXT, describePcm, onCard, safeName, sourceAudio } from "../audio";
 import { CHANGES, padIndex, PadLabel, PadSettings, Project, READS, Synth } from "../schemas";
-import { fail, ok, type Kit } from "../tool";
-
-const AUDIO_EXT = /\.(wav|wave|aif|aiff|flac|mp3|ogg|m4a|aac|opus)$/i;
+import { fail, ok, report, type Kit } from "../tool";
 
 // Settings that make sense for every pad in a kit: not a name, and not points in frames (files differ in length).
 const KitSettings = PadSettings.omit({ name: true, start: true, end: true, loopTop: true, chops: true }).strict();
@@ -29,12 +27,12 @@ export function soundTools(kit: Kit) {
     inputSchema: z.object({
       name: z.string().min(1).max(64).describe("File name (no extension)"),
       synth: Synth.optional(),
-      file: z.string().optional().describe("Local audio file to process"),
+      file: z.string().optional().describe("Audio file to process, local or on the card (SD:...)"),
       filters: z.string().max(2000).optional().describe("ffmpeg -af filter chain"),
     }),
     annotations: READS,
   }, function* (a) {
-    const { pcm } = yield* sourceAudio(computer, a);
+    const { pcm } = yield* sourceAudio(kit, a);
     const path = join(computer.soundsDir(), `${safeName(a.name)}.wav`);
     yield* attempt(() => writeFileSync(path, encodeWav(pcm)));
     return ok({ path, ...describePcm(pcm) });
@@ -43,11 +41,11 @@ export function soundTools(kit: Kit) {
   tool("load_sample", {
     title: "Put a sound on a pad",
     description:
-      "Put a sound on a pad, replacing what's there: a local audio file, a synth spec, or a file through ffmpeg filters. Can set a name and pad settings at the same time. Undoable.",
+      "Put a sound on a pad, replacing what's there: a local audio file, a file on the unit's SD card (SD:IMPORT/...), a synth spec, or a file through ffmpeg filters. Can set a name and pad settings at the same time. Undoable.",
     inputSchema: z.object({
       pad: PadLabel,
       project: Project,
-      file: z.string().optional().describe("Local audio file"),
+      file: z.string().optional().describe("Local audio file, or one on the card (SD:...)"),
       synth: Synth.optional(),
       filters: z.string().max(2000).optional().describe("ffmpeg -af filter chain applied first"),
       name: z.string().max(23).optional().describe("Pad/sample name (default from the file name)"),
@@ -57,7 +55,7 @@ export function soundTools(kit: Kit) {
     annotations: CHANGES,
   }, function* (a) {
     const proj = yield* kit.project(a.project);
-    const { pcm, source } = yield* sourceAudio(computer, a);
+    const { pcm, source } = yield* sourceAudio(kit, a);
     if (pcmFrames(pcm) < 480) return yield* problem("that sound is under 10 ms; the unit rejects very short samples");
     const name = a.name ?? (a.file ? basename(a.file).replace(/\.[^.]+$/, "") : "SYNTH");
     const r = yield* session.loadSample(proj, yield* padIndex(a.pad), pcm, { name: name.slice(0, 23), bpm: a.bpm, edit: a.settings as PadEdit | undefined, source });
@@ -68,7 +66,7 @@ export function soundTools(kit: Kit) {
   tool("load_kit", {
     title: "Put several sounds on pads",
     description:
-      "Load several sounds onto pads as one change (one undo puts them all back): a list of pads, or every audio file in a local folder (sorted by name) onto pads from startPad on. Fine-tune pads afterwards with set_pad.",
+      "Load several sounds onto pads as one change (one undo puts them all back): a list of pads, or every audio file in a folder (sorted by name) onto pads from startPad on. Files and folders can be on the computer or on the unit's SD card (SD:IMPORT/...; find_files finds them). Fine-tune pads afterwards with set_pad.",
     inputSchema: z.object({
       project: Project,
       pads: z.array(z.object({
@@ -78,24 +76,26 @@ export function soundTools(kit: Kit) {
         name: z.string().max(23).optional(),
         bpm: z.number().min(40).max(200).optional(),
       })).max(160).optional(),
-      folder: z.string().optional().describe("Or: a local folder of audio files"),
+      folder: z.string().optional().describe("Or: a folder of audio files, local or on the card (SD:...)"),
       startPad: PadLabel.optional().describe("With folder: the first pad, default A1"),
       settings: KitSettings.optional().describe("Settings for every pad"),
     }),
     annotations: CHANGES,
-  }, function* (a) {
+  }, function* (a, ctx) {
     const proj = yield* kit.project(a.project);
     type Item = { pad: string; file?: string; synth?: SynthSpec; name?: string; bpm?: number };
     let list: Item[];
     if (a.pads?.length) list = a.pads as Item[];
     else if (a.folder) {
-      const folder = yield* computer.files.read(a.folder);
-      if (!existsSync(folder)) return fail(`no such folder: ${a.folder}`);
-      const found = (yield* attempt(() => readdirSync(folder))).filter((f) => AUDIO_EXT.test(f)).sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
+      const card = onCard(a.folder), folder = card ? a.folder.replace(/\/+$/, "") : yield* computer.files.read(a.folder);
+      const client = card ? yield* session.requireClient() : null;
+      if (client ? !(yield* client.stat(folder))?.isDir : !existsSync(folder)) return fail(`no such folder: ${a.folder}`);
+      const names = client ? (yield* client.listDir(folder)).filter((e) => !e.isDir).map((e) => e.name) : yield* attempt(() => readdirSync(folder));
+      const found = names.filter((f) => AUDIO_EXT.test(f) && !f.startsWith("._")).sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
       if (!found.length) return fail(`no audio files in ${a.folder}`);
       const first = yield* padIndex(a.startPad ?? "A1");
-      if (first + found.length > 160) return fail(`${found.length} files from ${padLabel(first)} would run past J16`);
-      list = found.map((f, i) => ({ pad: padLabel(first + i), file: join(folder, f) }));
+      if (first + found.length > 160) return fail(`${found.length} files from ${padLabel(first)} would run past J16. Pick some with pads`);
+      list = found.map((f, i) => ({ pad: padLabel(first + i), file: `${folder}/${f}` }));
     } else return fail("give pads or folder");
     // Check pads before decoding any audio.
     const seen = new Set<number>();
@@ -106,7 +106,9 @@ export function soundTools(kit: Kit) {
     }
     const items: SampleLoad[] = [];
     for (const it of list) {
-      const { pcm, source } = yield* sourceAudio(computer, it);
+      // Reading from the card takes a second or two for each.
+      yield* report(ctx, items.length, list.length, `reading ${it.file ? basename(it.file) : it.pad}`);
+      const { pcm, source } = yield* sourceAudio(kit, it);
       if (pcmFrames(pcm) < 480) return yield* problem(`${it.pad.toUpperCase()}: that sound is under 10 ms; the unit rejects very short samples`);
       const name = it.name ?? (it.file ? basename(it.file).replace(/\.[^.]+$/, "") : "SYNTH");
       items.push({ pad: yield* padIndex(it.pad), pcm, name: name.slice(0, 23), bpm: it.bpm, edit: a.settings as PadEdit | undefined, source });
@@ -123,7 +125,7 @@ export function soundTools(kit: Kit) {
   }, function* ({ pad, project, name }) {
     const proj = yield* kit.project(project);
     const pcm = yield* audio.read(proj, pad);
-    const out = join(computer.soundsDir(), `${safeName(name ?? `P${proj}-${pad.toUpperCase()}-${session.padName(yield* padIndex(pad)) || "pad"}`)}.wav`);
+    const out = join(computer.soundsDir(), `${safeName(name ?? `P${proj}-${pad.toUpperCase()}-${(yield* session.view.padNames([yield* padIndex(pad)], proj))[yield* padIndex(pad)] || "pad"}`)}.wav`);
     yield* attempt(() => writeFileSync(out, encodeWav(pcm)));
     return ok({ path: out, ...describePcm(pcm) });
   });
@@ -136,7 +138,7 @@ export function soundTools(kit: Kit) {
     annotations: READS,
   }, function* ({ pad, project, file }) {
     if (!pad && !file) return fail("give pad or file");
-    const pcm = pad ? yield* audio.read(yield* kit.project(project), pad) : (yield* sourceAudio(computer, { file })).pcm;
+    const pcm = pad ? yield* audio.read(yield* kit.project(project), pad) : (yield* sourceAudio(kit, { file })).pcm;
     return ok(analyzeSample(pcm));
   });
 

@@ -65,6 +65,22 @@ export function encodeSettingsReply(s: ProjectSettings, base?: number[]): Uint8A
   return out;
 }
 
+export interface TempoHeard { bpm: number; from: string }
+
+/** The tempo that's playing: the project's, or with tempo select on "bank" the selected bank's (0-based). */
+export function tempoHeard(s: ProjectSettings, bank: number): TempoHeard {
+  const b = s.tempoSelect === "bank" ? s.banks[bank] : undefined;
+  return b ? { bpm: b.tempo, from: `bank ${b.bank}` } : { bpm: s.tempo, from: "project" };
+}
+
+/** The edit that sets the tempo that's playing (tempoHeard), whichever one that is. */
+export function setTempoHeard(cur: ProjectSettings, bank: number, bpm: number, e: SettingsEdit): SettingsEdit {
+  if (e.tempo !== undefined) throw new Error("give tempo or tempoHeard, not both");
+  const label = BANKS[bank]!, banks = e.banks ?? [];
+  if ((e.tempoSelect ?? cur.tempoSelect) === "project") return { ...e, tempo: bpm };
+  return { ...e, tempo: bpm, banks: [...banks.filter((b) => b.bank !== label), { ...banks.find((b) => b.bank === label), bank: label, tempo: bpm }] };
+}
+
 export interface SettingsEdit {
   tempo?: number;
   tempoSelect?: "project" | "bank";

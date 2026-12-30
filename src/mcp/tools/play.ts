@@ -52,11 +52,11 @@ export function playTools(kit: Kit) {
   tool("play_pattern", {
     title: "Play a pattern",
     description:
-      "Play a pattern on the unit in the background: step notes, a slot on the unit, or a local .BIN file. " +
+      "Play a pattern on the unit in the background: a grid, step notes, a slot on the unit, or a local .BIN file. " +
       "For a drill, add a click (clickPad, countIn) and muted: true so the person plays along; compare_playing then times them against the click. Stop with stop_playback. Writes nothing.",
     inputSchema: z.object({
       ...PatternSource,
-      bpm: z.number().min(30).max(300).optional().describe("Default: the project tempo"),
+      bpm: z.number().min(30).max(300).optional().describe("Default: the tempo set on the unit"),
       loops: z.number().int().min(1).max(64).optional().describe("Default 2"),
       clickPad: PadLabel.optional().describe("Pad to click with on each beat (a short sound: rim, hat, stick)"),
       countIn: z.number().int().min(0).max(4).optional().describe("Bars of click first, default 1 with clickPad"),
@@ -68,8 +68,8 @@ export function playTools(kit: Kit) {
     if ((a.click || a.countIn) && !a.clickPad) return fail("click and countIn need clickPad");
     if (a.muted && (!a.clickPad || (a.countIn === 0 && !a.click))) return fail("muted needs a click to play along with: clickPad, and countIn or click");
     yield* session.ensure();
-    const { p, what, dropped } = yield* resolvePattern(kit, a);
-    const bpm = a.bpm ?? session.project?.tempo ?? 90;
+    const { p, what, dropped, project } = yield* resolvePattern(kit, a);
+    const bpm = a.bpm ?? (yield* session.view.tempoNow(project))?.bpm ?? 90;
     const loops = a.loops ?? 2;
     const clickPad = a.clickPad === undefined ? undefined : yield* padIndex(a.clickPad);
     const countIn = clickPad === undefined ? 0 : (a.countIn ?? 1);
@@ -87,7 +87,7 @@ export function playTools(kit: Kit) {
       ...(clickPad === undefined ? {} : notes(p).length
         ? { next: `To score the take: compare_playing with listenSeconds ${listenFor}` }
         : { next: `To time playing over it: analyze_playing with listenSeconds ${listenFor}` }),
-    }, drawPattern(session, p));
+    }, yield* drawPattern(session, p, project));
   });
 
   tool("stop_playback", {

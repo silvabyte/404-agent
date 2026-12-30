@@ -6,8 +6,8 @@
  * It has no opinions about what the agent should do with any of this. Coaching, jamming,
  * teaching and automation are all things a connected agent does with the same primitives.
  */
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Scope, Semaphore } from "effect";
 import { attempt, DeviceError, DeviceUnavailable, messageOf, Problem, type UnitError } from "../errors";
 import type { PadHit, Sp404Client } from "../device/client";
@@ -22,17 +22,18 @@ import { audition, auditionLength, type ClickOptions } from "../midi/audition";
 import type { MidiPort } from "../midi/io";
 import { noteToPad, padToNote } from "../midi/map";
 import { MidiParser, noteOff, noteOn } from "../midi/parse";
-import { EventLog, type LiveEvent } from "./events";
+import { EventLog, type LiveEvent, type LiveEventBody } from "./events";
 import { History, type ChangeInfo } from "../history/history";
 import { fileKey, fxKey, padKey, projectKey, smpPath } from "../history/keys";
 import { FX_CC, FX_TARGETS, UnitStore, smpChannels, type FxState, type FxTarget } from "../history/unit";
 import { buildChain, type Chain } from "../formats/chain";
-import { blockName, describeBlock, isEmpty, newSampleBlock, planEdit, type PadBlock, type PadEdit } from "../formats/padblock";
-import { planSettings, type SettingsEdit } from "../formats/project";
+import { describeBlock, isEmpty, newSampleBlock, planEdit, type PadBlock, type PadEdit } from "../formats/padblock";
+import { planSettings, setTempoHeard, tempoHeard, type SettingsEdit } from "../formats/project";
 import { GLOBAL_TARGET } from "../protocol/control";
 import { assertWritable, normalizeToolPath } from "../device/safety";
 import { frames as pcmFrames, pcmToSmp, type Pcm } from "../audio/pcm";
-import { loadProject, openDevice, openMidiPort, pluggedIn, type Device, type DeviceOptions, type ProjectContext } from "./device";
+import { nonStockData, openDevice, openMidiPort, pluggedIn, type Device, type DeviceOptions } from "./device";
+import { UnitView } from "./view";
 
 export interface SessionOptions extends DeviceOptions {
   /** Where local files (captures, exported patterns) go. */
@@ -112,7 +113,14 @@ export class LiveSession {
   private played: PlayedGrid | null = null;
   /** Changes (or undo/redo) under way. */
   private changing = 0;
-  project: ProjectContext | null = null;
+  /** What's on the unit. Nothing else here remembers any of it (view.ts). */
+  readonly view = new UnitView({
+    client: () => this.client,
+    changing: () => this.changing > 0,
+    onChange: (c) => { this.events.push({ type: "changed", ...c }); },
+  });
+  /** DOOM OS data was found on the unit since it was connected. */
+  private sawDoomos = false;
   /** Effect values set through this server (the unit can't be asked for them). */
   fx: Record<string, FxState> = {};
   readonly history: History;
@@ -125,7 +133,7 @@ export class LiveSession {
 
   /** Opens nothing: reading the change history needs no unit. */
   constructor(readonly opts: SessionOptions) {
-    this.store = new UnitStore({ client: this.requireClient(), fx: this.fx, sendCc: (ch, cc, v) => this.sendCc(ch, cc, v), onPad: (p, b) => this.notePad(p, b.pad, blockName(b)) });
+    this.store = new UnitStore({ client: this.requireClient(), fx: this.fx, sendCc: (ch, cc, v) => this.sendCc(ch, cc, v) });
     this.history = new History(opts.historyDir(), this.store);
     // Remember effect values from earlier sessions, so undo can still put them back.
     const fxDir = join(this.history.dir, "fx");
@@ -139,12 +147,14 @@ export class LiveSession {
   get firmware() {
     if (this.opts.firmware !== "auto") return this.opts.firmware;
     const found = this.device?.firmware ?? "unknown";
-    // A unit that's still starting up may not answer the check made on connecting. Its project shows it too.
-    return found === "unknown" && this.project?.nonStock.length ? "doomos" : found;
+    // A unit that's still starting up may not answer the check made on connecting, and DOOM OS only leaves data in projects it was used in.
+    return found === "unknown" && this.sawDoomos ? "doomos" : found;
   }
-  get padNames(): string[] { return this.project?.padNames ?? new Array(160).fill(""); }
 
-  padName(pad: number): string { return this.padNames[pad]?.trim() ?? ""; }
+  /** Entries in a project's folder that stock firmware doesn't write. They show it's DOOM OS. */
+  nonStock(project1: number): Effect.Effect<string[], UnitError> {
+    return Effect.flatMap(this.requireClient(), (c) => nonStockData(c, project1)).pipe(Effect.tap((found) => Effect.sync(() => { if (found.length) this.sawDoomos = true; })));
+  }
 
   private started = Deferred.makeUnsafe<void>();
 
@@ -225,13 +235,18 @@ export class LiveSession {
       if (old) yield* Scope.close(old.scope, Exit.void);
       const c = opened.value.client;
       if (!c) return;
+      c.onSettings((s) => this.view.sawSettings(s));
+      c.onReload(() => this.view.lookAgain());
       c.onStatus((s) => {
+        // A look or a change of ours in another project, not the person going there.
+        if (c.away) return;
+        this.view.at(s.project + 1, s.bank);
         if (this.lastSel && s.project === this.lastSel.project && s.bank === this.lastSel.bank) return;
         const projectChanged = this.lastSel?.project !== s.project;
         this.lastSel = { project: s.project, bank: s.bank };
         const pad = s.bank * 16 + s.pad;
-        this.events.push({ type: "selection", project: s.project + 1, bank: BANKS[s.bank] ?? "?", pad: padLabel(pad), name: this.padName(pad) });
-        if (projectChanged) Effect.runFork(Effect.forkIn(this.refreshProject(s.project + 1), opened.scope, { startImmediately: true }));
+        this.pushNamed({ type: "selection", project: s.project + 1, bank: BANKS[s.bank] ?? "?", pad: padLabel(pad), name: "" }, pad);
+        if (projectChanged) Effect.runFork(Effect.forkIn(Effect.ignore(this.nonStock(s.project + 1)), opened.scope, { startImmediately: true }));
       });
       c.onHit((h) => { if (!this.midi) this.pushHit(h); });
       c.onDeviceError((code) => this.events.push({ type: "device-error", code }));
@@ -242,6 +257,7 @@ export class LiveSession {
       if (c.lost !== undefined) return;
       yield* c.setPollInterval(this.midi ? POLL_MS.midi : POLL_MS.noMidi);
       yield* c.start();
+      yield* Effect.forkIn(this.view.watch(c), opened.scope);
     });
   }
 
@@ -272,8 +288,10 @@ export class LiveSession {
     this.said.clear();
     if (which === "serial") {
       this.serial = null;
-      // Read the project again next time: it may have changed meanwhile.
       this.lastSel = null;
+      // Anything may be on it when it's back, or it may be another one.
+      this.view.forgetAll();
+      this.sawDoomos = false;
     } else {
       this.midiPort = null;
       Effect.runFork(this.stop());
@@ -306,38 +324,18 @@ export class LiveSession {
   }
 
   private pushHit(h: PadHit) {
-    this.events.push({ type: "pad", pad: padLabel(h.pad), name: this.padName(h.pad), velocity: h.velocity, source: h.source === "replay" ? "midi" : h.source }, h.t);
+    this.pushNamed({ type: "pad", pad: padLabel(h.pad), name: "", velocity: h.velocity, source: h.source === "replay" ? "midi" : h.source }, h.pad, h.t);
   }
 
-  /** Pad names read live from the unit; PADCONF.BIN only catches up when the unit saves it. */
-  private livePadNames = new Map<string, string>();
-
-  private notePad(project1: number, pad: number, name: string) {
-    this.livePadNames.set(`${project1}:${pad}`, name);
-    if (this.project?.project === project1) this.project.padNames[pad] = name;
+  /** An event about a pad, with its name. An old name is put right a moment later: read events with recent(). */
+  private pushNamed(e: Extract<LiveEventBody, { name: string }>, pad: number, t?: number) {
+    const ev = this.events.push({ ...e, name: this.view.lastName(pad) }, t) as LiveEvent & { name: string };
+    this.view.checkName(pad, (name) => { ev.name = name; });
   }
 
-  /** Overlay live pad names onto names from PADCONF.BIN. */
-  livePadNamesFor(project1: number, fromFile: string[]): string[] {
-    return fromFile.map((n, pad) => this.livePadNames.get(`${project1}:${pad}`) ?? n);
-  }
-
-  private refreshProject(project1: number): Effect.Effect<void> {
-    return Effect.gen({ self: this }, function* () {
-      const client = this.client;
-      if (!client) return;
-      const p = yield* loadProject(client, project1, 0);
-      p.padNames = this.livePadNamesFor(project1, p.padNames);
-      // Tempo and name live: the settings reply is current, PADCONF.BIN can lag.
-      const s = yield* Effect.orElseSucceed(client.projectSettings(project1), () => null);
-      if (s) Object.assign(p, { tempo: s.tempo, name: s.name || p.name });
-      this.project = p;
-    }).pipe(Effect.catch((e) => Effect.sync(() => this.log(`(could not read project ${project1}: ${e.message})`))));
-  }
-
-  /** Read the current project again, after something that may have changed it. */
-  private refreshCurrent(): Effect.Effect<void> {
-    return Effect.suspend(() => (this.project ? this.refreshProject(this.project.project) : Effect.void));
+  /** The project the unit is in. */
+  currentProject(): Effect.Effect<number, UnitError> {
+    return Effect.andThen(this.ensure(), Effect.flatMap(this.requireClient(), (c) => c.whereItIs(Effect.succeed)));
   }
 
   /** Reconnect now if something is missing, rather than when keepConnected next looks. At most every 2 s. */
@@ -377,7 +375,7 @@ export class LiveSession {
   status() {
     return Effect.gen({ self: this }, function* () {
       yield* this.ensure();
-      const unit = this.client ? yield* this.selection(this.client).pipe(Effect.catch((e) => Effect.succeed({ error: e.message }))) : null;
+      const { unit, project } = this.client ? yield* this.selection(this.client).pipe(Effect.catch((e) => Effect.succeed({ unit: { error: e.message }, project: null }))) : { unit: null, project: null };
       return {
         connection: {
           serial: this.device?.serialPath ?? null,
@@ -386,8 +384,10 @@ export class LiveSession {
         },
         firmware: this.firmware,
         unit,
-        project: this.project && { number: this.project.project, name: this.project.name, tempo: this.project.tempo, nonStockData: this.project.nonStock },
+        project,
         tempoFromClock: this.clockBpm() ?? null,
+        // The latest few, so an agent that hasn't been following events still sees that something changed.
+        changedByHand: this.events.latest("changed", 5),
         history: {
           ...(({ undoDepth, redoDepth }) => ({ undoDepth, redoDepth }))(this.history.stacks(0)),
           lastChange: this.history.stacks(1).undo[0]?.label ?? null,
@@ -402,11 +402,15 @@ export class LiveSession {
 
   private selection(client: Sp404Client) {
     return Effect.gen({ self: this }, function* () {
-      const s = yield* client.status();
-      const pad = s.bank * 16 + s.pad;
-      const unit = { project: s.project + 1, bank: BANKS[s.bank], selectedPad: padLabel(pad), selectedPadName: this.padName(pad), sounding: s.position !== null, onMenuScreen: s.workingMode !== 0 };
-      if (this.project?.project !== s.project + 1) yield* this.refreshProject(s.project + 1);
-      return unit;
+      // Not halfway a change of ours, when the unit may be in another project.
+      const s = yield* client.whereItIs(() => client.status());
+      const pad = s.bank * 16 + s.pad, number = s.project + 1;
+      const [name] = (yield* this.view.padNames([pad], number)).slice(pad);
+      const settings = yield* client.projectSettings(number);
+      return {
+        unit: { project: number, bank: BANKS[s.bank], selectedPad: padLabel(pad), selectedPadName: name ?? "", sounding: s.position !== null, onMenuScreen: s.workingMode !== 0 },
+        project: { number, name: settings.name, tempo: settings.tempo, tempoNow: tempoHeard(settings, s.bank), nonStockData: yield* this.nonStock(number) },
+      };
     });
   }
 
@@ -440,29 +444,37 @@ export class LiveSession {
     return inside.length >= hits.length * 0.8 ? { hits, ref, outside: 0 } : none;
   }
 
-  analyze(seconds = 16, bpm?: number): GrooveReport & { hitsOutsideTheClick?: number } {
+  /** Names of the pads hit in the last `seconds`. */
+  hitNames(seconds: number): Effect.Effect<string[]> {
+    return Effect.suspend(() => this.view.padNames(new Set(this.hits(seconds).map((h) => h.pad))));
+  }
+
+  analyze(seconds = 16, bpm?: number, padNames: string[] = []): GrooveReport & { hitsOutsideTheClick?: number } {
     const { hits, ref, outside } = this.take(seconds, bpm);
-    const r = grooveReport(hits, { padNames: this.padNames, bpm, ...(ref ? { reference: ref } : { clockBpm: this.clockBpm() }) });
+    const r = grooveReport(hits, { padNames, bpm, ...(ref ? { reference: ref } : { clockBpm: this.clockBpm() }) });
     return outside ? { ...r, hitsOutsideTheClick: outside } : r;
   }
 
   /**
    * Compare the last `seconds` of playing with a target pattern (a practice drill). Tempo: what
-   * this server played along with it, else the one given, else MIDI clock, else the project's.
+   * this server played along with it, else the one given, else MIDI clock, else the one set on the unit.
    */
   compare(seconds: number, target: Pattern, bpm?: number): Effect.Effect<DrillReport & { tempoSource: string; hitsOutsideTheClick?: number }, UnitError> {
-    return attempt(() => {
-      const { hits, ref, outside } = this.take(seconds, bpm);
+    return Effect.gen({ self: this }, function* () {
+      const { hits, ref, outside } = yield* attempt(() => this.take(seconds, bpm));
       const clock = bpm || ref ? undefined : this.clockBpm();
-      const tempo = ref?.bpm ?? bpm ?? clock ?? this.project?.tempo;
-      if (!tempo) throw new Problem({ message: "tempo unknown: pass bpm" });
+      const tempo = ref?.bpm ?? bpm ?? clock ?? (yield* this.view.tempoNow())?.bpm;
       const { notes, bars, beatsPerBar } = patternToSteps(target);
+      const padNames = yield* this.view.padNames(new Set([...hits.map((h) => h.pad), ...notes.map((n) => parsePadLabel(n.pad))]));
+      return yield* attempt(() => {
+      if (!tempo) throw new Problem({ message: "tempo unknown: pass bpm" });
       const report = compareToTarget(hits, { notes: notes.map((n) => ({ step: n.step, pad: parsePadLabel(n.pad), velocity: n.velocity })), steps: bars * beatsPerBar * 4, stepsPerBar: beatsPerBar * 4 }, tempo, {
         reference: ref ?? undefined,
-        padNames: this.padNames,
+        padNames,
       });
       const source = ref ? (ref.against === "MIDI clock" ? "clock" : "playback") : bpm ? "given" : clock ? "clock" : "project";
       return { tempoSource: source, ...(outside ? { hitsOutsideTheClick: outside } : {}), ...report };
+      });
     });
   }
 
@@ -585,7 +597,6 @@ export class LiveSession {
       yield* attempt(() => projectDir(project1));
       yield* (yield* this.requireClient()).selectProject(project1);
       this.events.push({ type: "agent", action: "select-project", detail: project1 });
-      yield* this.refreshProject(project1);
     }));
   }
 
@@ -613,21 +624,20 @@ export class LiveSession {
     return Effect.suspend(() => this.device?.persist ?? Effect.void).pipe(Effect.catch((e) => Effect.sync(() => this.log(`(could not save the simulated unit: ${e.message})`))));
   }
 
-  /** Everything that changes the unit goes through here: it runs to its end, and the simulated unit is saved after it. */
-  private changingUnit<A, E>(run: Effect.Effect<A, E>): Effect.Effect<A, E> {
+  /** Everything that changes the unit goes through here: it runs to its end, what was seen of `keys` is dropped, and the simulated unit is saved. */
+  private changingUnit<A, E>(keys: string[], run: Effect.Effect<A, E>): Effect.Effect<A, E> {
     return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
       yield* this.ensure();
       this.changing++;
-      return yield* run.pipe(Effect.ensuring(Effect.suspend(() => { this.changing--; return this.persist(); })));
+      return yield* run.pipe(Effect.ensuring(Effect.suspend(() => { this.view.forget(keys); this.changing--; return this.persist(); })));
     }));
   }
 
   /** Run a change under version control and log it on the timeline. */
   private change<R, E>(label: string, keys: string[], apply: Effect.Effect<R, E>): Effect.Effect<{ result: R; change: ChangeInfo }, E | UnitError> {
     return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
-      const r = yield* this.changingUnit(this.history.change(label, keys, apply));
+      const r = yield* this.changingUnit(keys, this.history.change(label, keys, apply));
       this.events.push({ type: "agent", action: "change", detail: { id: r.change.id, label, commit: r.change.commit } });
-      if (this.project && keys.some((k) => k.includes(`PROJECT_${String(this.project!.project).padStart(2, "0")}`))) yield* this.refreshCurrent();
       return r;
     }));
   }
@@ -637,15 +647,35 @@ export class LiveSession {
     return Effect.flatMap(this.requireClient(), (c) => c.inProject(project1, use(c)));
   }
 
-  /** A note for the agent when DOOM OS might keep its own copy of what was changed. */
-  private doomNote(what: string): string[] {
-    return this.firmware === "doomos" ? [`DOOM OS keeps its own data alongside ${what}, and writing them from outside hasn't been tested. Ask the person to check the unit; undo if it's wrong.`] : [];
+  /** What the person said about patterns written from here into DOOM OS. Kept next to the change history, so it's asked once. */
+  private get doomAnswerFile() { return join(dirname(this.history.dir), "doom-os.json"); }
+  private askedDoom = false;
+
+  private doomAnswer(): { patternsWork: boolean; at: string } | null {
+    try { return JSON.parse(readFileSync(this.doomAnswerFile, "utf8")); } catch { return null; }
+  }
+
+  confirmDoomOs(patternsWork: boolean): Effect.Effect<void, UnitError> {
+    return attempt(() => {
+      mkdirSync(dirname(this.doomAnswerFile), { recursive: true });
+      writeFileSync(this.doomAnswerFile, JSON.stringify({ patternsWork, at: new Date().toISOString() }) + "\n");
+    });
+  }
+
+  /** What the agent should know about the pattern it just wrote, if DOOM OS is on the unit. */
+  private doomNote(): string[] {
+    if (this.firmware !== "doomos") return [];
+    const said = this.doomAnswer();
+    if (said) return said.patternsWork ? [] : [`On ${said.at.slice(0, 10)} the person said that patterns written from here don't come out right in DOOM OS. Check with them, and undo if it's wrong. If it works now, record that with confirm_doom_os.`];
+    if (this.askedDoom) return [];
+    this.askedDoom = true;
+    return ["DOOM OS keeps its own data for each project, and nobody has confirmed yet that it takes patterns written from outside. Ask the person, once, if this one plays right in DOOM OS, and record what they say with confirm_doom_os. If it's wrong, undo."];
   }
 
   writePattern = Effect.fnUntraced(function* (this: LiveSession, project1: number, slot: number, p: Pattern) {
     const { path, data } = yield* attempt(() => ({ path: patternPath(project1, slot), data: serializePattern(p) }));
     const r = yield* this.change(`write pattern ${padLabel(slot)} in project ${project1}`, [fileKey(path)], Effect.flatMap(this.requireClient(), (c) => c.writePatternLive(project1, path, data)));
-    return { path, change: r.change, notes: this.doomNote("patterns") };
+    return { path, change: r.change, notes: this.doomNote() };
   });
 
   deletePattern = Effect.fnUntraced(function* (this: LiveSession, project1: number, slot: number) {
@@ -749,20 +779,19 @@ export class LiveSession {
     return { project: project1, src: padLabel(src), dst: padLabel(dst), mode, change: r.change };
   });
 
-  projectSettings(project1: number) {
-    return Effect.andThen(this.ensure(), Effect.flatMap(this.requireClient(), (c) => c.projectSettings(project1)));
-  }
-
-  editProject = Effect.fnUntraced(function* (this: LiveSession, project1: number, edit: SettingsEdit) {
+  editProject = Effect.fnUntraced(function* (this: LiveSession, project1: number, { tempoHeard: heard, ...edit }: SettingsEdit & { tempoHeard?: number }) {
     const apply = this.inProject(project1, (c) => Effect.gen(function* () {
       const cur = yield* c.projectSettings(project1);
-      const plan = yield* attempt(() => planSettings(cur, edit));
+      const { bank } = yield* c.status();
+      const plan = yield* attempt(() => planSettings(cur, heard === undefined ? edit : setTempoHeard(cur, bank, heard, edit)));
       if (plan.params.length) yield* c.setParams(GLOBAL_TARGET, plan.params);
       if (plan.name !== undefined) yield* c.setProjectName(project1, plan.name);
-      return yield* c.projectSettings(project1);
+      const settings = yield* c.projectSettings(project1);
+      return { settings, tempoNow: tempoHeard(settings, bank) };
     }));
-    const r = yield* this.change(`set ${Object.keys(edit).join(", ")} on project ${project1}`, [projectKey(project1)], apply);
-    return { settings: r.result, change: r.change };
+    const what = [...(heard === undefined ? [] : ["tempo"]), ...Object.keys(edit)].join(", ");
+    const r = yield* this.change(`set ${what} on project ${project1}`, [projectKey(project1)], apply);
+    return { ...r.result, change: r.change };
   });
 
   /** Change an effect over MIDI CC (BUS 1-4 or INPUT). Versioned with the values we set. */
@@ -791,9 +820,9 @@ export class LiveSession {
 
   private walk(which: "undo" | "redo", steps: number) {
     return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
-      const r = yield* this.changingUnit(this.history[which](steps));
+      const keys = this.history.stacks(steps)[which].flatMap((e) => e.keys);
+      const r = yield* this.changingUnit(keys, this.history[which](steps));
       if (r.length) this.events.push({ type: "agent", action: which, detail: r.map((x) => ({ id: x.id, label: x.label })) });
-      yield* this.refreshCurrent();
       return r;
     }));
   }
