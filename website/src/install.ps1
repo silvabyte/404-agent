@@ -13,14 +13,15 @@
 	$ProgressPreference = 'SilentlyContinue' # the progress bar makes PowerShell 5 download many times slower
 	[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-	$app = if ($env:SP404_AGENT_APP) { $env:SP404_AGENT_APP } else { Join-Path $env:LOCALAPPDATA 'Programs\404-agent' }
-	$from = if ($env:SP404_AGENT_DOWNLOAD) { $env:SP404_AGENT_DOWNLOAD } else { 'https://github.com/silvabyte/404-agent/releases/latest/download' }
-	$pack = '404-agent-windows-x64.zip' # Windows on ARM runs it too
-	$exe = Join-Path $app '404-agent.exe'
-	$new = Join-Path ([IO.Path]::GetTempPath()) ('404-agent-' + [Guid]::NewGuid())
-
 	try {
 		if ([Environment]::OSVersion.Platform -ne 'Win32NT') { throw 'this is for Windows. On Linux and macOS:  curl -fsSL https://404agent.dev/install.sh | sh' }
+
+		$app = if ($env:SP404_AGENT_APP) { $env:SP404_AGENT_APP } else { Join-Path $env:LOCALAPPDATA 'Programs\404-agent' }
+		$from = if ($env:SP404_AGENT_DOWNLOAD) { $env:SP404_AGENT_DOWNLOAD } else { 'https://github.com/silvabyte/404-agent/releases/latest/download' }
+		$pack = '404-agent-windows-x64.zip' # Windows on ARM runs it too
+		$exe = Join-Path $app '404-agent.exe'
+		$new = Join-Path ([IO.Path]::GetTempPath()) ('404-agent-' + [Guid]::NewGuid())
+
 		if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'install git first, open a new terminal, then run this again:  winget install Git.Git' }
 		if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { Write-Host 'Note: install ffmpeg too, to load mp3 and flac:  winget install Gyan.FFmpeg' }
 		if ((Test-Path $app) -and (Get-ChildItem $app -Force) -and -not (Test-Path $exe)) { throw "$app is in the way. Move it, then run this again." }
@@ -66,7 +67,7 @@
 		Write-Host "404-agent: $($_.Exception.Message)" -ForegroundColor Red
 		return
 	}
-	finally { Remove-Item $new -Recurse -Force -ErrorAction SilentlyContinue }
+	finally { if ($new) { Remove-Item $new -Recurse -Force -ErrorAction SilentlyContinue } }
 
 	$home404 = if ($env:SP404_AGENT_HOME) { $env:SP404_AGENT_HOME } else { Join-Path $env:USERPROFILE '.404-agent' }
 	if ($args.Count) { & $exe @args }
