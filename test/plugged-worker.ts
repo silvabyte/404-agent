@@ -1,5 +1,5 @@
 /** The far end of the cable in plugged.ts. */
-import { dlopen, FFIType, type Pointer } from "bun:ffi";
+import { dlopen, FFIType } from "bun:ffi";
 import { closeSync, constants, openSync, readSync, rmSync, symlinkSync, writeSync } from "node:fs";
 import type { Transport } from "../src/device/transport";
 import { FakeSp404 } from "../src/device/fake";
@@ -18,7 +18,8 @@ const { symbols: c } = dlopen("libc.so.6", {
   posix_openpt: { args: [FFIType.i32], returns: FFIType.i32 },
   grantpt: { args: [FFIType.i32], returns: FFIType.i32 },
   unlockpt: { args: [FFIType.i32], returns: FFIType.i32 },
-  ptsname: { args: [FFIType.i32], returns: FFIType.cstring },
+  // Not ptsname: its answer is shared by the whole process, so two units plugged in at once could get one terminal.
+  ptsname_r: { args: [FFIType.i32, FFIType.ptr, FFIType.u64], returns: FFIType.i32 },
 });
 
 /** One pseudo-terminal: `path` is the computer's end. */
@@ -30,8 +31,9 @@ class Wire {
 
   constructor(private path: string, private onData: (b: Uint8Array) => void) {
     this.fd = c.posix_openpt(constants.O_RDWR | constants.O_NONBLOCK | constants.O_NOCTTY);
-    if (this.fd < 0 || c.grantpt(this.fd) || c.unlockpt(this.fd)) throw new Error("no pseudo-terminal");
-    const end = String(c.ptsname(this.fd));
+    const name = new Uint8Array(64);
+    if (this.fd < 0 || c.grantpt(this.fd) || c.unlockpt(this.fd) || c.ptsname_r(this.fd, name, name.length)) throw new Error("no pseudo-terminal");
+    const end = new TextDecoder().decode(name.subarray(0, name.indexOf(0)));
     // Held open: with nobody at the other end, reading here fails.
     this.held = openSync(end, constants.O_RDWR | constants.O_NOCTTY);
     Bun.spawnSync(["stty", "-F", end, "raw", "-echo"]);
