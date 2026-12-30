@@ -171,7 +171,8 @@ test.concurrent("once 404-agent has let go of the 404, plugging it in doesn't ma
   await run(session.close());
   const cursor = session.events.cursor;
   await unit.plug();
-  expect(existsSync(unit.serial)).toBe(true);
+  // Windows can't say whether a pipe is there without opening it.
+  if (process.platform !== "win32") expect(existsSync(unit.serial)).toBe(true);
   await pause(2500);
   expect(session.events.since(cursor)).toEqual([]);
   expect(session.client).toBeNull();

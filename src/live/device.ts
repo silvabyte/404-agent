@@ -1,7 +1,7 @@
 /**
  * Opening the unit: the USB serial link (file API + status) and the USB MIDI port. Shared by the CLI and the MCP server. `fake` swaps in the simulated unit.
  */
-import { existsSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import { Effect, type Scope } from "effect";
 import { attempt, DeviceUnavailable, messageOf, type Problem, type UnitError, type WriteRefused } from "../errors";
@@ -9,7 +9,7 @@ import { Sp404Client } from "../device/client";
 import { FakeSp404 } from "../device/fake";
 import { unknownProjectEntries } from "../device/firmware";
 import type { FirmwareMode } from "../device/safety";
-import { keepLooking } from "../device/usb";
+import { keepLooking, pathThere } from "../device/usb";
 import { findSerialPorts, openSerial, serialOpenHint, type Transport } from "../device/transport";
 import { readPadNames } from "./view";
 import type { ProjectSettings } from "../formats/project";
@@ -135,7 +135,7 @@ export function serialThere(port?: string): boolean {
   if (!port) return findSerialPorts(true).length > 0;
   // Windows has COM ports as names, not files.
   const com = /^(?:\\\\\.\\)?(COM\d+)$/i.exec(port)?.[1]?.toUpperCase();
-  return com ? keepLooking().some((p) => p.path.toUpperCase() === `\\\\.\\${com}`) : existsSync(port);
+  return com ? keepLooking().some((p) => p.path.toUpperCase() === `\\\\.\\${com}`) : pathThere(port);
 }
 
 /** Whether there's a port to open, without opening it. Cheap enough to ask every few seconds. */

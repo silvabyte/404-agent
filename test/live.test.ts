@@ -24,7 +24,7 @@ const OTHERS = ["events", "analyze_playing", "capture_playing", "compare_playing
 async function look(a: Agent) {
   const { unit, project } = (await a.call("status")).data;
   const answers: Record<string, unknown> = { unit, project };
-  for (const [tool, args] of LOOKS) answers[`${tool} ${JSON.stringify(args)}`] = (await a.call(tool, args)).text.replaceAll(a.home, "~");
+  for (const [tool, args] of LOOKS) answers[`${tool} ${JSON.stringify(args)}`] = (await a.call(tool, args)).text.replaceAll(JSON.stringify(a.home).slice(1, -1), "~");
   await a.call("stop_playback");
   return answers;
 }

@@ -31,7 +31,7 @@ test("root's script puts the rule in place and applies it to a 404 that's alread
 });
 
 const canVerify = Bun.which("udevadm") && Bun.spawnSync(["udevadm", "verify", "--help"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
-test.skipIf(!canVerify)("udev accepts the rules without a warning", () => {
+anywhere.skipIf(process.platform !== "linux" || !canVerify)("udev accepts the rules without a warning", () => {
   const file = join(dir, "70-check.rules");
   writeFileSync(file, udevRules(1000));
   const r = Bun.spawnSync(["udevadm", "verify", file], { stdout: "pipe", stderr: "pipe" });

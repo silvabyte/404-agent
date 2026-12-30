@@ -4,6 +4,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { messageOf } from "../errors";
 import { beside } from "../self";
 import type { Port } from "./port";
 
@@ -53,6 +54,12 @@ function missing(e: Error): Error {
   return new Error(`${helper()} is missing. ${process.env.SP404_AGENT_USB ? "" : "Install 404-agent again, or in a copy of the source run: bun scripts/build.ts --usb"}`.trim());
 }
 
+/**
+ * Is there something at a path given with --port or --midi? For Windows' device names, like a pipe from an emulator, the
+ * only way to know is to open it, so they count as there.
+ */
+export const pathThere = (path: string) => (process.platform === "win32" && path.startsWith("\\\\") ? true : existsSync(path));
+
 /** The helper's exit codes, as the errors Linux gives for the same. */
 const CODES: Record<number, string> = { 2: "EBUSY", 3: "EACCES", 4: "ENOENT" };
 
@@ -95,15 +102,20 @@ export async function openHelped(kind: "serial" | "midi", path: string): Promise
     }
     // Said at once: what a plugged-out unit was asked shouldn't wait for the helper to end.
     lose("the port closed");
-  })().catch((e) => lose(String(e)));
+  })().catch((e) => lose(messageOf(e)));
 
   return {
     write: (bytes) => {
       if (!open) throw new Error("the port is closed");
       if (lost !== undefined) throw new Error(lost);
-      // It's written after this returns, so the caller may use its buffer again.
-      p.stdin.write(bytes.slice());
-      Promise.resolve(p.stdin.flush()).catch((e) => lose(String(e)));
+      // The cable can come out right now, and the helper with it. That shows here, or only once this has returned.
+      try {
+        // Written after this returns, so the caller may use its buffer again.
+        for (const sent of [p.stdin.write(bytes.slice()), p.stdin.flush()]) Promise.resolve(sent).catch((e) => lose(messageOf(e)));
+      } catch (e) {
+        lose(messageOf(e));
+        throw e;
+      }
     },
     onData: (cb) => { listeners.push(cb); },
     onLost: (cb) => { onLost = cb; if (lost !== undefined) cb(lost); },

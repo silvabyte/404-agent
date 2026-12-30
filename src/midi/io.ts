@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { Data, Effect, type Scope } from "effect";
 import { openPort } from "../device/port";
 import { namesIn } from "../device/transport";
-import { keepLooking, openHelped, usbPorts, viaHelper } from "../device/usb";
+import { keepLooking, openHelped, pathThere, usbPorts, viaHelper } from "../device/usb";
 import { messageOf } from "../errors";
 
 export interface MidiPort {
@@ -68,7 +68,7 @@ async function rawMidi(path: string): Promise<MidiPort> {
 }
 
 /** Whether a port given with --midi is there. */
-export const midiThere = (midi: string): boolean => (viaHelper && !isPath(midi) ? listMidi(true).some((m) => m.path === midi) : existsSync(midi));
+export const midiThere = (midi: string): boolean => (viaHelper && !isPath(midi) ? listMidi(true).some((m) => m.path === midi) : pathThere(midi));
 
 /** How to see for yourself what MIDI ports there are. */
 export const midiCheck = (platform: string = process.platform): string =>

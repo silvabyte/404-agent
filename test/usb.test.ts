@@ -112,7 +112,8 @@ describe.if(windows)("the background link on Windows", () => {
     const home = mkdtempSync(join(dir, "k ü-")), log = join(home, "link.log"), file = join(home, "link.txt");
     writeFileSync(file, keepFile(log, [process.execPath, CHILD, ...command], { GREETING: "hallo ü" }));
     const said = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
-    const keeper = Bun.spawn([beside("404-agent-usb"), "keep", file], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    // Detached, as startup.ts does: Windows turns Ctrl-C off for what is started that way.
+    const keeper = Bun.spawn([beside("404-agent-usb"), "keep", file], { detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
     ended.push(() => keeper.kill());
     const stop = async () => { const p = Bun.spawn([beside("404-agent-usb"), "stop", file]); return p.exited; };
     return { said, keeper, stop };

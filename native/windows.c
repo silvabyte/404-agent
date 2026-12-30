@@ -390,6 +390,12 @@ static void keep(const wchar_t *file) {
   if (got != WAIT_OBJECT_0 && got != WAIT_ABANDONED) return; /* it's running already */
   ResetEvent(stop);
 
+  /*
+   * 404-agent starts this in a process group of its own, and Windows turns Ctrl-C off in those, also for every program they
+   * start. The command has to hear it, or it can't finish what it's doing when it's stopped.
+   */
+  SetConsoleCtrlHandler(NULL, FALSE);
+
   /* Whatever happens to this program, the command goes with it. */
   HANDLE job = CreateJobObjectW(NULL, NULL);
   JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = { 0 };
