@@ -9,12 +9,25 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.7.1 (2026-12-30)
+
 - Playing along takes far fewer calls. While your agent followed you play, it made one call per note, and each call sends the whole conversation again. Now it makes one per phrase: `events` with `waitMs` waits until you pause for 2 seconds. `pauseMs` changes that, and 0 returns at the first event as before. Sessions that only write beats or load sounds make as many calls as they did.
 - Shorter answers from the tools, with the same facts. Patterns come as grids that also show velocities and held notes; ask for `notes` to get every note too. `events` lists hits compactly, one line for a knob's turn. `project`, `list_files`, `changes`, `history` and others are shorter as well, and `project` can show one bank.
 - `write_pattern` takes the `.BIN` from `capture_playing` as `file`, so a take goes onto the 404 exactly as played.
 - The guide is split into pages (practice, MIDI, DOOM OS), read when they're needed. On DOOM OS, `status` tells agents which page to read.
 - If you parse what `404-agent call` prints: the answers of `project`, `read_pattern`, `capture_playing`, `list_files`, `find_files`, `load_kit`, `events`, `set_project`, `analyze_sample`, `analyze_playing`, `compare_playing`, `changes`, `history` and `status` have a new shape.
 - Fixed: `undo` and `redo` answered with the whole change history. `events` could skip a hit that came in while it was answering.
+
+<details><summary>Commits</summary>
+
+### Changes
+- Answer agents in fewer calls and fewer tokens ([762ece3](https://github.com/silvabyte/404-agent/commit/762ece3471d895635b4f4d6838509823693bd3d2))
+- Let agents choose how long events waits, and show synth and settings in full ([55a962f](https://github.com/silvabyte/404-agent/commit/55a962f364cefa468b6d5da3f8b2e497d3d269c3))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.7.0...v0.7.1
+
 ## 0.7.0 (2026-12-30)
 
 - DOOM OS instruments load from chat: "put the FM synth on B1". All 20 of them, by name, with any settings changed, or as whole kits. They play live and can be edited in DOOM OS. `copyFrom` copies a bank from another project, instruments and all.
