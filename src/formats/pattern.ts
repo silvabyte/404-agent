@@ -56,15 +56,20 @@ export function isNoteRecord(r: Uint8Array): boolean {
   return r[1]! >= NOTE_BASE && r[1]! <= 0x7f;
 }
 
+/** The pad a note record plays, or -1. */
+function padOf(r: Uint8Array): number {
+  const idx = r[1]! - NOTE_BASE; // 0..80 within the group
+  const pad = (r[2]! & 0x0f) * 80 + idx;
+  return idx < 80 && pad < 160 ? pad : -1;
+}
+
 export function notes(p: Pattern): Note[] {
   const out: Note[] = [];
   let tick = 0;
   for (const r of p.records) {
     if (isNoteRecord(r)) {
-      const idx = r[1]! - NOTE_BASE; // 0..80 within the group
-      const group = r[2]! & 0x0f;
-      const pad = group * 80 + idx;
-      if (idx < 80 && pad < 160) {
+      const pad = padOf(r);
+      if (pad >= 0) {
         out.push({ tick, pad, velocity: r[4]!, offVelocity: r[5]!, gate: r[6]! | (r[7]! << 8), pitch: r[3]! });
       }
     }
@@ -103,38 +108,87 @@ export function buildPattern(input: Array<Partial<Note> & { tick: number; pad: n
     .sort((a, b) => a.n.tick - b.n.tick || a.order - b.order)
     .map(({ n }) => n);
 
-  type Anchor = { tick: number; bytes: number[] };
-  const anchors: Anchor[] = [];
-  if (sorted.length === 0 || sorted[0]!.tick > 0) anchors.push({ tick: 0, bytes: [0, TYPE_FILLER, 0, 0, 0, 0, 0, 0] });
-  for (const n of sorted) {
-    if (!Number.isInteger(n.pad) || n.pad < 0 || n.pad > 159) throw new RangeError(`bad pad ${n.pad}`);
-    const group = n.pad >= 80 ? 1 : 0;
-    const idx = n.pad - group * 80;
-    const vel = clamp(Math.round(n.velocity ?? 127), 1, 127);
-    const gate = clamp(Math.round(n.gate ?? PPQ / 4), 1, Math.min(30720, endTick - n.tick));
-    anchors.push({ tick: n.tick, bytes: [0, NOTE_BASE + idx, group, n.pitch ?? 0, vel, n.offVelocity ?? 64, gate & 0xff, gate >> 8] });
-  }
+  return {
+    records: layOut(sorted.map((n) => ({ tick: n.tick, bytes: noteBytes(n, endTick) })), endTick),
+    end: Uint8Array.from([0, TYPE_END, 0, 0, 0, 0, 0, 0]),
+    trailer: Uint8Array.from([bars, 0, 0, 0, tsCode(beatsPerBar), 0x80, bars, 1]),
+    rest: new Uint8Array(0),
+  };
+}
 
+type NoteIn = Partial<Note> & { tick: number; pad: number };
+/** A record and when it happens. Its first byte, the time to the next one, is filled in by layOut. */
+interface Event { tick: number; bytes: Uint8Array }
+
+function noteBytes(n: NoteIn, endTick: number): Uint8Array {
+  if (!Number.isInteger(n.pad) || n.pad < 0 || n.pad > 159) throw new RangeError(`bad pad ${n.pad}`);
+  const group = n.pad >= 80 ? 1 : 0;
+  const vel = clamp(Math.round(n.velocity ?? 127), 1, 127);
+  const gate = clamp(Math.round(n.gate ?? PPQ / 4), 1, Math.min(30720, endTick - n.tick));
+  return Uint8Array.from([0, NOTE_BASE + n.pad - group * 80, group, n.pitch ?? 0, vel, n.offVelocity ?? 64, gate & 0xff, gate >> 8]);
+}
+
+/** Records for events in order, with fillers for gaps over 255 ticks. */
+function layOut(events: Event[], endTick: number): Uint8Array[] {
+  const anchors = events.length && events[0]!.tick === 0 ? events : [{ tick: 0, bytes: Uint8Array.from([0, TYPE_FILLER, 0, 0, 0, 0, 0, 0]) }, ...events];
   const records: Uint8Array[] = [];
   anchors.forEach((a, k) => {
     const next = k + 1 < anchors.length ? anchors[k + 1]!.tick : endTick;
     let gap = next - a.tick;
-    const first = Uint8Array.from(a.bytes);
+    const first = a.bytes.slice();
     first[0] = Math.min(gap, 255);
     records.push(first);
-    gap -= first[0];
+    gap -= first[0]!;
     while (gap > 0) {
       const d = Math.min(gap, 255);
       records.push(Uint8Array.from([d, TYPE_FILLER, 0, 0, 0, 0, 0, 0]));
       gap -= d;
     }
   });
-  return {
-    records,
-    end: Uint8Array.from([0, TYPE_END, 0, 0, 0, 0, 0, 0]),
-    trailer: Uint8Array.from([bars, 0, 0, 0, tsCode(beatsPerBar), 0x80, bars, 1]),
-    rest: new Uint8Array(0),
-  };
+  return records;
+}
+
+/** Everything in a pattern but the fillers: notes, control changes, and records nobody knows the meaning of. */
+function events(p: Pattern): Event[] {
+  const out: Event[] = [];
+  let tick = 0;
+  for (const bytes of p.records) {
+    if (bytes[1] !== TYPE_FILLER || bytes.subarray(2).some((b) => b)) out.push({ tick, bytes });
+    tick += bytes[0]!;
+  }
+  return out;
+}
+
+/** The same pattern with other events and length. */
+function rebuild(p: Pattern, evs: Event[], bars: number): Pattern {
+  const old = info(p), endTick = bars * old.beatsPerBar * PPQ;
+  const kept = evs.filter((e) => e.tick < endTick).map((e) => {
+    if (!isNoteRecord(e.bytes)) return e;
+    // Notes end where the pattern does.
+    const bytes = e.bytes.slice(), gate = Math.min(bytes[6]! | (bytes[7]! << 8), endTick - e.tick);
+    bytes[6] = gate & 0xff; bytes[7] = gate >> 8;
+    return { tick: e.tick, bytes };
+  });
+  const trailer = p.trailer.slice();
+  trailer[0] = bars;
+  if (trailer[6] === old.bars) trailer[6] = bars;
+  return { ...p, records: layOut(kept, endTick), trailer };
+}
+
+/** Replace `pads`' notes from tick `from` up to `to` with `add`. The rest stays, down to its timing and effect changes. */
+export function editPattern(p: Pattern, e: { bars: number; pads: Set<number>; from: number; to: number; add: NoteIn[] }): Pattern {
+  const endTick = e.bars * info(p).beatsPerBar * PPQ;
+  const kept = events(p).filter((x) => !(x.tick >= e.from && x.tick < e.to && isNoteRecord(x.bytes) && e.pads.has(padOf(x.bytes))));
+  return rebuild(p, [...kept, ...e.add.map((n) => ({ tick: n.tick, bytes: noteBytes(n, endTick) }))].sort((a, b) => a.tick - b.tick), e.bars);
+}
+
+/** The pattern `times` in a row. */
+export function repeatPattern(p: Pattern, times: number): Pattern {
+  if (times === 1) return p;
+  const { bars, endTick } = info(p);
+  if (!Number.isInteger(times)) throw new RangeError(`a pattern of ${bars} bars doesn't fit a whole number of times in ${bars * times}`);
+  const evs = events(p).filter((e) => e.tick < endTick);
+  return rebuild(p, Array.from({ length: times }, (_, k) => evs.map((e) => ({ ...e, tick: e.tick + k * endTick }))).flat(), bars * times);
 }
 
 function clamp(v: number, lo: number, hi: number) {

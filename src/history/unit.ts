@@ -22,8 +22,6 @@ export const FX_CC = { switch: 19, effect: 83, ctrl: { 1: 16, 2: 17, 3: 18, 4: 8
 
 export interface UnitHost {
   client: Effect.Effect<Sp404Client, DeviceUnavailable>;
-  /** Called whenever a pad is read from the unit, so callers can keep live names current. */
-  onPad?(project: number, block: PadBlock): void;
   fx: Record<string, FxState>;
   sendCc(channel: number, controller: number, value: number): Effect.Effect<void, UnitError>;
 }
@@ -70,7 +68,6 @@ export class UnitStore implements UnitIO {
         }
         case "pad": {
           const b = yield* client.inProject(k.project, client.readPad(k.pad));
-          this.host.onPad?.(k.project, b);
           return padDoc(b, isEmpty(b) ? null : yield* smpChannels(client, smpPath(k.project, k.pad)));
         }
         case "project":

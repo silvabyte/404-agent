@@ -28,8 +28,35 @@ const filteredSynth = (computer: Computer["Service"], pcm: Pcm, filters: string)
   (tmp) => Effect.promise(() => Bun.file(tmp).delete().catch(() => {})),
 );
 
-/** Audio from a local file, a synth spec, or a file run through ffmpeg filters. */
-export const sourceAudio = Effect.fnUntraced(function* (computer: Computer["Service"], a: { file?: string; synth?: SynthSpec; filters?: string }): Effect.fn.Return<{ pcm: Pcm; source: string }, UnitError> {
+export const AUDIO_EXT = /\.(wav|wave|aif|aiff|flac|mp3|ogg|m4a|aac|opus)$/i;
+/** SD:... is on the unit's card. Any other path is on the computer. */
+export const onCard = (path: string) => /^SD:/i.test(path);
+
+/** Use a sound from the card as a local file, which is gone afterwards. */
+const fromCard = <A, E>({ session, computer }: Sources, path: string, use: (file: string) => Effect.Effect<A, E>) => Effect.gen(function* () {
+  yield* session.ensure();
+  const bytes = yield* (yield* session.requireClient()).readFile(path);
+  return yield* Effect.acquireUseRelease(
+    attempt(() => {
+      const tmp = join(computer.soundsDir(), `.card-${process.pid}-${Date.now()}-${++made}${AUDIO_EXT.exec(path)?.[0].toLowerCase() ?? ""}`);
+      writeFileSync(tmp, bytes);
+      return tmp;
+    }),
+    use,
+    (tmp) => Effect.promise(() => Bun.file(tmp).delete().catch(() => {})),
+  );
+});
+
+const decode = (file: string, filters?: string) => Effect.gen(function* () {
+  const pcm = filters ? yield* filtered(file, filters) : yield* decodeAudio(file);
+  return pcm.channels > 2 ? yield* decodeAudio(file) : pcm;
+});
+
+type Sources = { computer: Computer["Service"]; session: LiveSession };
+
+/** Audio from a file (on the computer or the unit's card), a synth spec, or a file run through ffmpeg filters. */
+export const sourceAudio = Effect.fnUntraced(function* (from: Sources, a: { file?: string; synth?: SynthSpec; filters?: string }): Effect.fn.Return<{ pcm: Pcm; source: string }, UnitError> {
+  const { computer } = from;
   if (a.filters) yield* computer.files.filters(a.filters);
   if (a.synth) {
     const spec = a.synth;
@@ -37,10 +64,10 @@ export const sourceAudio = Effect.fnUntraced(function* (computer: Computer["Serv
     return { pcm: a.filters ? yield* filteredSynth(computer, pcm, a.filters) : pcm, source: "a synthesised sound" };
   }
   if (!a.file) return yield* problem("give file or synth");
+  if (onCard(a.file)) return { pcm: yield* fromCard(from, a.file, (file) => decode(file, a.filters)), source: basename(a.file) };
   const file = yield* computer.files.read(a.file);
   if (!existsSync(file)) return yield* problem(`no such local file: ${a.file}`);
-  const pcm = a.filters ? yield* filtered(file, a.filters) : yield* decodeAudio(file);
-  return { pcm: pcm.channels > 2 ? yield* decodeAudio(file) : pcm, source: basename(a.file) };
+  return { pcm: yield* decode(file, a.filters), source: basename(a.file) };
 });
 
 const HEAD = 1 << 16;

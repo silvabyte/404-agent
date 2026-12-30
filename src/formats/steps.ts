@@ -16,20 +16,22 @@ export interface StepNote {
   lengthSteps?: number;
 }
 
-const STEP = PPQ / 4;
+/** Ticks in a 16th. */
+export const STEP = PPQ / 4;
+
+/** A step note for buildPattern, or null if its pad or step doesn't exist in a pattern of `steps`. */
+export function stepNote(n: StepNote, steps: number): { tick: number; pad: number; velocity: number; gate: number } | null {
+  let pad: number;
+  try { pad = parsePadLabel(n.pad); } catch { return null; }
+  if (!Number.isInteger(n.step) || n.step < 0 || n.step >= steps) return null;
+  return { tick: n.step * STEP, pad, velocity: n.velocity ?? 110, gate: Math.max(1, n.lengthSteps ?? 1) * STEP };
+}
 
 /** Build a pattern from step notes. Bad pad labels and out-of-range steps are dropped and counted. */
 export function stepsToPattern(input: StepNote[], bars: number): { pattern: Pattern; dropped: number } {
   if (!Number.isInteger(bars) || bars < 1 || bars > 64) throw new RangeError(`bars must be 1-64, got ${bars}`);
-  let dropped = 0;
-  const ns = [];
-  for (const n of input) {
-    let pad: number;
-    try { pad = parsePadLabel(n.pad); } catch { dropped++; continue; }
-    if (!Number.isInteger(n.step) || n.step < 0 || n.step >= bars * 16) { dropped++; continue; }
-    ns.push({ tick: n.step * STEP, pad, velocity: n.velocity ?? 110, gate: Math.max(1, n.lengthSteps ?? 1) * STEP });
-  }
-  return { pattern: buildPattern(ns, bars), dropped };
+  const ns = input.flatMap((n) => stepNote(n, bars * 16) ?? []);
+  return { pattern: buildPattern(ns, bars), dropped: input.length - ns.length };
 }
 
 /** The inverse: a pattern as step notes (ticks rounded to the nearest 16th; `offGrid` counts the ones that moved). */

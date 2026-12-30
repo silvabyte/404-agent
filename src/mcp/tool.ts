@@ -57,6 +57,12 @@ export const registrar = (server: McpServer, session: LiveSession): Register => 
   server.registerTool(name, info, ((args: unknown, ctx: ServerContext) => Effect.runPromise(answer(args, ctx), { signal: ctx.mcpReq.signal })) as never);
 };
 
+/** Tell the client how far a long job is, if it asked (a progressToken). That also keeps clients from giving up on it. */
+export const report = (ctx: ServerContext, progress: number, total: number, message: string) => {
+  const progressToken = ctx.mcpReq._meta?.progressToken;
+  return progressToken === undefined ? Effect.void : Effect.ignore(Effect.tryPromise(() => ctx.mcpReq.notify({ method: "notifications/progress", params: { progressToken, progress, total, message } })));
+};
+
 /** Wait `ms`, sending progress each second if the client asked for it (a progressToken). */
 export const waitAWhile = Effect.fnUntraced(function* (ms: number, ctx: ServerContext, message = "listening") {
   const progressToken = ctx.mcpReq._meta?.progressToken;
@@ -67,7 +73,6 @@ export const waitAWhile = Effect.fnUntraced(function* (ms: number, ctx: ServerCo
     yield* Effect.sleep(Math.min(left, 1000));
     // Timers can fire a hair early. The last sliver isn't worth another message.
     if (progressToken === undefined || end - Date.now() <= 50) continue;
-    const params = { progressToken, progress: ++progress, total: Math.ceil(ms / 1000), message: `${message}: ${Math.ceil((end - Date.now()) / 1000)} s left` };
-    yield* Effect.ignore(Effect.tryPromise(() => ctx.mcpReq.notify({ method: "notifications/progress", params })));
+    yield* report(ctx, ++progress, Math.ceil(ms / 1000), `${message}: ${Math.ceil((end - Date.now()) / 1000)} s left`);
   }
 });

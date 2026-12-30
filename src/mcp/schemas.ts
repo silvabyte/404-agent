@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { attempt } from "../errors";
 import { BUS_FX, CHROMATIC, GROOVES, HUMANIZE, PLAY_MODES } from "../formats/padblock";
+import { GRID_LETTERS } from "../formats/compose";
 import { parsePadLabel } from "../formats/pads";
 
 export const PadLabel = z.string().describe("Pad label, A1..J16 (bank letter + pad number)");
@@ -16,8 +17,11 @@ export const Project = z.number().int().min(1).max(16).optional().describe("Proj
 // Waits stay under 50 s: MCP SDK clients time requests out at 60 s by default.
 export const Listen = z.number().min(1).max(50).optional().describe("Wait this long first, while the person plays; the window defaults to this");
 
+export const Grid = z.string().max(20000).optional().describe(`Steps as text, one row per pad, 16 per bar, as read_pattern draws them: "A1 |x... x... x... x...| x4". ${GRID_LETTERS}. x4 repeats a row, and shorter rows loop to fill the pattern`);
+
 export const PatternSource = {
-  notes: z.array(StepNote).optional(),
+  grid: Grid,
+  notes: z.array(StepNote).optional().describe("Or: a list of notes"),
   bars: Bars.optional().describe("Required with notes"),
   slot: PadLabel.optional().describe("Or: a pattern slot on the unit"),
   project: Project,

@@ -23,7 +23,8 @@ export function renderGrid(p: Pattern, padNames: Record<number, string> = {}): s
     }
     const cells: string[] = [];
     for (let s = 0; s < steps; s += 4) cells.push(row.slice(s, s + 4).join(""));
-    const name = padNames[pad]?.trim();
+    // A | would read as the start of the steps.
+    const name = padNames[pad]?.trim().replaceAll("|", "/");
     const label = `${padLabel(pad).padEnd(3)} ${(name || "").slice(0, 12).padEnd(12)}`;
     const bar = beatsPerBar;
     const grouped: string[] = [];

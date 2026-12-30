@@ -2,7 +2,7 @@
  {
   "name": "status",
   "title": "Unit status",
-  "description": "What's connected, firmware mode, current project/bank/pad, tempo, undo/redo depth, what's playing, and the event cursor.",
+  "description": "What's connected, firmware mode, current project/bank/pad, the tempo they hear (tempoNow), what was last changed by hand on the unit, undo/redo depth, what's playing, and the event cursor.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -16,7 +16,7 @@
  {
   "name": "events",
   "title": "Live events",
-  "description": "Live events: pad hits, MIDI from the unit, transport, project/bank changes, and actions taken through this server. Pass the returned cursor as `since` to get only new events. waitMs returns at the next event; listenMs collects everything for that long.",
+  "description": "Live events: pad hits, MIDI from the unit, transport, project/bank selection, pads and settings changed by hand on the unit (type changed), and actions taken through this server. Pass the returned cursor as `since` to get only new events. waitMs returns at the next event; listenMs collects everything for that long.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -49,6 +49,7 @@
        "midi",
        "transport",
        "selection",
+       "changed",
        "agent",
        "device-error",
        "connection"
@@ -147,12 +148,18 @@
  {
   "name": "compare_playing",
   "title": "Compare playing with a pattern",
-  "description": "Practice drills: compare the last N seconds of pad hits with a target pattern (step notes, a slot or a .BIN file). Returns a score, hits, misses and extra notes per pad, timing, accents, the most-missed steps and a grid. If the take was played along with play_pattern (best with a click), timing is against that: early or late, and offBySteps if they came in off the beat.",
+  "description": "Practice drills: compare the last N seconds of pad hits with a target pattern (a grid, step notes, a slot or a .BIN file). Returns a score, hits, misses and extra notes per pad, timing, accents, the most-missed steps and a grid. If the take was played along with play_pattern (best with a click), timing is against that: early or late, and offBySteps if they came in off the beat.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "properties": {
+    "grid": {
+     "description": "Steps as text, one row per pad, 16 per bar, as read_pattern draws them: \"A1 |x... x... x... x...| x4\". x = hit (velocity 110), X = accent (127), o = soft (70), 1-9 = velocity from 14 to 126, - = hold the note before it, . = rest. x4 repeats a row, and shorter rows loop to fill the pattern",
+     "type": "string",
+     "maxLength": 20000
+    },
     "notes": {
+     "description": "Or: a list of notes",
      "type": "array",
      "items": {
       "type": "object",
@@ -213,7 +220,7 @@
      "maximum": 600
     },
     "bpm": {
-     "description": "Tempo the person played at (default: what play_pattern played, MIDI clock, then the project tempo)",
+     "description": "Tempo the person played at (default: what play_pattern played, MIDI clock, then the tempo set on the unit)",
      "type": "number",
      "minimum": 30,
      "maximum": 300
@@ -255,7 +262,7 @@
  {
   "name": "read_pattern",
   "title": "Read a pattern",
-  "description": "A pattern from the unit as step notes (the shape write_pattern and play_pattern take) and a step grid.",
+  "description": "A pattern from the unit as step notes and as a step grid. write_pattern and play_pattern take either.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -283,7 +290,7 @@
  {
   "name": "list_files",
   "title": "List files on the unit",
-  "description": "List a folder on the unit (e.g. ROLAND/SP-404MKII/PROJECT_01) or SD card (e.g. SD:IMPORT).",
+  "description": "List a folder on the unit (e.g. ROLAND/SP-404MKII/PROJECT_01) or SD card (e.g. SD:IMPORT), 300 entries at a time. To look for something, use find_files.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -291,8 +298,48 @@
     "path": {
      "description": "Default ROLAND/SP-404MKII",
      "type": "string"
+    },
+    "offset": {
+     "description": "Skip this many entries, to see the next page",
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991
     }
    }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "find_files",
+  "title": "Search the SD card",
+  "description": "Find sounds and folders on the SD card (or the unit's storage) by words in their path, like \"909 kick\". Give a result's path to load_sample, or a folder's to load_kit. Big cards take a while: search a folder to go faster.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "query": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 100,
+     "description": "Words that all have to be in the path, in any order"
+    },
+    "path": {
+     "description": "Folder to search, default SD:IMPORT",
+     "type": "string"
+    },
+    "limit": {
+     "description": "Default 50",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 300
+    }
+   },
+   "required": [
+    "query"
+   ]
   },
   "annotations": {
    "readOnlyHint": true,
@@ -349,12 +396,18 @@
  {
   "name": "play_pattern",
   "title": "Play a pattern",
-  "description": "Play a pattern on the unit in the background: step notes, a slot on the unit, or a local .BIN file. For a drill, add a click (clickPad, countIn) and muted: true so the person plays along; compare_playing then times them against the click. Stop with stop_playback. Writes nothing.",
+  "description": "Play a pattern on the unit in the background: a grid, step notes, a slot on the unit, or a local .BIN file. For a drill, add a click (clickPad, countIn) and muted: true so the person plays along; compare_playing then times them against the click. Stop with stop_playback. Writes nothing.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "properties": {
+    "grid": {
+     "description": "Steps as text, one row per pad, 16 per bar, as read_pattern draws them: \"A1 |x... x... x... x...| x4\". x = hit (velocity 110), X = accent (127), o = soft (70), 1-9 = velocity from 14 to 126, - = hold the note before it, . = rest. x4 repeats a row, and shorter rows loop to fill the pattern",
+     "type": "string",
+     "maxLength": 20000
+    },
     "notes": {
+     "description": "Or: a list of notes",
      "type": "array",
      "items": {
       "type": "object",
@@ -409,7 +462,7 @@
      "type": "string"
     },
     "bpm": {
-     "description": "Default: the project tempo",
+     "description": "Default: the tempo set on the unit",
      "type": "number",
      "minimum": 30,
      "maximum": 300
@@ -569,12 +622,18 @@
  {
   "name": "save_pattern",
   "title": "Save a pattern locally",
-  "description": "Save step notes on the computer as .BIN and .mid. Writes nothing to the unit.",
+  "description": "Save a grid or step notes on the computer as .BIN and .mid. Writes nothing to the unit.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "properties": {
+    "grid": {
+     "description": "Steps as text, one row per pad, 16 per bar, as read_pattern draws them: \"A1 |x... x... x... x...| x4\". x = hit (velocity 110), X = accent (127), o = soft (70), 1-9 = velocity from 14 to 126, - = hold the note before it, . = rest. x4 repeats a row, and shorter rows loop to fill the pattern",
+     "type": "string",
+     "maxLength": 20000
+    },
     "notes": {
+     "description": "Or: a list of notes",
      "type": "array",
      "items": {
       "type": "object",
@@ -609,10 +668,10 @@
      }
     },
     "bars": {
+     "description": "Required with notes",
      "type": "integer",
      "minimum": 1,
-     "maximum": 64,
-     "description": "Pattern length in bars (4/4)"
+     "maximum": 64
     },
     "name": {
      "type": "string",
@@ -626,8 +685,6 @@
     }
    },
    "required": [
-    "notes",
-    "bars",
     "name"
    ]
   },
@@ -688,7 +745,7 @@
  {
   "name": "write_pattern",
   "title": "Write a pattern to the unit",
-  "description": "Write step notes into a pattern slot, replacing it. Undoable.",
+  "description": "Write a pattern slot, replacing it, from a grid (the easiest way) or step notes. To change a pattern, set startFrom and give only the rows to replace: the other pads keep their exact timing and velocity. A row of rests clears a pad. Undoable.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -697,7 +754,13 @@
      "type": "string",
      "description": "Pattern slot A1..J16"
     },
+    "grid": {
+     "description": "Steps as text, one row per pad, 16 per bar, as read_pattern draws them: \"A1 |x... x... x... x...| x4\". x = hit (velocity 110), X = accent (127), o = soft (70), 1-9 = velocity from 14 to 126, - = hold the note before it, . = rest. x4 repeats a row, and shorter rows loop to fill the pattern",
+     "type": "string",
+     "maxLength": 20000
+    },
     "notes": {
+     "description": "Or: a list of notes",
      "type": "array",
      "items": {
       "type": "object",
@@ -732,10 +795,26 @@
      }
     },
     "bars": {
+     "description": "Length in bars. Required with notes; otherwise the grid's length, or startFrom's",
      "type": "integer",
      "minimum": 1,
-     "maximum": 64,
-     "description": "Pattern length in bars (4/4)"
+     "maximum": 64
+    },
+    "repeat": {
+     "description": "Write all of it this many times in a row",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 64
+    },
+    "startFrom": {
+     "description": "Pattern slot to start from, often the same as slot. Alone, it copies that pattern",
+     "type": "string"
+    },
+    "atBar": {
+     "description": "With startFrom: put the grid at this bar and keep the pads' other bars, e.g. 4 for a fill in the last of 4",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 64
     },
     "project": {
      "description": "Project 1-16 (default: the unit's current project)",
@@ -745,15 +824,35 @@
     }
    },
    "required": [
-    "slot",
-    "notes",
-    "bars"
+    "slot"
    ]
   },
   "annotations": {
    "readOnlyHint": false,
    "destructiveHint": true,
    "idempotentHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "confirm_doom_os",
+  "title": "Remember if patterns work in DOOM OS",
+  "description": "Record what the person said when asked if a pattern written with write_pattern plays right in DOOM OS. It's remembered, so they aren't asked again.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "patternsWork": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "patternsWork"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
    "openWorldHint": false
   }
  },
@@ -951,7 +1050,7 @@
      "description": "Built-in synth: layers of oscillators/noise with pitch sweeps, envelopes and filters (e.g. a kick = sine 160->45 Hz sweep 80 ms, decay 250 ms)"
     },
     "file": {
-     "description": "Local audio file to process",
+     "description": "Audio file to process, local or on the card (SD:...)",
      "type": "string"
     },
     "filters": {
@@ -972,7 +1071,7 @@
  {
   "name": "load_sample",
   "title": "Put a sound on a pad",
-  "description": "Put a sound on a pad, replacing what's there: a local audio file, a synth spec, or a file through ffmpeg filters. Can set a name and pad settings at the same time. Undoable.",
+  "description": "Put a sound on a pad, replacing what's there: a local audio file, a file on the unit's SD card (SD:IMPORT/...), a synth spec, or a file through ffmpeg filters. Can set a name and pad settings at the same time. Undoable.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -988,7 +1087,7 @@
      "maximum": 16
     },
     "file": {
-     "description": "Local audio file",
+     "description": "Local audio file, or one on the card (SD:...)",
      "type": "string"
     },
     "synth": {
@@ -1302,7 +1401,7 @@
  {
   "name": "load_kit",
   "title": "Put several sounds on pads",
-  "description": "Load several sounds onto pads as one change (one undo puts them all back): a list of pads, or every audio file in a local folder (sorted by name) onto pads from startPad on. Fine-tune pads afterwards with set_pad.",
+  "description": "Load several sounds onto pads as one change (one undo puts them all back): a list of pads, or every audio file in a folder (sorted by name) onto pads from startPad on. Files and folders can be on the computer or on the unit's SD card (SD:IMPORT/...; find_files finds them). Fine-tune pads afterwards with set_pad.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1444,7 +1543,7 @@
      }
     },
     "folder": {
-     "description": "Or: a local folder of audio files",
+     "description": "Or: a folder of audio files, local or on the card (SD:...)",
      "type": "string"
     },
     "startPad": {
@@ -2066,7 +2165,7 @@
  {
   "name": "set_project",
   "title": "Change project settings",
-  "description": "Change tempo, tempo select, per-bank tempo/volume/protect, or the project name. Undoable.",
+  "description": "Change tempo, tempo select, per-bank tempo/volume/protect, or the project name. To set the tempo they hear, use tempoHeard: projects can follow a tempo per bank. Undoable.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2076,6 +2175,12 @@
      "type": "integer",
      "minimum": 1,
      "maximum": 16
+    },
+    "tempoHeard": {
+     "description": "Set the tempo that's playing, in one step: the project's, and the selected bank's too if the project follows bank tempos",
+     "type": "number",
+     "minimum": 40,
+     "maximum": 200
     },
     "tempo": {
      "type": "number",

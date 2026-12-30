@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { z } from "zod";
 import { attempt } from "../../errors";
-import { stepsToPattern } from "../../formats/steps";
+import { compose } from "../../formats/compose";
+import { info, notes as notesIn } from "../../formats/pattern";
 import { snapshotProject } from "../../projects/snapshot";
-import { drawPattern } from "../playing";
-import { Bars, CHANGES, padIndex, PadLabel, Project, READS, StepNote } from "../schemas";
+import { drawPattern, readPattern } from "../playing";
+import { Bars, CHANGES, Grid, padIndex, PadLabel, PLAYS, Project, READS, StepNote } from "../schemas";
 import { ok, type Kit } from "../tool";
 
 export function patternTools(kit: Kit) {
@@ -17,12 +18,13 @@ export function patternTools(kit: Kit) {
 
   tool("save_pattern", {
     title: "Save a pattern locally",
-    description: "Save step notes on the computer as .BIN and .mid. Writes nothing to the unit.",
-    inputSchema: z.object({ notes: z.array(StepNote), bars: Bars, name: z.string().min(1).max(64), bpm: z.number().min(30).max(300).optional() }),
+    description: "Save a grid or step notes on the computer as .BIN and .mid. Writes nothing to the unit.",
+    inputSchema: z.object({ grid: Grid, notes: z.array(StepNote).optional().describe("Or: a list of notes"), bars: Bars.optional().describe("Required with notes"), name: z.string().min(1).max(64), bpm: z.number().min(30).max(300).optional() }),
     annotations: READS,
-  }, function* ({ notes: ns, bars, name, bpm }) {
-    const { pattern, dropped } = yield* attempt(() => stepsToPattern(ns, bars));
-    return ok({ files: yield* session.savePattern(pattern, bpm ?? session.project?.tempo ?? 90, name), droppedNotes: dropped }, drawPattern(session, pattern));
+  }, function* ({ grid, notes, bars, name, bpm }) {
+    const { pattern, dropped } = yield* attempt(() => compose({ grid, notes, bars }));
+    const tempo = bpm ?? (yield* Effect.orElseSucceed(session.view.tempoNow(), () => null))?.bpm ?? 90;
+    return ok({ files: yield* session.savePattern(pattern, tempo, name), droppedNotes: dropped }, yield* drawPattern(session, pattern));
   });
 
   tool("snapshot", {
@@ -50,15 +52,41 @@ export function patternTools(kit: Kit) {
 
   tool("write_pattern", {
     title: "Write a pattern to the unit",
-    description: "Write step notes into a pattern slot, replacing it. Undoable.",
-    inputSchema: z.object({ slot: PadLabel.describe("Pattern slot A1..J16"), notes: z.array(StepNote), bars: Bars, project: Project }),
+    description:
+      "Write a pattern slot, replacing it, from a grid (the easiest way) or step notes. " +
+      "To change a pattern, set startFrom and give only the rows to replace: the other pads keep their exact timing and velocity. A row of rests clears a pad. Undoable.",
+    inputSchema: z.object({
+      slot: PadLabel.describe("Pattern slot A1..J16"),
+      grid: Grid,
+      notes: z.array(StepNote).optional().describe("Or: a list of notes"),
+      bars: Bars.optional().describe("Length in bars. Required with notes; otherwise the grid's length, or startFrom's"),
+      repeat: z.number().int().min(1).max(64).optional().describe("Write all of it this many times in a row"),
+      startFrom: PadLabel.optional().describe("Pattern slot to start from, often the same as slot. Alone, it copies that pattern"),
+      atBar: z.number().int().min(1).max(64).optional().describe("With startFrom: put the grid at this bar and keep the pads' other bars, e.g. 4 for a fill in the last of 4"),
+      project: Project,
+    }),
     annotations: CHANGES,
-  }, function* ({ slot, notes: ns, bars, project }) {
+  }, function* ({ slot, project, startFrom, ...what }) {
     yield* session.ensure();
-    const { pattern, dropped } = yield* attempt(() => stepsToPattern(ns, bars));
     const proj = yield* kit.project(project);
+    const from = startFrom === undefined ? undefined : yield* readPattern(yield* session.requireClient(), proj, startFrom);
+    const { pattern, dropped } = yield* attempt(() => compose({ ...what, from }));
     const r = yield* session.writePattern(proj, yield* padIndex(slot), pattern);
-    return ok({ wrote: r.path, project: proj, slot: slot.toUpperCase(), droppedNotes: dropped, ...changed(r.change), ...(r.notes.length ? { notes: r.notes } : {}) }, drawPattern(session, pattern));
+    return ok({
+      wrote: r.path, project: proj, slot: slot.toUpperCase(), bars: info(pattern).bars, noteCount: notesIn(pattern).length, droppedNotes: dropped, ...changed(r.change),
+      next: `Offer to play it: play_pattern with slot ${slot.toUpperCase()}${project ? ` and project ${proj}` : ""}`,
+      ...(r.notes.length ? { notes: r.notes } : {}),
+    }, yield* drawPattern(session, pattern, proj));
+  });
+
+  tool("confirm_doom_os", {
+    title: "Remember if patterns work in DOOM OS",
+    description: "Record what the person said when asked if a pattern written with write_pattern plays right in DOOM OS. It's remembered, so they aren't asked again.",
+    inputSchema: z.object({ patternsWork: z.boolean() }),
+    annotations: PLAYS,
+  }, function* ({ patternsWork }) {
+    yield* session.confirmDoomOs(patternsWork);
+    return ok({ remembered: patternsWork ? "Patterns written from here work in DOOM OS. No need to ask again." : "Patterns written from here don't come out right in DOOM OS." });
   });
 
   tool("delete_pattern", {

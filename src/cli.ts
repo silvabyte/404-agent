@@ -19,13 +19,16 @@ import { attempt, messageOf, type UnitError } from "./errors";
 import { HOME, dir, loadConfig, saveConfig, type Config } from "./config";
 import { renderGrid } from "./formats/grid";
 import { padLabel, parsePadLabel, patternFileName, projectDir } from "./formats/pads";
+import { padsIn } from "./formats/compose";
 import { parsePattern } from "./formats/pattern";
+import { tempoHeard } from "./formats/project";
 import { snapshotProject } from "./projects/snapshot";
 import { findSp404Midi, listRawMidi } from "./midi/io";
 import type { MidiMapOptions, MidiMode } from "./midi/map";
 import { audition } from "./midi/audition";
 import { loadProject, openDevice, openMidiPort, type Device, type DeviceOptions } from "./live/device";
 import { LiveSession, Session } from "./live/session";
+import { readPadNames } from "./live/view";
 import { computerLayer, createServer, type ComputerOptions } from "./mcp/server";
 import { localClient, type LocalClient, type ToolResult } from "./mcp/local";
 import { remoteFiles } from "./mcp/files";
@@ -248,7 +251,9 @@ const cmdWatch = Effect.fnUntraced(function* (): Command {
   let cursor = session.events.cursor;
   const stopAt = flags.duration ? Date.now() + Number(flags.duration) * 1000 : Infinity;
   while (Date.now() < stopAt) {
-    for (const e of yield* session.events.wait(cursor, Math.min(1000, Math.max(0, stopAt - Date.now())))) {
+    const heard = yield* session.events.wait(cursor, Math.min(1000, Math.max(0, stopAt - Date.now())));
+    yield* session.view.checked();
+    for (const e of heard) {
       cursor = e.seq;
       const time = new Date(e.t).toISOString().slice(11, 23);
       const { seq: _s, t: _t, type, ...rest } = e;
@@ -290,8 +295,8 @@ const cmdStatus = Effect.fnUntraced(function* (): Command {
     const st = yield* d.client!.status();
     const p = yield* loadProject(d.client!, st.project + 1, 0);
     const pad = st.bank * 16 + st.pad;
-    const name = p.padNames[pad]?.trim();
-    console.log(`project ${st.project + 1}${p.name ? ` "${p.name}"` : ""} at ${p.tempo} BPM; selected ${padLabel(pad)}${name ? ` (${name})` : ""}; ${st.position === null ? "nothing sounding" : `sounding at frame ${st.position}`}; firmware mode ${d.firmware}`);
+    const name = p.padNames[pad];
+    console.log(`project ${st.project + 1}${p.settings.name ? ` "${p.settings.name}"` : ""} at ${tempoHeard(p.settings, st.bank).bpm} BPM; selected ${padLabel(pad)}${name ? ` (${name})` : ""}; ${st.position === null ? "nothing sounding" : `sounding at frame ${st.position}`}; firmware mode ${d.firmware}`);
   }));
 });
 
@@ -317,10 +322,10 @@ const cmdShow = Effect.fnUntraced(function* (file?: string): Command {
     const slot = yield* attempt(() => parsePadLabel(flags.pattern!));
     const path = `${projectDir(project)}/PTN/${patternFileName(slot)}`;
     if (!(yield* d.client!.stat(path))) return yield* die(`project ${project} has no pattern ${padLabel(slot)}`);
-    const p = yield* loadProject(d.client!, project, 0);
     console.log(`Project ${project}, pattern ${padLabel(slot)}:`);
     const bytes = yield* d.client!.readFile(path);
-    console.log(renderGrid(yield* attempt(() => parsePattern(bytes)), Object.fromEntries(p.padNames.map((n, i) => [i, n]))));
+    const pattern = yield* attempt(() => parsePattern(bytes));
+    console.log(renderGrid(pattern, yield* readPadNames(d.client!, project, padsIn(pattern))));
   }));
 });
 

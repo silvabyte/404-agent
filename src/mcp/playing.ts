@@ -8,14 +8,15 @@ import { attempt, problem, type UnitError } from "../errors";
 import { renderGrid } from "../formats/grid";
 import { patternFileName, projectDir } from "../formats/pads";
 import { parsePattern, type Pattern } from "../formats/pattern";
-import { patternToSteps, stepsToPattern } from "../formats/steps";
+import { compose, padsIn } from "../formats/compose";
+import { patternToSteps } from "../formats/steps";
 import type { LiveSession } from "../live/session";
 import { padIndex, type StepNote } from "./schemas";
 import { waitAWhile, type Kit } from "./tool";
 
-/** A pattern as a step grid, with the pads' names. */
-export const drawPattern = (session: LiveSession, p: Pattern) => renderGrid(p, Object.fromEntries(session.padNames.map((n, i) => [i, n])));
-export const describePattern = (session: LiveSession, p: Pattern) => ({ ...patternToSteps(p), grid: drawPattern(session, p) });
+/** A pattern as a step grid, with the pads' names in its project (default: the one the unit is in). */
+export const drawPattern = (session: LiveSession, p: Pattern, project?: number) => Effect.map(session.view.padNames(padsIn(p), project), (names) => renderGrid(p, names));
+export const describePattern = (session: LiveSession, p: Pattern, project?: number) => Effect.map(drawPattern(session, p, project), (grid) => ({ ...patternToSteps(p), grid }));
 
 export const readPattern = Effect.fnUntraced(function* (client: Sp404Client, project: number, slot: string): Effect.fn.Return<Pattern, UnitError> {
   const index = yield* padIndex(slot);
@@ -25,24 +26,23 @@ export const readPattern = Effect.fnUntraced(function* (client: Sp404Client, pro
   return yield* attempt(() => parsePattern(bytes));
 });
 
-/** A pattern from step notes, a slot on the unit, or a local .BIN file. */
-export const resolvePattern = Effect.fnUntraced(function* (kit: Kit, a: { notes?: z.infer<typeof StepNote>[]; bars?: number; slot?: string; project?: number; file?: string }): Effect.fn.Return<{ p: Pattern; what: string; dropped: number }, UnitError> {
+/** A pattern from a grid, step notes, a slot on the unit, or a local .BIN file, and the project it's in. */
+export const resolvePattern = Effect.fnUntraced(function* (kit: Kit, a: { grid?: string; notes?: z.infer<typeof StepNote>[]; bars?: number; slot?: string; project?: number; file?: string }): Effect.fn.Return<{ p: Pattern; what: string; dropped: number; project?: number }, UnitError> {
   const { notes, bars, file } = a;
-  if (notes) {
-    if (!bars) return yield* problem("bars is required with notes");
-    const { pattern, dropped } = yield* attempt(() => stepsToPattern(notes, bars));
-    return { p: pattern, what: `${notes.length} notes`, dropped };
+  if (notes || a.grid !== undefined) {
+    const { pattern, dropped } = yield* attempt(() => compose({ grid: a.grid, notes, bars }));
+    return { p: pattern, what: notes ? `${notes.length} notes` : "a grid", dropped, project: a.project };
   }
   if (a.slot) {
     yield* kit.session.ensure();
     const project = yield* kit.project(a.project);
-    return { p: yield* readPattern(yield* kit.session.requireClient(), project, a.slot), what: `pattern ${a.slot.toUpperCase()} of project ${project}`, dropped: 0 };
+    return { p: yield* readPattern(yield* kit.session.requireClient(), project, a.slot), what: `pattern ${a.slot.toUpperCase()} of project ${project}`, dropped: 0, project };
   }
   if (file) {
     const path = yield* kit.computer.files.read(file);
     return { p: yield* attempt(() => parsePattern(readFileSync(path))), what: file, dropped: 0 };
   }
-  return yield* problem("give notes+bars, slot, or file");
+  return yield* problem("give a grid, notes+bars, slot, or file");
 });
 
 /**
