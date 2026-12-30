@@ -9,10 +9,23 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.7.3 (2026-12-30)
+
 - `find_sounds` says sooner that it found nothing: about 5 seconds, not 15. Folders with only one of the words in their name no longer keep it looking.
 - `warm pad` and `wave pad` were far quieter than the other sounds, and `syn drum` and `808 conga` a bit. They're now about as loud.
 - Fixed: pads that were deleted still showed up in `project` and `find_sounds` once another project was open. The unit doesn't save that a pad was deleted.
 - Fixed: undoing a big kit said that it "didn't take effect", because the unit was still deleting pads.
+
+<details><summary>Commits</summary>
+
+### Changes
+- find_sounds gives up after 4 seconds without a find ([1a02402](https://github.com/silvabyte/404-agent/commit/1a02402a4f13d3a368a7a63be07f7030ad9ccc9e))
+- Deleted pads are gone everywhere, and four quiet sounds are louder ([c19fdd7](https://github.com/silvabyte/404-agent/commit/c19fdd714f7803cbed578029439284f7f7d8ede1))
+- Test the wait for a delete with plain samples ([7fdf281](https://github.com/silvabyte/404-agent/commit/7fdf281b7133736659557d5029e18a78eaa316d7))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.7.2...v0.7.3
 
 ## 0.7.2 (2026-12-30)
 
