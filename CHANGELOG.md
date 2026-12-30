@@ -9,6 +9,14 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+- The tool and the server are rewritten with Effect. Tools, commands and addresses work as before.
+- Unplug the 404 or turn it off at any point, even while 404-agent is connecting: it reconnects on its own a few seconds after the 404 is back. Before, it needed a restart.
+- If the 404 goes away during a request, the agent hears so at once instead of waiting for a timeout.
+- A snapshot that's cut short leaves the last one as it was.
+- Ctrl-C during a change to the 404 finishes the change first, so undo always has the whole of it. A second Ctrl-C stops at once.
+- If the cable comes out in the middle of a change, undo takes back that change. Before, it skipped to the one before it.
+- When 404-agent lets go of the 404, it lets go completely. Before, it could keep MIDI busy and swallow the next program's first reply.
+
 ## 0.5.3 (2026-12-29)
 
 ### Server

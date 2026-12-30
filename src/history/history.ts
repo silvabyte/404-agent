@@ -12,15 +12,16 @@
  * Undo writes the "before" contents back to the unit; redo writes the "after" contents.
  * Undo and redo are themselves committed, so `git log` is the complete record.
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { Cause, Effect, Exit, Semaphore } from "effect";
+import { attempt, messageOf, Problem, type UnitError } from "../errors";
 
 export interface UnitIO {
   /** Current contents of a key on the unit, or null if it doesn't exist there. */
-  read(key: string): Promise<Uint8Array | null>;
+  read(key: string): Effect.Effect<Uint8Array | null, UnitError>;
   /** Write keys to the unit (null = remove). Returns warnings for anything it couldn't fully restore. */
-  write(changes: Array<{ key: string; data: Uint8Array | null }>): Promise<string[]>;
+  write(changes: Array<{ key: string; data: Uint8Array | null }>): Effect.Effect<string[], UnitError>;
 }
 
 export interface Entry {
@@ -47,12 +48,15 @@ export const hasGitName = (path: string) => path.split("/").some((s) => /^(\.git
 const MAX_UNDO = 1000;
 
 export class History {
-  private lock: Promise<unknown> = Promise.resolve();
+  /** One change, undo or redo at a time. */
+  private lock = Semaphore.makeUnsafe(1);
 
   constructor(readonly dir: string, private io: UnitIO) {}
 
-  private git(args: string[], input?: string) {
-    return spawnSync("git", ["-C", this.dir, "-c", "user.name=404-agent", "-c", "user.email=404-agent@localhost", "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "buffer", input, maxBuffer: 1 << 30 });
+  /** In a session of its own: Ctrl-C reaches every program in the terminal's, and this one has a change to record. */
+  private git(args: string[]) {
+    const r = Bun.spawnSync(["git", "-C", this.dir, "-c", "user.name=404-agent", "-c", "user.email=404-agent@localhost", "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
+    return { status: r.exitCode, stdout: r.stdout, stderr: r.stderr };
   }
 
   private gitText(args: string[]): string {
@@ -97,11 +101,13 @@ export class History {
     writeFileSync(join(this.dir, "stacks.json"), JSON.stringify(s, null, 1) + "\n");
   }
 
-  private serial<T>(fn: () => Promise<T>): Promise<T> {
-    const p = this.lock.then(fn, fn);
-    this.lock = p.catch(() => {});
-    return p;
+  /** Changes take turns, and run to their end even if the caller goes away: half a change with no record can't be undone. */
+  private serial<A, E>(change: Effect.Effect<A, E>): Effect.Effect<A, E> {
+    return Effect.uninterruptible(this.lock.withPermit(change));
   }
+
+  /** Waits for the change under way, if there is one. */
+  settled(): Effect.Effect<void> { return this.lock.withPermit(Effect.void); }
 
   private mirrorPath(key: string) {
     if (key.split("/").some((s) => s === ".." || s === "." || !s)) throw new Error(`bad history key ${key}`);
@@ -131,8 +137,7 @@ export class History {
   }
 
   /** Commit if anything changed; returns the new HEAD and the keys that changed. */
-  private commit(message: string, keys: string[], allowEmpty = false): { commit: string; changed: string[] } {
-    void keys;
+  private commit(message: string, allowEmpty = false): { commit: string; changed: string[] } {
     this.gitText(["add", "-A"]);
     const changed = String(this.git(["diff", "--cached", "--name-only"]).stdout).split("\n").filter(Boolean);
     if (!changed.length && !allowEmpty) return { commit: this.head(), changed };
@@ -141,42 +146,50 @@ export class History {
   }
 
   /** Read keys from the unit into the mirror. */
-  private async capture(keys: string[]) {
-    for (const k of keys) this.mirrorWrite(k, await this.io.read(k));
+  private capture(keys: string[]): Effect.Effect<void, UnitError> {
+    return Effect.forEach(keys, (k) => Effect.flatMap(this.io.read(k), (data) => attempt(() => this.mirrorWrite(k, data))), { discard: true });
   }
 
   /**
    * Make a change to the unit under version control. `keys` must cover everything `apply`
    * can touch. If `apply` fails part-way, whatever it did change is still recorded (and can
-   * be undone) before the error is rethrown.
+   * be undone) before the error is passed on. So is a change that can't be read back because
+   * the cable came out: the unit may have it, and undo must not skip to the change before.
    */
-  change<R>(label: string, keys: string[], apply: () => Promise<R>): Promise<{ result: R; change: ChangeInfo }> {
-    return this.serial(async () => {
-      this.init();
+  change<R, E>(label: string, keys: string[], apply: Effect.Effect<R, E>): Effect.Effect<{ result: R; change: ChangeInfo }, E | UnitError> {
+    return this.serial(Effect.gen({ self: this }, function* () {
       const uniq = [...new Set(keys)];
       // Keys we've recorded before and that now read differently were changed on the unit by hand.
-      const known = new Set(String(this.git(["ls-files", "--", ...uniq]).stdout).split("\n").filter(Boolean));
-      const prior = new Map(uniq.map((k) => [k, this.mirrorRead(k)]));
-      await this.capture(uniq);
-      const drift = uniq.filter((k) => known.has(k) && !same(prior.get(k)!, this.mirrorRead(k)));
-      this.commit(drift.length ? `sync: changed on the unit by hand before "${label}"` : `baseline: unit state before "${label}"`, uniq);
-      const before = this.head();
-      let result: R;
-      try {
-        result = await apply();
-      } catch (e) {
-        await this.capture(uniq).catch(() => {});
-        const partial = this.commit(`partial: ${label} (failed: ${(e as Error).message})`, uniq);
-        if (partial.changed.length) this.push({ label: `${label} (failed part-way)`, keys: uniq, before, after: partial.commit });
-        throw e;
+      const { known, prior } = yield* attempt(() => {
+        this.init();
+        return {
+          known: new Set(String(this.git(["ls-files", "--", ...uniq]).stdout).split("\n").filter(Boolean)),
+          prior: new Map(uniq.map((k) => [k, this.mirrorRead(k)])),
+        };
+      });
+      yield* this.capture(uniq);
+      const { drift, before } = yield* attempt(() => {
+        const drift = uniq.filter((k) => known.has(k) && !same(prior.get(k)!, this.mirrorRead(k)));
+        this.commit(drift.length ? `sync: changed on the unit by hand before "${label}"` : `baseline: unit state before "${label}"`);
+        return { drift, before: this.head() };
+      });
+      const applied = yield* Effect.exit(apply);
+      const readBack = yield* Effect.exit(this.capture(uniq));
+      if (Exit.isFailure(applied) || Exit.isFailure(readBack)) {
+        const cause: Cause.Cause<E | UnitError> = Exit.isFailure(applied) ? applied.cause : (readBack as Exit.Failure<void, UnitError>).cause;
+        yield* attempt(() => {
+          const partial = this.commit(`partial: ${label} (failed: ${messageOf(Cause.squash(cause))})`);
+          if (partial.changed.length || Exit.isFailure(readBack)) this.push({ label: `${label} (failed part-way)`, keys: uniq, before, after: partial.commit });
+        });
+        return yield* Effect.failCause(cause);
       }
-      await this.capture(uniq);
-      const s = this.loadStacks();
-      const id = s.nextId;
-      const { commit, changed } = this.commit(`${label}\n\n404-agent change #${id}`, uniq, true);
-      this.push({ label, keys: uniq, before, after: commit });
-      return { result, change: { id, label, commit, changed, drift } };
-    });
+      return yield* attempt(() => {
+        const id = this.loadStacks().nextId;
+        const { commit, changed } = this.commit(`${label}\n\n404-agent change #${id}`, true);
+        this.push({ label, keys: uniq, before, after: commit });
+        return { result: applied.value, change: { id, label, commit, changed, drift } };
+      });
+    }));
   }
 
   private push(e: Omit<Entry, "id" | "at">) {
@@ -187,57 +200,50 @@ export class History {
   }
 
   /** Put `target` ("before" or "after") contents of an entry back on the unit. */
-  private async restore(e: Entry, target: "before" | "after", label: string) {
-    await this.capture(e.keys);
-    const expected = target === "before" ? e.after : e.before;
-    const drifted = e.keys.filter((k) => !same(this.mirrorRead(k), this.contentAt(expected, k)));
-    const drift = this.commit(`sync: unit state before ${label}`, e.keys);
-    const commit = target === "before" ? e.before : e.after;
-    const changes = e.keys
-      .map((key) => ({ key, data: this.contentAt(commit, key) }))
-      .filter((c) => !same(c.data, this.mirrorRead(c.key)));
-    const warnings = changes.length ? await this.io.write(changes) : [];
-    await this.capture(e.keys);
-    const done = this.commit(`${label}\n\n404-agent change #${e.id}`, e.keys, true);
-    const notRestored = e.keys.filter((k) => !k.startsWith("fx/") && !same(this.mirrorRead(k), this.contentAt(commit, k)));
-    if (drifted.length) warnings.push(`changed on the unit since this change was made (saved in commit ${drift.commit}): ${drifted.join(", ")}`);
-    if (notRestored.length) warnings.push(`didn't take effect on the unit: ${notRestored.join(", ")}`);
-    return { commit: done.commit, changed: done.changed, warnings };
-  }
-
-  undo(steps = 1) {
-    return this.serial(async () => {
-      this.init();
-      const out = [];
-      for (let i = 0; i < steps; i++) {
-        const s = this.loadStacks();
-        const e = s.undo.pop();
-        if (!e) break;
-        const r = await this.restore(e, "before", `undo #${e.id}: ${e.label}`);
-        s.redo.push(e);
-        this.saveStacks(s);
-        out.push({ id: e.id, label: e.label, ...r });
-      }
-      return out;
+  private restore(e: Entry, target: "before" | "after", label: string): Effect.Effect<{ commit: string; changed: string[]; warnings: string[] }, UnitError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.capture(e.keys);
+      const commit = target === "before" ? e.before : e.after;
+      const { drifted, drift, changes } = yield* attempt(() => {
+        const expected = target === "before" ? e.after : e.before;
+        return {
+          drifted: e.keys.filter((k) => !same(this.mirrorRead(k), this.contentAt(expected, k))),
+          drift: this.commit(`sync: unit state before ${label}`),
+          changes: e.keys.map((key) => ({ key, data: this.contentAt(commit, key) })).filter((c) => !same(c.data, this.mirrorRead(c.key))),
+        };
+      });
+      const warnings = changes.length ? yield* this.io.write(changes) : [];
+      yield* this.capture(e.keys);
+      return yield* attempt(() => {
+        const done = this.commit(`${label}\n\n404-agent change #${e.id}`, true);
+        const notRestored = e.keys.filter((k) => !k.startsWith("fx/") && !same(this.mirrorRead(k), this.contentAt(commit, k)));
+        if (drifted.length) warnings.push(`changed on the unit since this change was made (saved in commit ${drift.commit}): ${drifted.join(", ")}`);
+        if (notRestored.length) warnings.push(`didn't take effect on the unit: ${notRestored.join(", ")}`);
+        return { commit: done.commit, changed: done.changed, warnings };
+      });
     });
   }
 
-  redo(steps = 1) {
-    return this.serial(async () => {
-      this.init();
-      const out = [];
+  /** Walk `steps` entries from one stack to the other, putting each one's state back on the unit. */
+  private walk(steps: number, from: "undo" | "redo", to: "undo" | "redo", target: "before" | "after") {
+    return this.serial(Effect.gen({ self: this }, function* () {
+      yield* attempt(() => this.init());
+      const out: Array<{ id: number; label: string; commit: string; changed: string[]; warnings: string[] }> = [];
       for (let i = 0; i < steps; i++) {
         const s = this.loadStacks();
-        const e = s.redo.pop();
+        const e = s[from].pop();
         if (!e) break;
-        const r = await this.restore(e, "after", `redo #${e.id}: ${e.label}`);
-        s.undo.push(e);
-        this.saveStacks(s);
+        const r = yield* this.restore(e, target, `${from} #${e.id}: ${e.label}`);
+        s[to].push(e);
+        yield* attempt(() => this.saveStacks(s));
         out.push({ id: e.id, label: e.label, ...r });
       }
       return out;
-    });
+    }));
   }
+
+  undo(steps = 1) { return this.walk(steps, "undo", "redo", "before"); }
+  redo(steps = 1) { return this.walk(steps, "redo", "undo", "after"); }
 
   stacks(limit = 20) {
     const s = this.loadStacks();
@@ -251,10 +257,15 @@ export class History {
   }
 
   /** The diff a change made (text keys show as readable diffs). */
-  diff(id: number): string {
-    const s = this.loadStacks();
-    const e = [...s.undo, ...s.redo].find((x) => x.id === id);
-    if (!e) throw new Error(`no change #${id} on the undo or redo stack`);
+  diff(id: number): Effect.Effect<string, Problem> {
+    return Effect.suspend(() => {
+      const s = this.loadStacks();
+      const e = [...s.undo, ...s.redo].find((x) => x.id === id);
+      return e ? Effect.sync(() => this.showDiff(e)) : Effect.fail(new Problem({ message: `no change #${id} on the undo or redo stack` }));
+    });
+  }
+
+  private showDiff(e: Entry): string {
     return String(this.git(["diff", "--stat", "-p", "--text", e.before, e.after, "--", ...e.keys.filter((k) => !k.startsWith("files/") || /\.(CHN|json|txt)$/i.test(k))]).stdout)
       + String(this.git(["diff", "--stat", e.before, e.after, "--", ...e.keys.filter((k) => k.startsWith("files/"))]).stdout);
   }

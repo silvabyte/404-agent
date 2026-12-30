@@ -3,6 +3,7 @@
  * other MIDI, transport, selection changes) and everything the connected agent does to it,
  * in one sequenced log. Readers poll with a cursor (`since`) or long-poll (`wait`).
  */
+import { Deferred, Effect } from "effect";
 
 export type LiveEventBody =
   | { type: "pad"; pad: string; name: string; velocity: number | null; source: "midi" | "serial" | "fake" }
@@ -21,7 +22,7 @@ export type LiveEventType = LiveEvent["type"];
 export class EventLog {
   private events: LiveEvent[] = [];
   private nextSeq = 1;
-  private waiters = new Set<() => void>();
+  private waiters = new Set<Deferred.Deferred<void>>();
 
   constructor(private readonly max = 20000) {}
 
@@ -29,7 +30,7 @@ export class EventLog {
     const ev = { ...e, seq: this.nextSeq++, t } as LiveEvent;
     this.events.push(ev);
     if (this.events.length > this.max) this.events.splice(0, this.events.length - this.max);
-    for (const w of [...this.waiters]) w();
+    for (const w of [...this.waiters]) Deferred.doneUnsafe(w, Effect.void);
     return ev;
   }
 
@@ -49,24 +50,15 @@ export class EventLog {
     return this.events.filter((e) => e.t >= from && (!types || types.includes(e.type)));
   }
 
-  /** Resolve once at least one matching event newer than `seq` exists, after `timeoutMs`, or when `signal` aborts. */
-  async wait(seq: number, timeoutMs: number, types?: LiveEventType[], signal?: AbortSignal): Promise<LiveEvent[]> {
-    const now = this.since(seq, { types });
-    if (now.length || timeoutMs <= 0 || signal?.aborted) return now;
-    return new Promise((resolve) => {
-      const done = () => {
-        const got = this.since(seq, { types });
-        if (!got.length && !timedOut) return;
-        clearTimeout(timer);
-        this.waiters.delete(done);
-        signal?.removeEventListener("abort", stop);
-        resolve(got);
-      };
-      const stop = () => { timedOut = true; done(); };
-      let timedOut = false;
-      const timer = setTimeout(stop, timeoutMs);
-      this.waiters.add(done);
-      signal?.addEventListener("abort", stop);
+  /** The matching events newer than `seq`, as soon as there's at least one. Empty after `timeoutMs` without any. */
+  wait(seq: number, timeoutMs: number, types?: LiveEventType[]): Effect.Effect<LiveEvent[]> {
+    const next: Effect.Effect<LiveEvent[]> = Effect.suspend(() => {
+      const got = this.since(seq, { types });
+      if (got.length) return Effect.succeed(got);
+      const more = Deferred.makeUnsafe<void>();
+      this.waiters.add(more);
+      return Deferred.await(more).pipe(Effect.ensuring(Effect.sync(() => { this.waiters.delete(more); })), Effect.andThen(next));
     });
+    return next.pipe(Effect.timeoutOrElse({ duration: Math.max(0, timeoutMs), orElse: () => Effect.sync(() => this.since(seq, { types })) }));
   }
 }

@@ -149,6 +149,7 @@ Use `--firmware doomos`. Pad hits, playback, reading and snapshots work the same
 | Problem | Fix |
 |---|---|
 | `doctor` finds no serial port | Plug in without a hub and power the unit on. |
+| You unplugged the 404 or turned it off | Plug it back in and turn it on. 404-agent reconnects within a few seconds. If a change was cut short, undo takes it back. |
 | Permission denied on `/dev/ttyACM*` | `sudo usermod -aG uucp $USER`, then log in again. |
 | The port keeps disappearing | ModemManager is probing it. Stop it: `sudo systemctl disable --now ModemManager`. |
 | No MIDI device | Check `amidi -l` lists the SP-404MKII. Over SSH, run `sudo usermod -aG audio $USER`. |
@@ -213,7 +214,8 @@ bun scripts/catalogue.ts                 # after changing a tool: update the ser
 ```
 
 ```
-src/mcp/        MCP tools, the sp404://guide resource, starter prompts, in-process client for `call`
+src/errors.ts   everything that can go wrong, as typed errors
+src/mcp/        MCP tools (one file per group in tools/), the sp404://guide resource, starter prompts, in-process client for `call`
 src/server/     the hosted server: accounts, sign-in, relay, usage. Runs on Cloudflare or with `404-agent serve`
 src/link/       this computer's side: its account, the link to the server, the background service
 src/live/       the live session: serial + MIDI link, events, playback
@@ -229,6 +231,9 @@ scripts/        release.ts: the next version and its notes
 server/         Cloudflare config for mcp.404agent.dev (see server/README.md)
 website/        the site at 404agent.dev (see website/README.md)
 ```
+
+Anything that waits, does I/O or can fail is an [Effect](https://effect.website). What opens the unit, a port or a server
+lives in a scope, which closes it. File formats, the unit's protocol and the analysis are plain functions.
 
 ### Releases
 

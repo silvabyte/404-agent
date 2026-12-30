@@ -4,6 +4,7 @@
  *
  * Tool inputs and results pass through and are never stored.
  */
+import { Data, Deferred, Effect } from "effect";
 import { CLOSED, type FromComputer, type ToComputer, type ToolResult } from "./protocol";
 import { newId, SIGNATURE_WINDOW_SECONDS, verify, type SignedRequest } from "./signing";
 import type { LinkSocket, LinkState, Sql } from "./store";
@@ -16,16 +17,23 @@ export interface Grant { clientName: string; redirectUri: string; clientId: stri
 /** `moved`: the account was joined into another one; ask there. */
 export type Auth = { key: KeyInfo } | { moved: string } | null;
 
-export interface CallOptions { signal?: AbortSignal; onProgress?: (p: { progress: number; total?: number; message?: string }) => void }
+export interface Progress { progress: number; total?: number; message?: string }
 
-/** No computer could take the call. The server turns it into instructions for the agent. */
-export type CallFailure = { failed: "unlinked" } | { failed: "offline"; computer: string } | { failed: "dropped"; message: string };
+/** No computer has joined the account yet. The server turns these three into instructions for the agent. */
+export class Unlinked extends Data.TaggedError("Unlinked") {}
+/** The computer is off, asleep or not running the link. */
+export class Offline extends Data.TaggedError("Offline")<{ readonly computer: string }> {}
+/** The call went out and no result will come back. */
+export class Dropped extends Data.TaggedError("Dropped")<{ readonly message: string }> {}
+export type CallFailure = Unlinked | Offline | Dropped;
 
+/** A call on its way to a computer and back. */
 interface Pending {
   socket: LinkSocket;
-  finish: (r: ToolResult | CallFailure) => void;
-  onProgress: CallOptions["onProgress"];
-  ack: ReturnType<typeof setTimeout>;
+  answer: Deferred.Deferred<ToolResult, CallFailure>;
+  /** The computer said it got the call. */
+  ack: Deferred.Deferred<void>;
+  onProgress?: (p: Progress) => void;
 }
 
 const MAX_KEYS = 200;
@@ -95,18 +103,23 @@ export class Account {
   }
 
   /** Check a computer's signature, its clock and that the nonce is new. */
-  async authSigned(r: SignedRequest): Promise<Auth> {
-    if (!this.exists()) return null;
-    const moved = this.meta("moved");
-    if (moved) return { moved };
-    if (Math.abs(Date.now() / 1000 - r.timestamp) > SIGNATURE_WINDOW_SECONDS) return null;
-    const k = this.sql.all<KeyRow>(`SELECT ${COLUMNS} FROM keys WHERE id = ? AND kind = 'computer'`, r.keyId)[0];
-    if (!k || !(await verify(k.secret, r.message, r.signature))) return null;
-    // Only recorded once the signature checks out, so nobody else can fill the table.
-    this.sql.all("DELETE FROM nonces WHERE at < ?", Date.now() - 2 * SIGNATURE_WINDOW_SECONDS * 1000);
-    if (this.sql.all("SELECT 1 FROM nonces WHERE nonce = ?", r.nonce).length) return null;
-    this.sql.all("INSERT INTO nonces (nonce, at) VALUES (?, ?)", r.nonce, Date.now());
-    return this.used(k);
+  authSigned(r: SignedRequest): Effect.Effect<Auth> {
+    return Effect.gen({ self: this }, function* () {
+      if (!this.exists()) return null;
+      const moved = this.meta("moved");
+      if (moved) return { moved };
+      if (Math.abs(Date.now() / 1000 - r.timestamp) > SIGNATURE_WINDOW_SECONDS) return null;
+      const k = this.sql.all<KeyRow>(`SELECT ${COLUMNS} FROM keys WHERE id = ? AND kind = 'computer'`, r.keyId)[0];
+      if (!k || !(yield* verify(k.secret, r.message, r.signature))) return null;
+      // One step, so the same request sent twice at once can't pass twice.
+      return yield* Effect.sync(() => {
+        // Only recorded once the signature checks out, so nobody else can fill the table.
+        this.sql.all("DELETE FROM nonces WHERE at < ?", Date.now() - 2 * SIGNATURE_WINDOW_SECONDS * 1000);
+        if (this.sql.all("SELECT 1 FROM nonces WHERE nonce = ?", r.nonce).length) return null;
+        this.sql.all("INSERT INTO nonces (nonce, at) VALUES (?, ?)", r.nonce, Date.now());
+        return this.used(k);
+      });
+    });
   }
 
   describe(): { id: string; keys: KeyInfo[]; computers: Array<LinkState> } {
@@ -129,7 +142,7 @@ export class Account {
   }
 
   closeAll(): void {
-    for (const id of [...this.pending.keys()]) this.settle(id, { failed: "dropped", message: "This account was deleted." });
+    for (const id of [...this.pending.keys()]) this.settle(id, new Dropped({ message: "This account was deleted." }));
     for (const s of this.sockets()) s.close(CLOSED.revoked, "the account is gone");
   }
 
@@ -179,29 +192,27 @@ export class Account {
   }
 
   closed(socket: LinkSocket): void {
-    for (const [id, p] of this.pending) if (p.socket.state.keyId === socket.state.keyId && p.socket.state.since === socket.state.since) this.settle(id, { failed: "dropped", message: "The computer with the 404 disconnected before it answered. Try again." });
+    for (const [id, p] of [...this.pending]) if (p.socket.state.keyId === socket.state.keyId && p.socket.state.since === socket.state.since) this.settle(id, new Dropped({ message: "The computer with the 404 disconnected before it answered. Try again." }));
   }
 
   message(socket: LinkSocket, text: string): void {
     let m: FromComputer;
     try { m = JSON.parse(text) as FromComputer; } catch { return; }
+    if (typeof m !== "object" || m === null) return;
     const p = "id" in m ? this.pending.get(m.id) : undefined;
     switch (m.type) {
       case "hello": socket.state = { ...socket.state, version: String(m.version).slice(0, 20), unit: m.unit }; return;
       case "unit": socket.state = { ...socket.state, unit: m.unit }; return;
-      case "ack": clearTimeout(p?.ack); return;
+      case "ack": if (p) Deferred.doneUnsafe(p.ack, Effect.void); return;
       case "progress": p?.onProgress?.({ progress: m.progress, total: m.total, message: m.message }); return;
-      case "result": this.settle(m.id, m.result); return;
-      case "error": this.settle(m.id, { failed: "dropped", message: m.message }); return;
+      case "result": if (p) Deferred.doneUnsafe(p.answer, Effect.succeed(m.result)); return;
+      case "error": this.settle(m.id, new Dropped({ message: m.message })); return;
     }
   }
 
-  private settle(id: string, r: ToolResult | CallFailure) {
+  private settle(id: string, why: CallFailure) {
     const p = this.pending.get(id);
-    if (!p) return;
-    this.pending.delete(id);
-    clearTimeout(p.ack);
-    p.finish(r);
+    if (p) Deferred.doneUnsafe(p.answer, Effect.fail(why));
   }
 
   /** The computer to use: one with a 404 plugged in if there is one, else the last to connect. */
@@ -217,29 +228,35 @@ export class Account {
     try { s?.send(JSON.stringify(m)); return !!s; } catch { return false; }
   }
 
-  /** Run a tool on the linked computer. */
-  call(name: string, args: Record<string, unknown>, o: CallOptions = {}): Promise<ToolResult | CallFailure> {
-    const socket = this.computer();
-    if (!socket) {
-      const known = this.sql.all<{ name: string }>("SELECT name FROM keys WHERE kind = 'computer' ORDER BY last_used_at DESC LIMIT 1")[0];
-      return Promise.resolve(known ? { failed: "offline", computer: known.name } : { failed: "unlinked" });
-    }
-    const id = newId();
-    return new Promise((resolve) => {
-      const abort = () => { this.post(socket, { type: "cancel", id }); this.settle(id, { failed: "dropped", message: "cancelled" }); };
-      const timer = setTimeout(() => { this.post(socket, { type: "cancel", id }); this.settle(id, { failed: "dropped", message: "The 404 took too long to answer. Try again." }); }, this.timing.callMs);
+  /** Run a tool on the linked computer. Interrupting it cancels the tool there. */
+  call(name: string, args: Record<string, unknown>, onProgress?: (p: Progress) => void): Effect.Effect<ToolResult, CallFailure> {
+    return Effect.suspend((): Effect.Effect<ToolResult, CallFailure> => {
+      const socket = this.computer();
+      if (!socket) {
+        const known = this.sql.all<{ name: string }>("SELECT name FROM keys WHERE kind = 'computer' ORDER BY last_used_at DESC LIMIT 1")[0];
+        return Effect.fail(known ? new Offline({ computer: known.name }) : new Unlinked());
+      }
+      const id = newId(), offline = new Offline({ computer: socket.state.name });
+      const p: Pending = { socket, answer: Deferred.makeUnsafe(), ack: Deferred.makeUnsafe(), onProgress };
+      const cancel = Effect.sync(() => { this.post(socket, { type: "cancel", id }); });
       // A socket can look open long after a laptop lid closed.
-      const ack = setTimeout(() => {
-        this.settle(id, { failed: "offline", computer: socket.state.name });
-        socket.close(CLOSED.silent, "no answer");
-      }, this.timing.ackMs);
-      this.pending.set(id, {
-        socket, ack, onProgress: o.onProgress,
-        finish: (r) => { clearTimeout(timer); o.signal?.removeEventListener("abort", abort); resolve(r); },
-      });
-      if (o.signal?.aborted) return abort();
-      o.signal?.addEventListener("abort", abort);
-      if (!this.post(socket, { type: "call", id, name, args })) this.settle(id, { failed: "offline", computer: socket.state.name });
+      const silence = Deferred.await(p.ack).pipe(
+        Effect.timeoutOrElse({ duration: this.timing.ackMs, orElse: () => Effect.suspend(() => {
+          // Closing the socket drops its calls. This one gets the better answer.
+          this.pending.delete(id);
+          socket.close(CLOSED.silent, "no answer");
+          return Effect.fail(offline);
+        }) }),
+        Effect.andThen(Effect.never),
+      );
+      return Effect.suspend(() => {
+        this.pending.set(id, p);
+        return this.post(socket, { type: "call", id, name, args }) ? Effect.raceFirst(Deferred.await(p.answer), silence) : Effect.fail(offline);
+      }).pipe(
+        Effect.timeoutOrElse({ duration: this.timing.callMs, orElse: () => Effect.andThen(cancel, Effect.fail(new Dropped({ message: "The 404 took too long to answer. Try again." }))) }),
+        Effect.onInterrupt(() => cancel),
+        Effect.ensuring(Effect.sync(() => { this.pending.delete(id); })),
+      );
     });
   }
 }

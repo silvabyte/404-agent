@@ -4,6 +4,7 @@ import type { PadHit } from "../src/device/client";
 import { notes } from "../src/formats/pattern";
 import { patternToSteps, stepsToPattern } from "../src/formats/steps";
 import { EventLog } from "../src/live/events";
+import { run } from "./run";
 
 /** A boom-bap bar at `bpm`: kick 0/10, snare 4/12, hats on 8ths, with per-pad skew (ms). */
 export function play(bpm: number, bars: number, opts: { hatSkew?: number; jitter?: number; velocity?: (pad: number, step: number) => number; t0?: number } = {}): PadHit[] {
@@ -118,19 +119,13 @@ describe("event log", () => {
   });
   test("wait resolves on the next matching event, or times out empty", async () => {
     const log = new EventLog();
-    const p = log.wait(0, 2000, ["pad"]);
+    const p = run(log.wait(0, 2000, ["pad"]));
     log.push({ type: "transport", kind: "start" });
     setTimeout(() => log.push({ type: "pad", pad: "A1", name: "", velocity: 90, source: "midi" }), 20);
     const got = await p;
     expect(got.map((e) => e.type)).toEqual(["pad"]);
     const t0 = Date.now();
-    expect(await log.wait(log.cursor, 50)).toEqual([]);
+    expect(await run(log.wait(log.cursor, 50))).toEqual([]);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(45);
-    // An aborted wait returns at once.
-    const abort = new AbortController();
-    setTimeout(() => abort.abort(), 30);
-    const t1 = Date.now();
-    expect(await log.wait(log.cursor, 5000, undefined, abort.signal)).toEqual([]);
-    expect(Date.now() - t1).toBeLessThan(500);
   });
 });

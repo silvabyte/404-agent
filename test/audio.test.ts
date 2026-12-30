@@ -8,6 +8,7 @@ import { parseSmpHeader } from "../src/formats/smp";
 import { blockFromPadconf, describeBlock, diffBlocks, newSampleBlock, planEdit } from "../src/formats/padblock";
 import { buildPadconf, parsePadconf } from "../src/formats/padconf";
 import { decodeSettings, diffSettings, encodeSettings, encodeSettingsReply, parseSettingsReply, planSettings } from "../src/formats/project";
+import { run } from "./run";
 
 const tmp = mkdtempSync(join(tmpdir(), "404-agent-audio-"));
 
@@ -35,7 +36,7 @@ describe("audio", () => {
     if (!hasFfmpeg()) return;
     const path = join(tmp, "44k.wav");
     writeFileSync(path, encodeWav({ rate: 44100, channels: 1, samples: new Int16Array(44100).map((_, i) => Math.round(Math.sin(i / 7) * 9000)) }));
-    const p = await decodeAudio(path);
+    const p = await run(decodeAudio(path));
     expect(p.rate).toBe(48000);
     expect(Math.abs(frames(p) - 48000)).toBeLessThan(64);
   });

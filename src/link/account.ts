@@ -5,15 +5,18 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname } from "node:path";
+import { Data, Effect } from "effect";
+import { attempt, messageOf, problem, type Problem, type WriteRefused } from "../errors";
 import type { KeyInfo } from "../server/account";
 import { newKeyPair, sign, type Signer } from "../server/signing";
 import type { LinkState } from "../server/store";
 
-export class ServerProblem extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
-}
+/** The server said no, or couldn't be reached (status 0). */
+export class ServerProblem extends Data.TaggedError("ServerProblem")<{ readonly message: string; readonly status: number }> {}
+export type AccountError = ServerProblem | Problem | WriteRefused;
 
 export interface AccountInfo { id: string; me: string; keys: KeyInfo[]; computers: LinkState[] }
+interface Joined { account: string; key: KeyInfo }
 
 export class LocalAccount {
   constructor(readonly server: string, private file: string) {}
@@ -23,73 +26,89 @@ export class LocalAccount {
   }
 
   /** This computer's key on this server, if it has one. */
-  get key(): Signer | null { return this.all()[this.server] ?? null; }
+  readonly key: Effect.Effect<Signer | null, Problem | WriteRefused> = attempt(() => this.all()[this.server] ?? null);
 
   private save(key: Signer | null) {
-    const all = this.all();
-    if (key) all[this.server] = key;
-    else delete all[this.server];
-    mkdirSync(dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(all, null, 2) + "\n", { mode: 0o600 });
-    chmodSync(tmp, 0o600);
-    renameSync(tmp, this.file);
+    return attempt(() => {
+      const all = this.all();
+      if (key) all[this.server] = key;
+      else delete all[this.server];
+      mkdirSync(dirname(this.file), { recursive: true });
+      const tmp = `${this.file}.${process.pid}`;
+      writeFileSync(tmp, JSON.stringify(all, null, 2) + "\n", { mode: 0o600 });
+      chmodSync(tmp, 0o600);
+      renameSync(tmp, this.file);
+    });
   }
 
-  forget(): void { this.save(null); }
+  /** Ask the server, signed with this computer's key if it has one. */
+  private request<T>(method: string, path: string, body?: unknown, signed = true): Effect.Effect<T, AccountError> {
+    return Effect.gen({ self: this }, function* () {
+      const url = this.server + path, text = body === undefined ? "" : JSON.stringify(body);
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      const key = signed ? yield* this.key : null;
+      if (key) headers.authorization = yield* sign(key, method, url, text);
+      const r = yield* Effect.tryPromise({
+        try: (stop) => fetch(url, { method, headers, body: text || undefined, signal: AbortSignal.any([stop, AbortSignal.timeout(20_000)]) }),
+        catch: (e) => new ServerProblem({ message: `can't reach ${this.server} (${messageOf(e)}). To work without a server: 404-agent setup claude --local`, status: 0 }),
+      });
+      const data = (yield* Effect.orElseSucceed(Effect.tryPromise(() => r.json()), () => ({}))) as T & { error?: string };
+      if (!r.ok) return yield* new ServerProblem({ message: data.error ?? `${this.server} answered ${r.status}`, status: r.status });
+      return data;
+    });
+  }
 
-  async request<T>(method: string, path: string, body?: unknown, signed = true): Promise<T> {
-    const url = this.server + path, text = body === undefined ? "" : JSON.stringify(body);
-    const headers: Record<string, string> = { "content-type": "application/json" };
-    const key = signed ? this.key : null;
-    if (key) headers.authorization = await sign(key, method, url, text);
-    let r: Response;
-    try {
-      r = await fetch(url, { method, headers, body: text || undefined, signal: AbortSignal.timeout(20_000) });
-    } catch (e) {
-      throw new ServerProblem(`can't reach ${this.server} (${(e as Error).message}). To work without a server: 404-agent setup claude --local`, 0);
-    }
-    const data = (await r.json().catch(() => ({}))) as T & { error?: string };
-    if (!r.ok) throw new ServerProblem(data.error ?? `${this.server} answered ${r.status}`, r.status);
-    return data;
+  /** Is this computer still on its account? */
+  private known(): Effect.Effect<boolean, AccountError> {
+    return this.info().pipe(
+      Effect.as(true),
+      Effect.catchTag("ServerProblem", (e) => (e.status === 401 ? Effect.succeed(false) : Effect.fail(e))),
+    );
   }
 
   /** The account this computer is on, made now if there isn't one. */
-  async ensure(): Promise<{ created: boolean }> {
-    if (this.key) {
-      try {
-        await this.request("GET", "/v1/account");
-        return { created: false };
-      } catch (e) {
+  ensure(): Effect.Effect<{ created: boolean }, AccountError> {
+    return Effect.gen({ self: this }, function* () {
+      if (yield* this.key) {
+        if (yield* this.known()) return { created: false };
         // Removed from the account, or the account was deleted: start again.
-        if (!(e instanceof ServerProblem) || e.status !== 401) throw e;
         // A wrong clock looks the same as a removed key. Don't throw a good key away for that.
-        const now = Date.parse((await fetch(this.server + "/health")).headers.get("date") ?? "");
-        if (Math.abs(now - Date.now()) > 200_000) throw new Error("this computer's clock is wrong. Set it, then try again.");
-        this.forget();
+        const now = yield* Effect.tryPromise({
+          try: async (signal) => Date.parse((await fetch(this.server + "/health", { signal })).headers.get("date") ?? ""),
+          catch: (e) => new ServerProblem({ message: messageOf(e), status: 0 }),
+        });
+        if (Math.abs(now - Date.now()) > 200_000) return yield* problem("this computer's clock is wrong. Set it, then try again.");
+        yield* this.save(null);
       }
-    }
-    const pair = await newKeyPair();
-    const r = await this.request<{ account: string; key: KeyInfo }>("POST", "/v1/accounts", { publicKey: pair.publicKey, name: hostname() }, false);
-    this.save({ account: r.account, keyId: r.key.id, privateKey: pair.privateKey });
-    return { created: true };
+      yield* this.signUp("/v1/accounts");
+      return { created: true };
+    });
+  }
+
+  /** Make a key here, hand its public half to the server, and keep it. */
+  private signUp(path: string, body: Record<string, unknown> = {}): Effect.Effect<void, AccountError> {
+    return Effect.gen({ self: this }, function* () {
+      const pair = yield* newKeyPair;
+      const r = yield* this.request<Joined>("POST", path, { ...body, publicKey: pair.publicKey, name: hostname() }, false);
+      yield* this.save({ account: r.account, keyId: r.key.id, privateKey: pair.privateKey });
+    });
   }
 
   /** Use a code from an agent or another computer. Returns the agents that can now reach this 404. */
-  async join(code: string): Promise<string[]> {
-    if (this.key) {
-      await this.ensure();
-      return (await this.request<{ joined: string[] }>("POST", "/v1/link", { code })).joined;
-    }
-    const pair = await newKeyPair();
-    const r = await this.request<{ account: string; key: KeyInfo }>("POST", "/v1/link", { code, publicKey: pair.publicKey, name: hostname() }, false);
-    this.save({ account: r.account, keyId: r.key.id, privateKey: pair.privateKey });
-    return (await this.info()).keys.filter((k) => k.kind === "agent").map((k) => k.name);
+  join(code: string): Effect.Effect<string[], AccountError> {
+    return Effect.gen({ self: this }, function* () {
+      if (yield* this.key) {
+        yield* this.ensure();
+        return (yield* this.request<{ joined: string[] }>("POST", "/v1/link", { code })).joined;
+      }
+      yield* this.signUp("/v1/link", { code });
+      return (yield* this.info()).keys.filter((k) => k.kind === "agent").map((k) => k.name);
+    });
   }
 
-  info(): Promise<AccountInfo> { return this.request("GET", "/v1/account"); }
-  async agentKey(name: string): Promise<string> { return (await this.request<{ token: string }>("POST", "/v1/keys", { name })).token; }
-  async code(): Promise<string> { return (await this.request<{ code: string }>("POST", "/v1/codes")).code; }
-  async remove(name: string): Promise<KeyInfo[]> { return (await this.request<{ removed: KeyInfo[] }>("DELETE", `/v1/keys/${encodeURIComponent(name)}`)).removed; }
-  async destroy(): Promise<void> { await this.request("DELETE", "/v1/account"); this.forget(); }
+  info(): Effect.Effect<AccountInfo, AccountError> { return this.request("GET", "/v1/account"); }
+  agentKey(name: string) { return Effect.map(this.request<{ token: string }>("POST", "/v1/keys", { name }), (r) => r.token); }
+  code() { return Effect.map(this.request<{ code: string }>("POST", "/v1/codes"), (r) => r.code); }
+  remove(name: string) { return Effect.map(this.request<{ removed: KeyInfo[] }>("DELETE", `/v1/keys/${encodeURIComponent(name)}`), (r) => r.removed); }
+  destroy(): Effect.Effect<void, AccountError> { return Effect.andThen(this.request("DELETE", "/v1/account"), this.save(null)); }
 }

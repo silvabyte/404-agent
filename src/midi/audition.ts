@@ -1,4 +1,6 @@
 /** Play a pattern on the unit over MIDI (pad notes on the bank channels), in real time. */
+import { Effect } from "effect";
+import { attempt, type UnitError } from "../errors";
 import { info, notes, PPQ, type Pattern } from "../formats/pattern";
 import { padToNote, type MidiMapOptions } from "./map";
 import { noteOff, noteOn } from "./parse";
@@ -27,54 +29,59 @@ export function auditionLength(p: Pattern, bpm: number, loops: number, countIn =
   return { countInMs, totalMs: countInMs + loops * endTick * msPerTick };
 }
 
-/** Resolves when the pattern has played `loops` times, or soon after `signal` aborts (sounding notes are released). */
-export async function audition(port: MidiPort, p: Pattern, bpm: number, loops = 2, map?: MidiMapOptions, signal?: AbortSignal, click: ClickOptions = {}): Promise<void> {
+/** Finishes when the pattern has played `loops` times. Interrupt it to stop early: sounding notes are released either way. */
+export const audition = Effect.fnUntraced(function* (port: MidiPort, p: Pattern, bpm: number, loops = 2, map?: MidiMapOptions, click: ClickOptions = {}): Effect.fn.Return<void, UnitError> {
+  const { countInMs, totalMs, events } = yield* attempt(() => score(p, bpm, loops, map, click));
+  const sounding = new Set<string>();
+  const t0 = performance.now();
+  click.onStart?.(Date.now() + countInMs);
+  const play = Effect.gen(function* () {
+    for (const e of events) {
+      yield* until(t0 + e.at);
+      yield* attempt(() => port.send(e.on ? noteOn(...e.note, e.velocity) : noteOff(...e.note)));
+      const key = e.note.join(":");
+      if (e.on) sounding.add(key);
+      else sounding.delete(key);
+    }
+  });
+  const release = Effect.ignore(attempt(() => {
+    for (const k of sounding) port.send(noteOff(...(k.split(":").map(Number) as [number, number])));
+  }));
+  yield* play.pipe(Effect.ensuring(release));
+  // A muted take (or a pattern ending in rests) still lasts its full length.
+  yield* until(t0 + totalMs);
+});
+
+type NoteEvent = { at: number; note: [channel: number, note: number]; on: boolean; velocity: number };
+
+/** Every note to send, in order, with its time in ms from the start. */
+function score(p: Pattern, bpm: number, loops: number, map: MidiMapOptions | undefined, click: ClickOptions) {
   const msPerTick = 60000 / bpm / PPQ;
   const { endTick, beatsPerBar } = info(p);
   const countIn = click.clickPad === undefined ? 0 : Math.max(0, click.countIn ?? 0);
-  const { countInMs } = auditionLength(p, bpm, loops, countIn);
-  type Ev = { at: number; bytes: Uint8Array; on?: string };
-  const evs: Ev[] = [];
-  const note = (pad: number, at: number, velocity: number, gateMs: number) => {
-    const [ch, n] = padToNote(pad, map);
-    evs.push({ at, bytes: noteOn(ch, n, velocity), on: `${ch}:${n}` });
-    evs.push({ at: at + gateMs, bytes: noteOff(ch, n) });
+  const { countInMs, totalMs } = auditionLength(p, bpm, loops, countIn);
+  const events: NoteEvent[] = [];
+  const add = (pad: number, at: number, velocity: number, gateMs: number) => {
+    const note = padToNote(pad, map);
+    events.push({ at, note, on: true, velocity }, { at: at + gateMs, note, on: false, velocity: 0 });
   };
   if (!click.muted) {
     for (let l = 0; l < loops; l++) {
-      for (const n of notes(p)) note(n.pad, countInMs + (l * endTick + n.tick) * msPerTick, n.velocity, Math.max(10, Math.min(n.gate * msPerTick, 400)));
+      for (const n of notes(p)) add(n.pad, countInMs + (l * endTick + n.tick) * msPerTick, n.velocity, Math.max(10, Math.min(n.gate * msPerTick, 400)));
     }
   }
   if (click.clickPad !== undefined) {
     const beatMs = PPQ * msPerTick;
     const beats = countIn * beatsPerBar + (click.click ? Math.round((loops * endTick) / PPQ) : 0);
-    for (let b = 0; b < beats; b++) note(click.clickPad, b * beatMs, b % beatsPerBar === 0 ? CLICK_ACCENT : CLICK, Math.min(60, beatMs / 2));
+    for (let b = 0; b < beats; b++) add(click.clickPad, b * beatMs, b % beatsPerBar === 0 ? CLICK_ACCENT : CLICK, Math.min(60, beatMs / 2));
   }
-  evs.sort((a, b) => a.at - b.at);
-  const sounding = new Map<string, Uint8Array>();
-  const t0 = performance.now();
-  click.onStart?.(Date.now() + countInMs);
-  const end = auditionLength(p, bpm, loops, countIn).totalMs;
-  for (const e of evs) {
-    if (!(await until(t0 + e.at, signal))) break;
-    port.send(e.bytes);
-    if (e.on) sounding.set(e.on, e.bytes);
-    else sounding.delete(`${(e.bytes[0]! & 0x0f) + 1}:${e.bytes[1]}`);
-  }
-  for (const k of sounding.keys()) {
-    const [ch, n] = k.split(":").map(Number) as [number, number];
-    port.send(noteOff(ch, n));
-  }
-  // A muted take (or a pattern ending in rests) still lasts its full length.
-  await until(t0 + end, signal);
+  events.sort((a, b) => a.at - b.at);
+  return { countInMs, totalMs, events };
 }
 
-/** Sleep until performance.now() reaches `at`. False if aborted first. */
-async function until(at: number, signal?: AbortSignal): Promise<boolean> {
-  while (!signal?.aborted) {
+/** Sleep until performance.now() reaches `at`. */
+const until = (at: number): Effect.Effect<void> =>
+  Effect.suspend(() => {
     const wait = at - performance.now();
-    if (wait <= 1) return true;
-    await Bun.sleep(Math.min(wait, 50));
-  }
-  return false;
-}
+    return wait <= 1 ? Effect.void : Effect.andThen(Effect.sleep(wait), until(at));
+  });

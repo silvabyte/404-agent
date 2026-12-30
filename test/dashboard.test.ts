@@ -8,25 +8,30 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { LocalAccount } from "../src/link/account";
 import { ownerOnly } from "../src/server/access";
 import { Directory } from "../src/server/directory";
-import { serve } from "../src/server/host";
+import { serve, type Host } from "../src/server/host";
 import { dashboardPage } from "../src/server/pages";
+import { open, run } from "./run";
 
 const HOST = "stats.example.test", OWNER = "owner@example.test", AUD = "the-dashboard";
 const tmp = mkdtempSync(join(tmpdir(), "404-agent-dashboard-"));
-let team: ReturnType<typeof Bun.serve>, srv: ReturnType<typeof serve>;
-const unset: Array<ReturnType<typeof serve>> = [];
+let team: ReturnType<typeof Bun.serve>, srv: Host;
+const unset: Host[] = [], close: Array<() => Promise<void>> = [];
 let ours: CryptoKeyPair, theirs: CryptoKeyPair;
 
 beforeAll(async () => {
   [ours, theirs] = (await Promise.all([generateKeyPair("RS256"), generateKeyPair("RS256")])) as unknown as [CryptoKeyPair, CryptoKeyPair];
   const keys = [{ ...(await exportJWK(ours.publicKey)), kid: "k1", alg: "RS256" }];
   team = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => (new URL(r.url).pathname === "/cdn-cgi/access/certs" ? Response.json({ keys }) : new Response("", { status: 404 })) });
-  const start = (dir: string, allowed: ReturnType<typeof ownerOnly>) => serve({ port: 0, hostname: "127.0.0.1", dir: join(tmp, dir), version: "test", statsKey: "stats-password", dashboard: { host: HOST, allowed } });
+  const start = async (dir: string, allowed: ReturnType<typeof ownerOnly>) => {
+    const s = await open(serve({ port: 0, hostname: "127.0.0.1", dir: join(tmp, dir), version: "test", statsKey: "stats-password", dashboard: { host: HOST, allowed } }));
+    close.push(s.close);
+    return s.value;
+  };
   const all = { team: issuer(), audience: AUD, email: OWNER };
-  srv = start("on", ownerOnly(all));
-  for (const missing of ["team", "audience", "email"]) for (const value of [undefined, ""]) unset.push(start(`unset-${unset.length}`, ownerOnly({ ...all, [missing]: value })));
+  srv = await start("on", ownerOnly(all));
+  for (const missing of ["team", "audience", "email"]) for (const value of [undefined, ""]) unset.push(await start(`unset-${unset.length}`, ownerOnly({ ...all, [missing]: value })));
 });
-afterAll(async () => { void team.stop(true); await Promise.all([srv.stop(), ...unset.map((s) => s.stop())]); });
+afterAll(async () => { void team.stop(true); await Promise.all(close.map((c) => c())); });
 
 const issuer = () => `http://127.0.0.1:${team.port}`;
 const token = (o: { email?: string; aud?: string; iss?: string; exp?: string; key?: CryptoKey } = {}) =>
@@ -41,7 +46,7 @@ const words = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " 
 describe("the owner's dashboard", () => {
   test("the owner sees it, with the server's own numbers", async () => {
     expect(words(await (await get("/", await signedIn())).text())).toContain(" 0 new accounts this week");
-    await new LocalAccount(srv.url, join(tmp, "account.json")).ensure();
+    await run(new LocalAccount(srv.url, join(tmp, "account.json")).ensure());
     const r = await get("/", await signedIn());
     expect(r.status).toBe(200);
     expect(r.headers.get("cache-control")).toContain("no-store");

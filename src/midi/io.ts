@@ -2,12 +2,19 @@
  * MIDI ports without native dependencies: Linux ALSA rawmidi character devices
  * (/dev/snd/midiC<card>D<dev>). The unit's class-compliant USB MIDI shows up as one.
  */
-import { closeSync, createReadStream, existsSync, openSync, readdirSync, readFileSync, writeSync, type ReadStream } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { Data, Effect, type Scope } from "effect";
+import { openPort } from "../device/port";
+import { namesIn } from "../device/transport";
+import { messageOf } from "../errors";
 
 export interface MidiPort {
   name: string;
   onMessage(cb: (bytes: Uint8Array) => void): void;
+  /** Throws if the port is gone. */
   send(bytes: Uint8Array): void;
+  /** Called if the port goes away on its own, or at once if it already has. */
+  onLost?(cb: (why: string) => void): void;
   close(): Promise<void>;
 }
 
@@ -15,7 +22,6 @@ export interface FoundMidi { path: string; card: number; name: string }
 
 /** List rawmidi devices with their ALSA card names. */
 export function listRawMidi(procCards = "/proc/asound/cards", devSnd = "/dev/snd"): FoundMidi[] {
-  if (!existsSync(devSnd)) return [];
   const names = new Map<number, string>();
   if (existsSync(procCards)) {
     for (const line of readFileSync(procCards, "utf8").split("\n")) {
@@ -23,7 +29,7 @@ export function listRawMidi(procCards = "/proc/asound/cards", devSnd = "/dev/snd
       if (m) names.set(Number(m[1]), `${m[2]!.trim()} ${m[3]!.trim()}`);
     }
   }
-  return readdirSync(devSnd)
+  return namesIn(devSnd)
     .map((f) => /^midiC(\d+)D(\d+)$/.exec(f))
     .filter((m): m is RegExpExecArray => !!m)
     .map((m) => ({ path: `${devSnd}/${m[0]}`, card: Number(m[1]), name: names.get(Number(m[1])) ?? "unknown" }));
@@ -35,20 +41,19 @@ export function findSp404Midi(): FoundMidi | undefined {
   return all.find((d) => /SP-?404/i.test(d.name)) ?? all.find((d) => /DM-404/i.test(d.name));
 }
 
-export function openRawMidi(path: string, name = path): MidiPort {
-  const fd = openSync(path, "r+");
-  const listeners: Array<(b: Uint8Array) => void> = [];
-  const stream: ReadStream = createReadStream("", { fd, autoClose: false, highWaterMark: 256 });
-  stream.on("data", (c) => {
-    const b = typeof c === "string" ? new TextEncoder().encode(c) : new Uint8Array(c);
-    for (const l of listeners) l(b);
-  });
-  return {
-    name,
-    onMessage: (cb) => { listeners.push(cb); },
-    send: (b) => { writeSync(fd, b); },
-    close: async () => { stream.destroy(); try { closeSync(fd); } catch {} },
-  };
+/** Keeps the original error, so midiOpenHint can read its code. */
+export class MidiOpenError extends Data.TaggedError("MidiOpenError")<{ readonly message: string; readonly cause: unknown }> {}
+
+/** Open a raw MIDI device, and close it with the scope. */
+export const openRawMidi = (path: string): Effect.Effect<MidiPort, MidiOpenError, Scope.Scope> =>
+  Effect.acquireRelease(
+    Effect.try({ try: () => rawMidi(path), catch: (cause) => new MidiOpenError({ message: messageOf(cause), cause }) }),
+    (port) => Effect.promise(() => port.close()),
+  );
+
+function rawMidi(path: string): MidiPort {
+  const port = openPort(path);
+  return { name: path, onMessage: port.onData, onLost: port.onLost, send: port.write, close: port.close };
 }
 
 /** What to do when opening the rawmidi device fails. */

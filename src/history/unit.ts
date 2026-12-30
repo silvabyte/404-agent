@@ -3,13 +3,15 @@
  * state back" turns into protocol: file writes (with a project reload where the unit
  * caches files), pad imports and set-parameters, project set-parameters, and MIDI CCs.
  */
+import { Effect } from "effect";
+import { attempt, type DeviceUnavailable, type UnitError } from "../errors";
 import type { Sp404Client } from "../device/client";
 import { parseSmpHeader } from "../formats/smp";
 import { cloneBlock, describeBlock, diffBlocks, encodeBlock, isEmpty, parseBlock, sampleBytes, type PadBlock } from "../formats/padblock";
 import { diffSettings, planSettings, type ProjectSettings } from "../formats/project";
 import { padLabel } from "../formats/pads";
 import { GLOBAL_TARGET } from "../protocol/control";
-import { fileKey, padKey, parseKey, smpPath } from "./keys";
+import { padKey, parseKey, smpPath, type ParsedKey } from "./keys";
 import type { UnitIO } from "./history";
 
 export interface FxState { effect?: number; on?: boolean; ctrl?: Record<string, number> }
@@ -19,11 +21,11 @@ export type FxTarget = keyof typeof FX_TARGETS;
 export const FX_CC = { switch: 19, effect: 83, ctrl: { 1: 16, 2: 17, 3: 18, 4: 80, 5: 81, 6: 82 } as Record<string, number> };
 
 export interface UnitHost {
-  requireClient(): Sp404Client;
+  client: Effect.Effect<Sp404Client, DeviceUnavailable>;
   /** Called whenever a pad is read from the unit, so callers can keep live names current. */
   onPad?(project: number, block: PadBlock): void;
   fx: Record<string, FxState>;
-  sendCc(channel: number, controller: number, value: number): Promise<void>;
+  sendCc(channel: number, controller: number, value: number): Effect.Effect<void, UnitError>;
 }
 
 const text = (v: unknown) => new TextEncoder().encode(JSON.stringify(v, null, 2) + "\n");
@@ -38,123 +40,138 @@ export function padFromDoc(b: Uint8Array): PadBlock {
   return parseBlock(new Uint8Array(Buffer.from(json(b).raw, "hex")));
 }
 
-export async function smpChannels(client: Sp404Client, path: string): Promise<number | null> {
-  const head = await client.readHead(path, 512).catch(() => null);
-  if (!head || head.length < 512) return null;
-  try { return parseSmpHeader(head).channels; } catch { return null; }
-}
+/** 1 or 2, or null if there's no readable sample there. */
+export const smpChannels = (client: Sp404Client, path: string): Effect.Effect<number | null> =>
+  client.readHead(path, 512).pipe(
+    Effect.flatMap((head) => (!head || head.length < 512 ? Effect.succeed(null) : attempt(() => parseSmpHeader(head).channels))),
+    Effect.orElseSucceed(() => null),
+  );
 
 export function settingsDoc(s: ProjectSettings): Uint8Array {
   return text(s);
 }
 
+type Change = { key: string; data: Uint8Array | null };
+type FileChange = Change & { k: Extract<ParsedKey, { kind: "file" }> };
+type PadChange = Change & { k: Extract<ParsedKey, { kind: "pad" }> };
+
 export class UnitStore implements UnitIO {
   constructor(private host: UnitHost) {}
 
-  async read(key: string): Promise<Uint8Array | null> {
-    const k = parseKey(key);
-    if (k.kind === "fx") return this.host.fx[k.target] ? text(this.host.fx[k.target]) : null;
-    const client = this.host.requireClient();
-    switch (k.kind) {
-      case "file": {
-        const st = await client.stat(k.path);
-        if (!st || st.isDir) return null;
-        return client.readFile(k.path, 1 << 30);
+  read(key: string): Effect.Effect<Uint8Array | null, UnitError> {
+    return Effect.gen({ self: this }, function* () {
+      const k = yield* attempt(() => parseKey(key));
+      if (k.kind === "fx") return this.host.fx[k.target] ? text(this.host.fx[k.target]) : null;
+      const client = yield* this.host.client;
+      switch (k.kind) {
+        case "file": {
+          const st = yield* client.stat(k.path);
+          return !st || st.isDir ? null : yield* client.readFile(k.path, 1 << 30);
+        }
+        case "pad": {
+          const b = yield* client.inProject(k.project, client.readPad(k.pad));
+          this.host.onPad?.(k.project, b);
+          return padDoc(b, isEmpty(b) ? null : yield* smpChannels(client, smpPath(k.project, k.pad)));
+        }
+        case "project":
+          return settingsDoc(yield* client.projectSettings(k.project));
       }
-      case "pad": {
-        const b = await client.inProject(k.project, () => client.readPad(k.pad));
-        this.host.onPad?.(k.project, b);
-        return padDoc(b, isEmpty(b) ? null : await smpChannels(client, smpPath(k.project, k.pad)));
-      }
-      case "project":
-        return settingsDoc(await client.projectSettings(k.project));
-    }
+    });
   }
 
-  async write(changes: Array<{ key: string; data: Uint8Array | null }>): Promise<string[]> {
-    const warnings: string[] = [];
-    const client = () => this.host.requireClient();
-    const parsed = changes.map((c) => ({ ...c, k: parseKey(c.key) }));
-    const padKeys = new Set(parsed.filter((c) => c.k.kind === "pad").map((c) => c.key));
+  write(changes: Change[]): Effect.Effect<string[], UnitError> {
+    return Effect.gen({ self: this }, function* () {
+      const parsed = yield* attempt(() => changes.map((c) => ({ ...c, k: parseKey(c.key) })));
+      const of = <K extends ParsedKey["kind"]>(kind: K) => parsed.filter((c): c is Change & { k: Extract<ParsedKey, { kind: K }> } => c.k.kind === kind);
+      const files = of("file"), pads = of("pad"), projects = of("project"), fx = of("fx");
+      if (files.length) yield* this.writeFiles(files, new Set(pads.map((p) => p.key)));
+      // Pads grouped by project: pad commands act on the current project.
+      const warnings: string[] = [];
+      for (const project of new Set(pads.map((p) => p.k.project))) warnings.push(...(yield* this.writePads(project, pads.filter((p) => p.k.project === project), files)));
+      for (const p of projects) if (p.data) yield* this.writeSettings(p.k.project, p.data);
+      for (const f of fx) warnings.push(...(yield* this.writeFx(f.k.target, f.data)));
+      return warnings;
+    });
+  }
 
-    // 1. Files. Samples whose pad is also being restored are written by the pad step (the import sequence).
-    const files = parsed.filter((c): c is typeof c & { k: { kind: "file" } } => c.k.kind === "file");
-    const direct = files.filter((f) => !(f.k.smpPad !== null && f.k.project !== null && padKeys.has(padKey(f.k.project, f.k.smpPad))));
-    if (direct.length) {
-      const c = client();
-      const current = (await c.status()).project + 1;
-      const put = async (f: (typeof direct)[number]) => { if (f.data) await c.writeFile(f.k.path, f.data); else await c.deleteFile(f.k.path); };
+  /** Samples whose pad is also being restored are left for writePads (the import sequence). */
+  private writeFiles(files: FileChange[], padKeys: Set<string>): Effect.Effect<void, UnitError> {
+    return Effect.gen({ self: this }, function* () {
+      const direct = files.filter((f) => !(f.k.smpPad !== null && f.k.project !== null && padKeys.has(padKey(f.k.project, f.k.smpPad))));
+      if (!direct.length) return;
+      const c = yield* this.host.client;
+      const current = (yield* c.status()).project + 1;
+      const put = (f: FileChange): Effect.Effect<unknown, UnitError> => (f.data ? c.writeFile(f.k.path, f.data) : c.deleteFile(f.k.path));
       // The unit caches the current project's patterns, settings and pictures: reload it around those writes.
       const cached = direct.filter((f) => f.k.project === current && f.k.smpPad === null);
-      for (const f of direct.filter((f) => !cached.includes(f))) await put(f);
-      if (cached.length) await c.withReload(current, async () => { for (const f of cached) await put(f); });
-    }
+      yield* Effect.forEach(direct.filter((f) => !cached.includes(f)), put, { discard: true });
+      if (cached.length) yield* c.withReload(current, Effect.forEach(cached, put, { discard: true }));
+    });
+  }
 
-    // 2. Pads, grouped by project (pad commands act on the current project).
-    const pads = parsed.filter((c): c is typeof c & { k: { kind: "pad" } } => c.k.kind === "pad");
-    for (const project of new Set(pads.map((p) => p.k.project))) {
-      const c = client();
-      await c.inProject(project, async () => {
-        for (const p of pads.filter((x) => x.k.project === project)) {
-          const pad = p.k.pad;
-          const path = smpPath(project, pad);
-          const smpChange = files.find((f) => f.k.path === path);
-          const cur = await c.readPad(pad);
-          const target = p.data ? padFromDoc(p.data) : null;
-          if (!target || isEmpty(target)) {
-            if (!isEmpty(cur)) await c.deletePadSample(pad);
-            if (smpChange?.data === null) await c.deleteFile(path).catch(() => false);
-            continue;
-          }
-          const smp = smpChange?.data ?? null;
-          if (smp || isEmpty(cur) || sampleBytes(cur) !== sampleBytes(target)) {
-            const data = smp ?? (await c.stat(path) ? await c.readFile(path, 1 << 30) : null);
-            if (!data) { warnings.push(`${padLabel(pad)} in project ${project} wasn't restored: its sample file is gone`); continue; }
-            await c.loadSample(pad, path, data, cloneBlock({ ...target, pad }));
-          }
-          // The import block covers fields and name; chop points and later fields go by set-parameter.
-          const now = await c.readPad(pad);
-          const ch = (await smpChannels(c, path)) ?? 2;
-          const d = diffBlocks(now, target, ch);
-          if (d.params.length) await c.setParams(pad, d.params);
-          if (d.name !== undefined) await c.setPadName(pad, d.name);
+  private writePads(project: number, pads: PadChange[], files: FileChange[]): Effect.Effect<string[], UnitError> {
+    return Effect.gen({ self: this }, function* () {
+      const c = yield* this.host.client;
+      const warnings: string[] = [];
+      const restore = Effect.fnUntraced(function* (p: PadChange): Effect.fn.Return<void, UnitError> {
+        const pad = p.k.pad, path = smpPath(project, pad);
+        const smpChange = files.find((f) => f.k.path === path);
+        const cur = yield* c.readPad(pad);
+        const target = p.data ? yield* attempt(() => padFromDoc(p.data!)) : null;
+        if (!target || isEmpty(target)) {
+          if (!isEmpty(cur)) yield* c.deletePadSample(pad);
+          if (smpChange?.data === null) yield* Effect.ignore(c.deleteFile(path));
+          return;
         }
+        const smp = smpChange?.data ?? null;
+        if (smp || isEmpty(cur) || sampleBytes(cur) !== sampleBytes(target)) {
+          const data = smp ?? ((yield* c.stat(path)) ? yield* c.readFile(path, 1 << 30) : null);
+          if (!data) { warnings.push(`${padLabel(pad)} in project ${project} wasn't restored: its sample file is gone`); return; }
+          yield* c.loadSample(pad, path, data, cloneBlock({ ...target, pad }));
+        }
+        // The import block covers fields and name; chop points and later fields go by set-parameter.
+        const now = yield* c.readPad(pad);
+        const ch = (yield* smpChannels(c, path)) ?? 2;
+        const d = yield* attempt(() => diffBlocks(now, target, ch));
+        if (d.params.length) yield* c.setParams(pad, d.params);
+        if (d.name !== undefined) yield* c.setPadName(pad, d.name);
       });
-    }
+      yield* c.inProject(project, Effect.forEach(pads, restore, { discard: true }));
+      return warnings;
+    });
+  }
 
-    // 3. Project settings.
-    for (const p of parsed.filter((c): c is typeof c & { k: { kind: "project" } } => c.k.kind === "project")) {
-      if (!p.data) continue;
-      const target = json(p.data) as ProjectSettings;
-      const c = client();
-      await c.inProject(p.k.project, async () => {
-        const cur = await c.projectSettings(p.k.project);
-        const plan = planSettings(cur, diffSettings(cur, target));
-        if (plan.params.length) await c.setParams(GLOBAL_TARGET, plan.params);
-        if (plan.name !== undefined) await c.setProjectName(p.k.project, plan.name);
-      });
-    }
+  private writeSettings(project: number, data: Uint8Array): Effect.Effect<void, UnitError> {
+    return Effect.gen({ self: this }, function* () {
+      const target = json(data) as ProjectSettings;
+      const c = yield* this.host.client;
+      yield* c.inProject(project, Effect.gen(function* () {
+        const cur = yield* c.projectSettings(project);
+        const plan = yield* attempt(() => planSettings(cur, diffSettings(cur, target)));
+        if (plan.params.length) yield* c.setParams(GLOBAL_TARGET, plan.params);
+        if (plan.name !== undefined) yield* c.setProjectName(project, plan.name);
+      }));
+    });
+  }
 
-    // 4. Effects: only values we set before can be put back.
-    for (const f of parsed.filter((c): c is typeof c & { k: { kind: "fx" } } => c.k.kind === "fx")) {
-      const target = (f.data ? json(f.data) : {}) as FxState;
-      const cur = this.host.fx[f.k.target] ?? {};
-      const ch = FX_TARGETS[f.k.target as FxTarget];
+  /** Only values we set before can be put back. */
+  private writeFx(name: string, data: Uint8Array | null): Effect.Effect<string[], UnitError> {
+    return Effect.gen({ self: this }, function* () {
+      const target = (data ? json(data) : {}) as FxState;
+      const cur = this.host.fx[name] ?? {};
+      const ch = FX_TARGETS[name as FxTarget];
       const unknown: string[] = [];
-      if (target.effect !== undefined) await this.host.sendCc(ch, FX_CC.effect, target.effect);
+      if (target.effect !== undefined) yield* this.host.sendCc(ch, FX_CC.effect, target.effect);
       else if (cur.effect !== undefined) unknown.push("effect");
-      if (target.on !== undefined) await this.host.sendCc(ch, FX_CC.switch, target.on ? 127 : 0);
+      if (target.on !== undefined) yield* this.host.sendCc(ch, FX_CC.switch, target.on ? 127 : 0);
       else if (cur.on !== undefined) unknown.push("on/off");
       for (const n of Object.keys({ ...cur.ctrl, ...target.ctrl })) {
-        if (target.ctrl?.[n] !== undefined) await this.host.sendCc(ch, FX_CC.ctrl[n]!, target.ctrl[n]!);
+        if (target.ctrl?.[n] !== undefined) yield* this.host.sendCc(ch, FX_CC.ctrl[n]!, target.ctrl[n]!);
         else unknown.push(`ctrl${n}`);
       }
-      if (unknown.length) warnings.push(`${f.k.target}: ${unknown.join(", ")} left as is (no known value before 404-agent set them)`);
-      if (f.data) this.host.fx[f.k.target] = target;
-      else delete this.host.fx[f.k.target];
-    }
-    return warnings;
+      if (data) this.host.fx[name] = target;
+      else delete this.host.fx[name];
+      return unknown.length ? [`${name}: ${unknown.join(", ")} left as is (no known value before 404-agent set them)`] : [];
+    });
   }
 }
-
-export { fileKey };

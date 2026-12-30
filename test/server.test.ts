@@ -4,26 +4,29 @@ import { mkdirSync, mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { Effect, Fiber, Layer } from "effect";
 import { CATALOGUE, catalogue } from "../scripts/catalogue";
 import { LocalAccount } from "../src/link/account";
 import { Link } from "../src/link/link";
 import { askRelease, listen } from "../src/link/release";
 import { unitFile } from "../src/link/service";
-import { LiveSession } from "../src/live/session";
+import { Session } from "../src/live/session";
 import { remoteFiles } from "../src/mcp/files";
 import { localClient } from "../src/mcp/local";
-import { createServer } from "../src/mcp/server";
-import { serve } from "../src/server/host";
+import { computerLayer, createServer } from "../src/mcp/server";
+import { serve, type Host } from "../src/server/host";
 import { okRedirect, sameRedirect } from "../src/server/oauth";
 import { sha256, sign, toBase64Url } from "../src/server/signing";
+import { open, run } from "./run";
 
 const tmp = mkdtempSync(join(tmpdir(), "404-agent-server-"));
 const STATS = "stats-password";
-let srv: ReturnType<typeof serve>;
+let srv: Host;
 const cleanup: Array<() => Promise<unknown>> = [];
 
-beforeAll(() => { srv = serve({ port: 0, hostname: "127.0.0.1", dir: join(tmp, "server"), version: "test", statsKey: STATS, limits: { accounts: 1000, calls: 1000 } }); });
-afterAll(async () => { await Promise.all(cleanup.map((c) => c().catch(() => {}))); await srv.stop(); });
+let stop: () => Promise<void>;
+beforeAll(async () => { ({ value: srv, close: stop } = await open(serve({ port: 0, hostname: "127.0.0.1", dir: join(tmp, "server"), version: "test", statsKey: STATS, limits: { accounts: 1000, calls: 1000 } }))); });
+afterAll(async () => { await Promise.all(cleanup.map((c) => c().catch(() => {}))); await stop(); });
 
 let n = 0;
 const computer = () => new LocalAccount(srv.url, join(tmp, `pc-${++n}`, "account.json"));
@@ -32,13 +35,21 @@ const computer = () => new LocalAccount(srv.url, join(tmp, `pc-${++n}`, "account
 async function link(a: LocalAccount, o: { idleMs?: number } = {}) {
   const home = mkdtempSync(join(tmp, "h-"));
   const folder = (d: string) => { const p = join(home, d); mkdirSync(p, { recursive: true }); return p; };
-  const session = new LiveSession({ fake: true, firmware: "stock", midiMap: { mode: "A" }, patternsDir: () => folder("patterns"), historyDir: () => join(home, "history") });
-  const tools = await localClient(createServer(session, { version: "test", storeDir: () => folder("projects"), files: remoteFiles(home) }), "test");
-  const l = new Link({ server: srv.url, key: () => a.key, session, tools, version: "1.2.3", plugged: () => true, log: () => {}, ...o });
-  const ended = l.run();
-  cleanup.push(() => l.stop());
-  await until(async () => (await a.info()).computers.some((c) => c.version === "1.2.3"));
-  return { link: l, session, ended };
+  const live = Session.layer({ fake: true, firmware: "stock", midiMap: { mode: "A" }, patternsDir: () => folder("patterns"), historyDir: () => join(home, "history") });
+  const opened = await open(Effect.gen(function* () {
+    const context = yield* Layer.build(Layer.mergeAll(live, computerLayer({ storeDir: () => folder("projects"), files: remoteFiles(home) })));
+    return yield* Effect.gen(function* () {
+      const session = yield* Session;
+      const tools = yield* localClient(yield* createServer("test"), "test");
+      const link = new Link({ server: srv.url, key: a.key, session, tools, version: "1.2.3", plugged: () => true, log: () => {}, ...o });
+      return { session, link, running: yield* Effect.forkScoped(link.run()) };
+    }).pipe(Effect.provide(context));
+  }));
+  const { session, link: l, running } = opened.value;
+  const ended = run(Fiber.join(running)).catch(() => null);
+  cleanup.push(opened.close);
+  await until(async () => (await run(a.info())).computers.some((c) => c.version === "1.2.3"));
+  return { link: l, session, ended, stop: opened.close };
 }
 async function until(ok: () => Promise<boolean> | boolean) {
   // Long enough for a busy CI machine. A test that passes never waits for it.
@@ -77,10 +88,10 @@ async function oauth(o: { cookie?: string; code?: string; app?: string } = {}) {
 describe("computer first", () => {
   test("an account is made on its own, and an agent plays the linked 404", async () => {
     const a = computer();
-    expect(await a.ensure()).toEqual({ created: true });
-    expect(await a.ensure()).toEqual({ created: false });
+    expect(await run(a.ensure())).toEqual({ created: true });
+    expect(await run(a.ensure())).toEqual({ created: false });
     await link(a);
-    const { client, call } = await agent(await a.agentKey("Claude Code"));
+    const { client, call } = await agent(await run(a.agentKey("Claude Code")));
     expect((await client.listTools()).tools.length).toBeGreaterThan(35);
     expect(client.getInstructions()).toContain("File paths are on that computer");
     expect(JSON.parse((await call("status")).text).project.name).toBe("DEMO BEAT");
@@ -92,7 +103,7 @@ describe("computer first", () => {
     // Hidden files on the computer are out of reach.
     expect(await call("write_file", { path: "SD:x.txt", fromFile: "~/.bashrc" })).toMatchObject({ isError: true, text: expect.stringContaining("hidden") });
 
-    const info = await a.info();
+    const info = await run(a.info());
     expect(info.keys.map((k) => k.kind).sort()).toEqual(["agent", "computer"]);
     expect(info.computers).toMatchObject([{ unit: { connected: true, firmware: "stock" } }]);
     expect(statSync(join(tmp, `pc-${n}`, "account.json")).mode & 0o777).toBe(0o600);
@@ -100,9 +111,9 @@ describe("computer first", () => {
 
   test("progress and cancelling reach the computer", async () => {
     const a = computer();
-    await a.ensure();
+    await run(a.ensure());
     const { link: l } = await link(a);
-    const { call } = await agent(await a.agentKey("x"));
+    const { call } = await agent(await run(a.agentKey("x")));
     const seen: string[] = [];
     await call("events", { listenMs: 1500 }, { onprogress: (p: { message?: string }) => seen.push(p.message ?? "") });
     expect(seen.join()).toContain("listening");
@@ -116,24 +127,24 @@ describe("computer first", () => {
 
   test("lets go of the 404 when asked or idle, and takes it back on the next call", async () => {
     const a = computer();
-    await a.ensure();
+    await run(a.ensure());
     const { link: l, session } = await link(a);
     const sock = join(tmp, "l.sock");
-    const door = listen(sock, () => l.release());
-    const { call } = await agent(await a.agentKey("x"));
+    const door = await open(listen(sock, l.release()));
+    const { call } = await agent(await run(a.agentKey("x")));
     await call("status");
     expect(session.client).not.toBeNull();
-    expect(await askRelease(sock)).toBe("ok");
+    expect(await run(askRelease(sock))).toBe("ok");
     expect(session.client).toBeNull();
     expect(JSON.parse((await call("status")).text).project.name).toBe("DEMO BEAT");
     const stop = new AbortController();
     const waiting = call("events", { listenMs: 30_000 }, { signal: stop.signal }).catch((e) => e);
     await until(() => l.busy);
-    expect(await askRelease(sock)).toBe("busy");
+    expect(await run(askRelease(sock))).toBe("busy");
     stop.abort();
     await waiting;
-    door.stop();
-    expect(await askRelease(sock)).toBe("none");
+    await door.close();
+    expect(await run(askRelease(sock))).toBe("none");
   });
 });
 
@@ -154,27 +165,27 @@ describe("agent first", () => {
     expect(code[2]).toBe(srv.url);
 
     const a = computer();
-    expect(await a.join(code[1]!.toLowerCase())).toEqual(["<b>Claude</b>"]);
-    await expect(computer().join(code[1]!)).rejects.toThrow("already used");
-    const { link: l } = await link(a);
+    expect(await run(a.join(code[1]!.toLowerCase()))).toEqual(["<b>Claude</b>"]);
+    await expect(run(computer().join(code[1]!))).rejects.toThrow("already used");
+    const linked = await link(a);
     expect(JSON.parse((await call("status")).text).project.name).toBe("DEMO BEAT");
-    await l.stop();
-    await until(async () => !(await a.info()).computers.length);
+    await linked.stop();
+    await until(async () => !(await run(a.info())).computers.length);
     expect((await call("status")).text).toContain("is offline");
 
     // The same browser adds a second app to the same account, with nothing to type.
     const second = await oauth({ cookie: o.cookie, app: "ChatGPT" });
     expect(second.page).not.toContain('name="code"');
     await second.exchange();
-    expect((await a.info()).keys.filter((k) => k.kind === "agent").map((k) => k.name)).toEqual(["<b>Claude</b>", "ChatGPT"]);
+    expect((await run(a.info())).keys.filter((k) => k.kind === "agent").map((k) => k.name)).toEqual(["<b>Claude</b>", "ChatGPT"]);
   });
 
   test("a code from the computer connects an app to its account", async () => {
     const a = computer();
-    await a.ensure();
-    const o = await oauth({ code: await a.code(), app: "claude.ai" });
+    await run(a.ensure());
+    const o = await oauth({ code: await run(a.code()), app: "claude.ai" });
     expect((await o.exchange()).status).toBe(200);
-    expect((await a.info()).keys.map((k) => k.name)).toContain("claude.ai");
+    expect((await run(a.info())).keys.map((k) => k.name)).toContain("claude.ai");
     const wrong = await oauth({ code: "AAAA-AAAA" });
     expect(wrong.done.status).toBe(400);
     expect(await wrong.done.text()).toContain("already used");
@@ -182,19 +193,19 @@ describe("agent first", () => {
 
   test("a computer with an account joins the two: agents on both keep working", async () => {
     const a = computer();
-    await a.ensure();
+    await run(a.ensure());
     await link(a);
-    const old = await agent(await a.agentKey("Claude Code"));
+    const old = await agent(await run(a.agentKey("Claude Code")));
     const o = await oauth({ app: "ChatGPT" });
     const { access_token } = (await (await o.exchange()).json()) as { access_token: string };
     const fresh = await agent(access_token);
     const code = /link (\S+)/.exec((await fresh.call("status")).text)![1]!;
     const before = (await report()).totals.accounts;
-    expect(await a.join(code)).toEqual(["ChatGPT"]);
+    expect(await run(a.join(code))).toEqual(["ChatGPT"]);
     expect((await fresh.call("status")).isError).toBe(false);
     expect((await old.call("status")).isError).toBe(false);
     expect((await report()).totals.accounts).toBe(before - 1);
-    expect((await a.info()).keys.filter((k) => k.kind === "agent").map((k) => k.name).sort()).toEqual(["ChatGPT", "Claude Code"]);
+    expect((await run(a.info())).keys.filter((k) => k.kind === "agent").map((k) => k.name).sort()).toEqual(["ChatGPT", "Claude Code"]);
   });
 });
 
@@ -205,34 +216,34 @@ describe("security", () => {
     expect((await post()).headers.get("www-authenticate")).toBe(`Bearer resource_metadata="${srv.url}/.well-known/oauth-protected-resource/mcp"`);
     expect((await post(`sp404_${"a".repeat(24)}_${"b".repeat(43)}`)).status).toBe(401);
     const a = computer();
-    await a.ensure();
-    const token = await a.agentKey("Old Laptop");
+    await run(a.ensure());
+    const token = await run(a.agentKey("Old Laptop"));
     const { call } = await agent(token);
     await call("status");
-    expect((await a.remove("old laptop")).length).toBe(1);
+    expect((await run(a.remove("old laptop"))).length).toBe(1);
     expect((await post(token)).status).toBe(401);
   });
 
   test("a signed request works once, only as signed, and only for a few minutes", async () => {
     const a = computer();
-    await a.ensure();
+    await run(a.ensure());
     const url = `${srv.url}/v1/account`;
     const get = (authorization: string, u = url) => fetch(u, { headers: { authorization } }).then((r) => r.status);
-    const once = await sign(a.key!, "GET", url);
+    const once = await run(sign((await run(a.key))!, "GET", url));
     expect(await get(once)).toBe(200);
     expect(await get(once)).toBe(401);
-    expect(await get(await sign(a.key!, "DELETE", url))).toBe(401);
-    expect(await get(await sign(a.key!, "GET", url), `${url}?x=1`)).toBe(401);
-    expect(await get(await sign(a.key!, "GET", url, "", Math.floor(Date.now() / 1000) - 400))).toBe(401);
+    expect(await get(await run(sign((await run(a.key))!, "DELETE", url)))).toBe(401);
+    expect(await get(await run(sign((await run(a.key))!, "GET", url)), `${url}?x=1`)).toBe(401);
+    expect(await get(await run(sign((await run(a.key))!, "GET", url, "", Math.floor(Date.now() / 1000) - 400)))).toBe(401);
     const other = computer();
-    await other.ensure();
-    expect(await get(await sign({ ...a.key!, privateKey: other.key!.privateKey }, "GET", url))).toBe(401);
+    await run(other.ensure());
+    expect(await get(await run(sign({ ...(await run(a.key))!, privateKey: (await run(other.key))!.privateKey }, "GET", url)))).toBe(401);
   });
 
   test("an agent's key can't manage the account or pose as the computer", async () => {
     const a = computer();
-    await a.ensure();
-    const headers = { authorization: `Bearer ${await a.agentKey("x")}` };
+    await run(a.ensure());
+    const headers = { authorization: `Bearer ${await run(a.agentKey("x"))}` };
     for (const [method, path] of [["GET", "/v1/account"], ["DELETE", "/v1/account"], ["POST", "/v1/keys"], ["POST", "/v1/codes"], ["GET", "/v1/computer"]]) expect((await fetch(srv.url + path, { method, headers })).status).toBe(403);
   });
 
@@ -242,8 +253,8 @@ describe("security", () => {
     const { call } = await agent(access_token);
     const codes = [1, 2, 3].map(async () => /link (\S+)/.exec((await call("status")).text)![1]!);
     const [first, second, third] = await Promise.all(codes);
-    await computer().join(first!);
-    await expect(computer().join(second!)).rejects.toThrow("already has a computer");
+    await run(computer().join(first!));
+    await expect(run(computer().join(second!))).rejects.toThrow("already has a computer");
     expect((await oauth({ code: third })).done.status).toBe(400);
   });
 
@@ -252,8 +263,8 @@ describe("security", () => {
     const { access_token } = (await (await first.exchange()).json()) as { access_token: string };
     const code = /link (\S+)/.exec((await (await agent(access_token)).call("status")).text)![1]!;
     const a = computer();
-    await a.ensure();
-    await a.join(code);
+    await run(a.ensure());
+    await run(a.join(code));
     const late = (await (await o.exchange()).json()) as { access_token: string };
     expect((await (await agent(late.access_token)).client.listTools()).tools.length).toBeGreaterThan(35);
   });
@@ -262,33 +273,33 @@ describe("security", () => {
     let dials = 0;
     const mute = Bun.serve({ port: 0, fetch: (r) => (r.url.endsWith("/v1/computer") ? (dials++, new Promise<Response>(() => {})) : Response.json({})) });
     const a = computer();
-    await a.ensure();
-    const l = new Link({ server: `http://127.0.0.1:${mute.port}`, key: () => a.key, session: { firmware: "stock", close: async () => {} } as never, tools: {} as never, version: "x", plugged: () => true, log: () => {}, dialMs: 100 });
-    void l.run();
+    await run(a.ensure());
+    const l = new Link({ server: `http://127.0.0.1:${mute.port}`, key: a.key, session: { firmware: "stock", playing: false, start: () => Effect.void, close: () => Effect.void }, tools: { callTool: () => Effect.die("nobody calls") }, version: "x", plugged: () => true, log: () => {}, dialMs: 100 });
+    const dialing = Effect.runFork(l.run());
     await until(() => dials >= 2);
-    await l.stop();
+    await run(Fiber.interrupt(dialing));
     void mute.stop(true);
   });
 
   test("removing a computer ends its link", async () => {
     const a = computer(), b = computer();
-    await a.ensure();
-    await b.join(await a.code());
+    await run(a.ensure());
+    await run(b.join(await run(a.code())));
     const { ended } = await link(b);
-    await a.remove(b.key!.keyId);
+    await run(a.remove((await run(b.key))!.keyId));
     expect(await ended).toContain("no longer on the account");
   });
 
   test("a computer that stops answering is reported offline", async () => {
     // Its own server: a short deadline on the shared one would fail the simulated 404s on a slow machine.
-    const quick = serve({ port: 0, hostname: "127.0.0.1", dir: join(tmp, "quick"), version: "test", statsKey: STATS, timing: { ackMs: 300, callMs: 20_000 } });
-    cleanup.push(() => quick.stop());
+    const { value: quick, close } = await open(serve({ port: 0, hostname: "127.0.0.1", dir: join(tmp, "quick"), version: "test", statsKey: STATS, timing: { ackMs: 300, callMs: 20_000 } }));
+    cleanup.push(close);
     const a = new LocalAccount(quick.url, join(tmp, "quick-pc", "account.json"));
-    await a.ensure();
+    await run(a.ensure());
     const url = `${quick.url}/v1/computer`;
-    const ws = new WebSocket(url.replace("http", "ws"), { headers: { authorization: await sign(a.key!, "GET", url) } } as never);
+    const ws = new WebSocket(url.replace("http", "ws"), { headers: { authorization: await run(sign((await run(a.key))!, "GET", url)) } } as never);
     await new Promise((r) => { ws.onopen = r; });
-    const { call } = await agent(await a.agentKey("x"), "test-app", quick.url);
+    const { call } = await agent(await run(a.agentKey("x")), "test-app", quick.url);
     expect((await call("status")).text).toContain("is offline");
   });
 
@@ -308,15 +319,15 @@ describe("security", () => {
 
   test("only hashes and public keys are stored", async () => {
     const a = computer();
-    await a.ensure();
-    const token = await a.agentKey("x");
+    await run(a.ensure());
+    const token = await run(a.agentKey("x"));
     const { Database } = await import("bun:sqlite");
-    const db = new Database(join(tmp, "server", "accounts", `${a.key!.account}.sqlite`), { readonly: true });
+    const db = new Database(join(tmp, "server", "accounts", `${(await run(a.key))!.account}.sqlite`), { readonly: true });
     const dump = JSON.stringify(db.query("SELECT * FROM keys").all());
     db.close();
-    expect(dump).toContain(await sha256(token));
+    expect(dump).toContain(await run(sha256(token)));
     expect(dump).not.toContain(token);
-    expect(dump).not.toContain(a.key!.privateKey);
+    expect(dump).not.toContain((await run(a.key))!.privateKey);
   });
 });
 
@@ -326,9 +337,9 @@ describe("usage", () => {
     expect((await fetch(`${srv.url}/stats`, { headers: { authorization: `Basic ${btoa("mat:wrong")}` } })).status).toBe(401);
     const before = await report();
     const a = computer();
-    await a.ensure();
+    await run(a.ensure());
     const { link: l } = await link(a);
-    const { call } = await agent(await a.agentKey("Claude Code"), "Counted App");
+    const { call } = await agent(await run(a.agentKey("Claude Code")), "Counted App");
     await call("status");
     await call("status");
     await call("read_pad", { pad: "Z9" });
@@ -346,17 +357,17 @@ describe("usage", () => {
     expect(page).toContain("accounts active this week");
     const during = call("events", { listenMs: 20_000 });
     await until(() => l.busy);
-    await a.destroy();
+    await run(a.destroy());
     expect((await during).text).toContain("account was deleted");
     const after = await report();
     expect(after.totals).toEqual(before.totals);
     expect(after.clients.some((c) => c.client === "Counted App")).toBe(false);
-    expect(await a.ensure()).toEqual({ created: true });
+    expect(await run(a.ensure())).toEqual({ created: true });
   });
 });
 
 test("the server's tool list matches the tools (bun scripts/catalogue.ts updates it)", async () => {
-  expect(readFileSync(CATALOGUE, "utf8")).toBe(await catalogue());
+  expect(readFileSync(CATALOGUE, "utf8")).toBe(await run(catalogue));
 });
 
 test("the background service quotes odd paths", () => {

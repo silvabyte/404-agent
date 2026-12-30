@@ -42,6 +42,8 @@ export class FakeSp404 {
   dirs = new Set<string>(["dev:", "sd:"]);
   status: DeviceStatus = { project: 0, bank: 0, pad: 0, position: null, workingMode: 0 };
   writesSeen: string[] = [];
+  /** File bytes sent to the host. */
+  bytesRead = 0;
   private handles = new Map<number, FileHandle | DirHandle>();
   private hitAt = 0;
   private deframer = new Deframer();
@@ -147,20 +149,56 @@ export class FakeSp404 {
 
   // ---- transport ----
   connect(): Transport {
+    this.needsCable();
     this.connected = true;
+    this.deframer = new Deframer();
+    const cable = this.cable;
     return {
-      write: (b) => { this.deframer.push(b); for (const m of this.deframer.drain()) this.handle(m); },
+      onLost: (cb) => { if (cable === this.cable) this.lostListeners.push(cb); else cb("unplugged"); },
+      write: (b) => {
+        if (!this.connected || cable !== this.cable) throw new Error("the port is gone");
+        this.deframer.push(b);
+        for (const m of this.deframer.drain()) this.handle(m);
+      },
       onData: (cb) => { this.listeners.push(cb); },
-      close: async () => { this.connected = false; this.listeners = []; },
+      close: async () => {
+        // Closing a port that's gone does nothing to the one opened since.
+        if (cable !== this.cable) return;
+        this.connected = false; this.listeners = []; this.lostListeners = [];
+      },
     };
   }
 
+  private lostListeners: Array<(why: string) => void> = [];
+  private midiLostListeners: Array<(why: string) => void> = [];
+  /** Which plugging-in this is. Ports opened before it are dead. */
+  private cable = 1;
+  plugged = true;
+
+  /** Pull the cable out, serial and MIDI both. What's on the unit stays. */
+  unplug(): void {
+    this.plugged = this.connected = false;
+    this.cable++;
+    this.handles.clear();
+    this.listeners = []; this.midiListeners = [];
+    for (const l of [...this.lostListeners.splice(0), ...this.midiLostListeners.splice(0)]) l("unplugged");
+  }
+
+  /** Put the cable back in. */
+  plug(): void { this.plugged = true; }
+
+  private needsCable() { if (!this.plugged) throw new Error("the simulated unit is unplugged"); }
+
   /** A fake USB MIDI port for the unit (input = what the unit sends). */
   midiPort(): MidiPort {
+    this.needsCable();
+    const cable = this.cable;
     return {
       name: "SP-404MKII (fake)",
       onMessage: (cb) => { this.midiListeners.push(cb); },
+      onLost: (cb) => { if (cable === this.cable) this.midiLostListeners.push(cb); else cb("unplugged"); },
       send: (b) => {
+        if (cable !== this.cable) throw new Error("the port is gone");
         this.midiReceived.push(b);
         // The unit sounds pads it receives notes for; it does not echo them back as PAD Note Out.
         for (const ev of this.midiIn.push(b)) {
@@ -169,7 +207,7 @@ export class FakeSp404 {
           if (p?.kind === "pad") { this.sound(p.pad); this.padsPlayedByHost.push(p.pad); }
         }
       },
-      close: async () => { this.midiListeners = []; },
+      close: async () => { if (cable === this.cable) this.midiListeners = this.midiLostListeners = []; },
     };
   }
 
@@ -258,6 +296,7 @@ export class FakeSp404 {
         if (!h || !("pos" in h)) return this.reply(statusReply(-1, 9));
         const data = this.files.get(h.path)!.slice(h.pos, h.pos + r.second);
         h.pos += data.length;
+        this.bytesRead += data.length;
         if (data.length === 0) return this.reply(dataReply(r.first, data, true));
         for (let o = 0; o < data.length; o += CHUNK) this.reply(dataReply(r.first, data.slice(o, o + CHUNK), o + CHUNK >= data.length));
         return;

@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { Effect } from "effect";
 import { LocalAccount } from "../src/link/account";
 
 const SERVER = "http://localhost:8787", DASHBOARD = "http://127.0.0.1:8787", TEAM = "http://127.0.0.1:8788";
@@ -36,7 +37,7 @@ try {
     return Number(shown!.replace(/,/g, ""));
   };
   const before = await newAccounts();
-  await computer.ensure();
+  await Effect.runPromise(computer.ensure());
   const after = await newAccounts();
   ok("a new account shows up on it", after === before + 1, { before, after });
 
@@ -45,7 +46,7 @@ try {
     ok(`${who}: refused`, r.status === 403 && r.text === "This page is private.\n", r);
   }
 } finally {
-  if (computer.key) await computer.destroy();
+  if (await Effect.runPromise(computer.key)) await Effect.runPromise(computer.destroy());
   rmSync(home, { recursive: true, force: true });
   void access.stop(true);
 }

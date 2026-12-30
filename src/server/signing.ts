@@ -11,6 +11,8 @@
  * MCP clients can't sign, so an agent gets a bearer key of its own: `sp404_<account>_<secret>`. The server
  * keeps its SHA-256. Web Crypto only, so this runs in Bun and in Workers.
  */
+import { Effect } from "effect";
+import { messageOf, Problem } from "../errors";
 
 export const SCHEME = "404Agent-Ed25519";
 export const SIGNATURE_WINDOW_SECONDS = 300;
@@ -22,7 +24,7 @@ const toHex = (b: ArrayBuffer): string => [...new Uint8Array(b)].map((x) => x.to
 const fromHex = (s: string): Uint8Array<ArrayBuffer> => Uint8Array.from(s.match(/../g) ?? [], (p) => parseInt(p, 16));
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 
-export const sha256 = async (data: string | Uint8Array<ArrayBuffer>): Promise<string> => toHex(await crypto.subtle.digest("SHA-256", typeof data === "string" ? enc.encode(data) : data));
+export const sha256 = (data: string | Uint8Array<ArrayBuffer>): Effect.Effect<string> => Effect.map(Effect.promise(() => crypto.subtle.digest("SHA-256", typeof data === "string" ? enc.encode(data) : data)), toHex);
 
 /** 24 characters of [0-9a-z]: about 124 bits. */
 export function newId(): string {
@@ -57,46 +59,52 @@ export function readCode(text: string): string | null {
 /** DER prefix that wraps a raw Ed25519 private key as PKCS#8, the form Web Crypto imports. */
 const PKCS8 = Uint8Array.from([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20]);
 
-export async function newKeyPair(): Promise<{ privateKey: string; publicKey: string }> {
+export const newKeyPair: Effect.Effect<{ privateKey: string; publicKey: string }> = Effect.promise(async () => {
   const pair = (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])) as CryptoKeyPair;
   const pkcs8 = new Uint8Array((await crypto.subtle.exportKey("pkcs8", pair.privateKey)) as ArrayBuffer);
   return { privateKey: toBase64Url(pkcs8.slice(PKCS8.length)), publicKey: toBase64Url(new Uint8Array((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer)) };
-}
+});
 
 export const PUBLIC_KEY = /^[A-Za-z0-9_-]{43}$/;
 
-async function canonical(credential: string, timestamp: number, nonce: string, method: string, url: string, body: string): Promise<string> {
+const canonical = (credential: string, timestamp: number, nonce: string, method: string, url: string, body: string): Effect.Effect<string> => Effect.map(sha256(body), (hash) => {
   const u = new URL(url);
-  return [SCHEME, credential, timestamp, nonce, method.toUpperCase(), u.pathname, u.search.replace(/^\?/, ""), await sha256(body)].join("\n");
-}
+  return [SCHEME, credential, timestamp, nonce, method.toUpperCase(), u.pathname, u.search.replace(/^\?/, ""), hash].join("\n");
+});
 
 export interface Signer { account: string; keyId: string; privateKey: string }
 
-/** The Authorization header for one request. */
-export async function sign(key: Signer, method: string, url: string, body = "", timestamp = Math.floor(Date.now() / 1000)): Promise<string> {
-  const raw = new Uint8Array(PKCS8.length + 32);
-  raw.set(PKCS8);
-  raw.set(fromBase64Url(key.privateKey), PKCS8.length);
-  const k = await crypto.subtle.importKey("pkcs8", raw, "Ed25519", false, ["sign"]);
+/** The Authorization header for one request. Fails if the private key is damaged. */
+export const sign = Effect.fnUntraced(function* (key: Signer, method: string, url: string, body = "", timestamp = Math.floor(Date.now() / 1000)): Effect.fn.Return<string, Problem> {
   const credential = `${key.account}.${key.keyId}`;
   const nonce = toBase64Url(random(16));
-  const sig = toHex(await crypto.subtle.sign("Ed25519", k, enc.encode(await canonical(credential, timestamp, nonce, method, url, body))));
-  return `${SCHEME} Credential=${credential}, Timestamp=${timestamp}, Nonce=${nonce}, Signature=${sig}`;
-}
+  const message = yield* canonical(credential, timestamp, nonce, method, url, body);
+  const signature = yield* Effect.tryPromise({
+    try: async () => {
+      const raw = new Uint8Array(PKCS8.length + 32);
+      raw.set(PKCS8);
+      raw.set(fromBase64Url(key.privateKey), PKCS8.length);
+      const k = await crypto.subtle.importKey("pkcs8", raw, "Ed25519", false, ["sign"]);
+      return toHex(await crypto.subtle.sign("Ed25519", k, enc.encode(message)));
+    },
+    catch: (e) => new Problem({ message: messageOf(e) }),
+  });
+  return `${SCHEME} Credential=${credential}, Timestamp=${timestamp}, Nonce=${nonce}, Signature=${signature}`;
+});
 
 export interface SignedRequest { account: string; keyId: string; timestamp: number; nonce: string; signature: string; message: string }
 
 const HEADER = new RegExp(`^${SCHEME} Credential=([0-9a-z]{24})\\.([0-9a-z]{24}), ?Timestamp=(\\d{1,12}), ?Nonce=([A-Za-z0-9_-]{16,128}), ?Signature=([0-9a-f]{128})$`, "i");
 
 /** Read a signed Authorization header, with the exact text its signature must cover. Null if it isn't one. */
-export async function readSigned(header: string, method: string, url: string, body: string): Promise<SignedRequest | null> {
+export const readSigned = Effect.fnUntraced(function* (header: string, method: string, url: string, body: string): Effect.fn.Return<SignedRequest | null> {
   const m = HEADER.exec(header);
   if (!m) return null;
   const [, account, keyId, ts, nonce, signature] = m as unknown as string[];
-  return { account: account!, keyId: keyId!, timestamp: Number(ts), nonce: nonce!, signature: signature!, message: await canonical(`${account}.${keyId}`, Number(ts), nonce!, method, url, body) };
-}
+  return { account: account!, keyId: keyId!, timestamp: Number(ts), nonce: nonce!, signature: signature!, message: yield* canonical(`${account}.${keyId}`, Number(ts), nonce!, method, url, body) };
+});
 
-export async function verify(publicKey: string, message: string, signature: string): Promise<boolean> {
+export const verify = (publicKey: string, message: string, signature: string): Effect.Effect<boolean> => Effect.promise(async () => {
   const k = await crypto.subtle.importKey("raw", fromBase64Url(publicKey), "Ed25519", false, ["verify"]);
   return crypto.subtle.verify("Ed25519", k, fromHex(signature), enc.encode(message));
-}
+});

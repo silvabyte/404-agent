@@ -5,6 +5,7 @@
  * Registration is open, as MCP expects, and nothing is stored for it: the client id carries the app's name and
  * redirect addresses. The person sees both before pressing Connect.
  */
+import { Effect } from "effect";
 import { fromBase64Url, sha256, toBase64Url } from "./signing";
 
 export interface Client { name: string; redirectUris: string[] }
@@ -67,11 +68,10 @@ export function redirectWith(uri: string, params: Record<string, string | null>)
   return u.toString();
 }
 
-export async function pkceMatches(verifier: string, challenge: string): Promise<boolean> {
-  if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) return false;
-  const hex = await sha256(verifier);
-  return toBase64Url(Uint8Array.from(hex.match(/../g)!, (h) => parseInt(h, 16))) === challenge;
-}
+export const pkceMatches = (verifier: string, challenge: string): Effect.Effect<boolean> =>
+  /^[A-Za-z0-9._~-]{43,128}$/.test(verifier)
+    ? Effect.map(sha256(verifier), (hex) => toBase64Url(Uint8Array.from(hex.match(/../g)!, (h) => parseInt(h, 16))) === challenge)
+    : Effect.succeed(false);
 
 export const resourceMetadata = (origin: string) => ({
   resource: `${origin}/mcp`,

@@ -1,0 +1,116 @@
+/** Play the unit. Nothing here changes what's saved on it. */
+import { Effect } from "effect";
+import { z } from "zod";
+import { problem, type Problem } from "../../errors";
+import { notes } from "../../formats/pattern";
+import type { MidiOut } from "../../live/session";
+import { drawPattern, resolvePattern } from "../playing";
+import { padIndex, PadLabel, PatternSource, PLAYS } from "../schemas";
+import { fail, ok, type Kit } from "../tool";
+
+// One flat object rather than a union: some model providers reject oneOf/const in tool schemas.
+const MIDI_FIELDS = {
+  note_on: ["channel", "note", "velocity"],
+  note_off: ["channel", "note"],
+  cc: ["channel", "controller", "value"],
+  program_change: ["channel", "program"],
+  start: [], stop: [], continue: [],
+} as const;
+const b7 = () => z.number().int().min(0).max(127).optional();
+const MidiMessage = z.object({
+  type: z.enum(Object.keys(MIDI_FIELDS) as [keyof typeof MIDI_FIELDS, ...Array<keyof typeof MIDI_FIELDS>]),
+  channel: z.number().int().min(1).max(16).optional().describe("1-16 (all but start/stop/continue)"),
+  note: b7().describe("note_on/note_off"),
+  velocity: b7().describe("note_on"),
+  controller: b7().describe("cc"),
+  value: b7().describe("cc"),
+  program: b7().describe("program_change"),
+});
+type MidiIn = z.infer<typeof MidiMessage>;
+
+function toMidiOut(m: MidiIn): Effect.Effect<MidiOut, Problem> {
+  const missing = MIDI_FIELDS[m.type].filter((f) => m[f] === undefined);
+  return missing.length ? problem(`${m.type} needs ${missing.join(", ")}`) : Effect.succeed(m as MidiOut);
+}
+
+export function playTools(kit: Kit) {
+  const { session, tool } = kit;
+
+  tool("trigger_pads", {
+    title: "Play pads",
+    description: "Hit pads on the unit, now or at offsets in ms.",
+    inputSchema: z.object({
+      hits: z.array(z.object({
+        pad: PadLabel,
+        velocity: z.number().int().min(1).max(127).optional(),
+        atMs: z.number().int().min(0).max(30000).optional().describe("Delay from now in ms, default 0"),
+      })).min(1).max(256),
+    }),
+    annotations: PLAYS,
+  }, function* ({ hits }) { return ok({ played: yield* session.trigger(hits) }); });
+
+  tool("play_pattern", {
+    title: "Play a pattern",
+    description:
+      "Play a pattern on the unit in the background: step notes, a slot on the unit, or a local .BIN file. " +
+      "For a drill, add a click (clickPad, countIn) and muted: true so the person plays along; compare_playing then times them against the click. Stop with stop_playback. Writes nothing.",
+    inputSchema: z.object({
+      ...PatternSource,
+      bpm: z.number().min(30).max(300).optional().describe("Default: the project tempo"),
+      loops: z.number().int().min(1).max(64).optional().describe("Default 2"),
+      clickPad: PadLabel.optional().describe("Pad to click with on each beat (a short sound: rim, hat, stick)"),
+      countIn: z.number().int().min(0).max(4).optional().describe("Bars of click first, default 1 with clickPad"),
+      click: z.boolean().optional().describe("Keep clicking while the pattern plays"),
+      muted: z.boolean().optional().describe("Leave the pattern's notes out, so the person plays them"),
+    }),
+    annotations: PLAYS,
+  }, function* (a) {
+    if ((a.click || a.countIn) && !a.clickPad) return fail("click and countIn need clickPad");
+    if (a.muted && (!a.clickPad || (a.countIn === 0 && !a.click))) return fail("muted needs a click to play along with: clickPad, and countIn or click");
+    yield* session.ensure();
+    const { p, what, dropped } = yield* resolvePattern(kit, a);
+    const bpm = a.bpm ?? session.project?.tempo ?? 90;
+    const loops = a.loops ?? 2;
+    const clickPad = a.clickPad === undefined ? undefined : yield* padIndex(a.clickPad);
+    const countIn = clickPad === undefined ? 0 : (a.countIn ?? 1);
+    const len = yield* session.play(p, bpm, loops, what, { clickPad, countIn, click: a.click, muted: a.muted });
+    const s1 = (ms: number) => Math.round(ms / 100) / 10;
+    const clickOnly = clickPad !== undefined && (a.muted || !notes(p).length);
+    const listenFor = Math.min(50, Math.ceil(Math.round(len.totalMs) / 1000) + 1);
+    return ok({
+      playing: !clickOnly ? what : notes(p).length ? `click only (${what})` : "click",
+      bpm,
+      loops,
+      seconds: s1(len.totalMs),
+      ...(countIn ? { countInSeconds: s1(len.countInMs) } : {}),
+      droppedNotes: dropped,
+      ...(clickPad === undefined ? {} : notes(p).length
+        ? { next: `To score the take: compare_playing with listenSeconds ${listenFor}` }
+        : { next: `To time playing over it: analyze_playing with listenSeconds ${listenFor}` }),
+    }, drawPattern(session, p));
+  });
+
+  tool("stop_playback", {
+    title: "Stop playback",
+    description: "Stop play_pattern.",
+    inputSchema: z.object({}),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, function* () { return ok({ stopped: yield* session.stop() }); });
+
+  tool("send_midi", {
+    title: "Send MIDI",
+    description: "Send MIDI to the unit: note on/off, CC, program change, start/stop/continue.",
+    inputSchema: z.object({ messages: z.array(MidiMessage).min(1).max(256) }),
+    annotations: PLAYS,
+  }, function* ({ messages }) { return ok({ sent: yield* session.sendMidi(yield* Effect.forEach(messages, toMidiOut)) }); });
+
+  tool("select_project", {
+    title: "Switch project",
+    description: "Switch the unit to project 1-16. Playback stops for a moment.",
+    inputSchema: z.object({ project: z.number().int().min(1).max(16) }),
+    annotations: PLAYS,
+  }, function* ({ project }) {
+    yield* session.selectProject(project);
+    return ok({ selected: project });
+  });
+}

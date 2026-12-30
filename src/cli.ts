@@ -7,11 +7,13 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { Cause, Data, Deferred, Effect, Exit, Fiber, type Scope } from "effect";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import pkg from "../package.json" with { type: "json" };
 import { identifyApp1 } from "./device/firmware";
-import { WriteRefused, type FirmwareMode } from "./device/safety";
+import type { FirmwareMode } from "./device/safety";
 import { findSerialPorts } from "./device/transport";
+import { attempt, messageOf, type UnitError } from "./errors";
 import { HOME, dir, loadConfig, saveConfig, type Config } from "./config";
 import { renderGrid } from "./formats/grid";
 import { padLabel, parsePadLabel, patternFileName, projectDir } from "./formats/pads";
@@ -20,12 +22,12 @@ import { snapshotProject } from "./projects/snapshot";
 import { findSp404Midi, listRawMidi } from "./midi/io";
 import type { MidiMapOptions, MidiMode } from "./midi/map";
 import { audition } from "./midi/audition";
-import { DeviceUnavailable, loadProject, openDevice, openMidiPort, type Device, type DeviceOptions } from "./live/device";
-import { LiveSession } from "./live/session";
-import { createServer } from "./mcp/server";
-import { localClient } from "./mcp/local";
+import { loadProject, openDevice, openMidiPort, type Device, type DeviceOptions } from "./live/device";
+import { LiveSession, Session } from "./live/session";
+import { computerLayer, createServer, type ComputerOptions } from "./mcp/server";
+import { localClient, type LocalClient, type ToolResult } from "./mcp/local";
 import { remoteFiles } from "./mcp/files";
-import { LocalAccount } from "./link/account";
+import { LocalAccount, type AccountError } from "./link/account";
 import { Link } from "./link/link";
 import { askRelease, listen } from "./link/release";
 import { canService, serviceInstalled, startService, stopService } from "./link/service";
@@ -116,17 +118,30 @@ const { values: flags, positionals } = parseArgs({
 
 const config: Config = loadConfig();
 const firmwareSetting = (flags.firmware ?? process.env.SP404_FIRMWARE ?? config.firmware ?? "auto") as FirmwareMode | "auto";
-if (!["stock", "doomos", "auto", "unknown"].includes(firmwareSetting)) die("--firmware must be stock, doomos or auto");
+if (!["stock", "doomos", "auto", "unknown"].includes(firmwareSetting)) quit("--firmware must be stock, doomos or auto");
 const midiMode = (flags["midi-mode"] ?? config.midiMode ?? "A").toUpperCase();
-if (midiMode !== "A" && midiMode !== "B") die("--midi-mode must be A or B");
+if (midiMode !== "A" && midiMode !== "B") quit("--midi-mode must be A or B");
 const midiMap: MidiMapOptions = { mode: midiMode as MidiMode };
 
-function die(msg: string): never {
+/** Bad options: say so before anything starts. */
+function quit(msg: string): never {
   console.error(`404-agent: ${msg}`);
   process.exit(1);
 }
 
+/** Something the person asked for that can't be done. Commands clean up after themselves on the way out. */
+class CliError extends Data.TaggedError("CliError")<{ readonly message: string }> {}
+const die = (message: string) => Effect.fail(new CliError({ message }));
+
+/** Everything a command can fail with. All of it is shown as one line. */
+type Failure = CliError | UnitError | AccountError;
+/** A command, as a generator. What it opens in its scope is closed when it ends, or when Ctrl-C ends it. */
+type Command<A = void> = Effect.fn.Return<A, Failure, Scope.Scope>;
+
 const log = (m: string) => console.error(m);
+
+/** What Ctrl-C does instead of ending the command, while there is something else for it to stop. */
+let onCtrlC: (() => void) | null = null;
 
 const server = serverUrl(flags.server ?? process.env.SP404_SERVER ?? config.server ?? DEFAULT_SERVER);
 function serverUrl(text: string): string {
@@ -134,15 +149,15 @@ function serverUrl(text: string): string {
     const u = new URL(text);
     if (u.protocol === "https:" || u.protocol === "http:") return u.origin;
   } catch {}
-  die(`"${text}" isn't a server address. It looks like ${DEFAULT_SERVER}`);
+  quit(`"${text}" isn't a server address. It looks like ${DEFAULT_SERVER}`);
 }
 const account = () => new LocalAccount(server, join(HOME, "account.json"));
 
 /** The link holds the 404 while agents use it. Commands that need it take over; the next agent call takes it back. */
 const linkSocket = join(HOME, "link.sock");
-async function takeUnit() {
-  if (!flags.fake && (await askRelease(linkSocket)) === "busy") die("an agent is using the 404 right now. Try again when it's done.");
-}
+const takeUnit = Effect.fnUntraced(function* (): Command {
+  if (!flags.fake && (yield* askRelease(linkSocket)) === "busy") return yield* die("an agent is using the 404 right now. Try again when it's done.");
+});
 
 /** One simulated unit (and history) per firmware mode: a DOOM OS one carries DOOM OS data. */
 function simName(base: string): string {
@@ -161,28 +176,29 @@ const deviceOptions = (serial: DeviceOptions["serial"] = "required"): DeviceOpti
   log,
 });
 
-async function withDevice<T>(fn: (d: Device) => Promise<T>, serial: DeviceOptions["serial"] = "required"): Promise<T> {
-  await takeUnit();
-  const d = await openDevice(deviceOptions(serial));
-  try {
-    return await fn(d);
-  } finally {
-    await d.close();
-  }
-}
+/** Open the 404, do something with it, and close it again. */
+const withDevice = <A, E>(use: (d: Device) => Effect.Effect<A, E, Scope.Scope>, serial: DeviceOptions["serial"] = "required") =>
+  Effect.scoped(takeUnit().pipe(Effect.andThen(openDevice(deviceOptions(serial))), Effect.flatMap(use)));
 
-async function currentProject(d: Device): Promise<number> {
+const currentProject = Effect.fnUntraced(function* (d: Device): Command<number> {
   if (flags.project) {
     const n = Number(flags.project);
-    if (!Number.isInteger(n) || n < 1 || n > 16) die("--project must be 1-16");
+    if (!Number.isInteger(n) || n < 1 || n > 16) return yield* die("--project must be 1-16");
     return n;
   }
-  return (await d.client!.status()).project + 1;
-}
+  return (yield* d.client!.status()).project + 1;
+});
 
-function newSession(): LiveSession {
-  return new LiveSession({ ...deviceOptions("optional"), patternsDir: () => dir("patterns"), historyDir: historyDir, fakePlay: !!flags["fake-play"] });
-}
+/** A session that closes with its scope. Nothing is opened until start(). */
+const newSession = Effect.suspend(() => LiveSession.make({ ...deviceOptions("optional"), patternsDir: () => dir("patterns"), historyDir, fakePlay: !!flags["fake-play"] }));
+
+const toolServer = (session: LiveSession, computer: Partial<ComputerOptions> = {}) => createServer(pkg.version).pipe(
+  Effect.provideService(Session, session),
+  Effect.provide(computerLayer({ storeDir: () => dir("projects"), ...computer })),
+);
+
+/** Start connecting, and carry on. Tool calls wait for the first attempt. */
+const connectInBackground = (session: LiveSession) => Effect.forkDetach(session.start(), { startImmediately: true });
 
 /** The simulated unit gets its own history so it never mixes with the real one. */
 function historyDir(): string {
@@ -191,43 +207,34 @@ function historyDir(): string {
 
 // ---------------------------------------------------------------- commands
 
-async function cmdMcp() {
-  await takeUnit();
-  const session = newSession();
-  const server = createServer(session, { version: pkg.version, storeDir: () => dir("projects") });
+const cmdMcp = Effect.fnUntraced(function* (): Command {
+  yield* takeUnit();
+  const session = yield* newSession;
+  const server = yield* toolServer(session);
   const transport = new StdioServerTransport();
-  let closing = false;
-  const shutdown = async () => {
-    if (closing) return;
-    closing = true;
-    await session.close().catch(() => {});
-    process.exit(0);
-  };
-  transport.onclose = () => void shutdown();
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
-  process.stdin.on("end", shutdown);
-  await server.connect(transport);
+  const over = Deferred.makeUnsafe<void>();
+  const end = () => { Deferred.doneUnsafe(over, Effect.void); };
+  transport.onclose = end;
+  process.stdin.on("end", end);
+  yield* Effect.promise(() => server.connect(transport));
   // Answer the client's handshake first: some clients (OpenCode) give up on a server after 5 s,
   // and opening the serial link can take longer than that. Tool calls wait for the connection.
-  void session.start().catch((e) => log(`(${(e as Error).message})`));
+  yield* connectInBackground(session);
   log(`404-agent MCP server ready (${flags.fake ? "simulated unit" : "hardware"}). Changes are saved in ${historyDir()}.`);
-}
+  yield* Deferred.await(over);
+});
 
-async function cmdWatch() {
-  await takeUnit();
-  const session = newSession();
-  await session.start();
-  const st = await session.status();
+const cmdWatch = Effect.fnUntraced(function* (): Command {
+  yield* takeUnit();
+  const session = yield* newSession;
+  yield* session.start();
+  const st = yield* session.status();
   console.log(`Watching: serial ${st.connection.serial ?? "none"}, MIDI ${st.connection.midi ?? "none"}, firmware ${st.firmware}. Ctrl-C to stop.`);
   if (!st.connection.midi) console.log("No USB MIDI, so pad hits have no velocity. Turn on PAD Note Out on the unit.");
   let cursor = session.events.cursor;
   const stopAt = flags.duration ? Date.now() + Number(flags.duration) * 1000 : Infinity;
-  let running = true;
-  process.on("SIGINT", () => { running = false; });
-  while (running && Date.now() < stopAt) {
-    const evs = await session.events.wait(cursor, Math.min(1000, Math.max(0, stopAt - Date.now())));
-    for (const e of evs) {
+  while (Date.now() < stopAt) {
+    for (const e of yield* session.events.wait(cursor, Math.min(1000, Math.max(0, stopAt - Date.now())))) {
       cursor = e.seq;
       const time = new Date(e.t).toISOString().slice(11, 23);
       const { seq: _s, t: _t, type, ...rest } = e;
@@ -235,11 +242,9 @@ async function cmdWatch() {
       else console.log(`${time}  ${type} ${JSON.stringify(rest)}`);
     }
   }
-  await session.close();
-  process.exit(0);
-}
+});
 
-async function cmdDoctor() {
+const cmdDoctor = Effect.fnUntraced(function* (): Command {
   console.log(`404-agent ${pkg.version}, home: ${HOME}`);
   console.log(`firmware setting: ${firmwareSetting}${firmwareSetting === "auto" ? " (to set it: 404-agent config set firmware stock|doomos)" : ""}`);
   const ports = findSerialPorts();
@@ -249,127 +254,120 @@ async function cmdDoctor() {
   const sp = findSp404Midi();
   if (!flags.fake) console.log(midis.length ? `midi: ${midis.map((m) => `${m.path} [${m.name}]${m.path === sp?.path ? "  <- using" : ""}`).join("\n      ")}` : "midi: none found. Check `amidi -l`.");
   if (!ports.length && !flags.fake) return;
-  await withDevice(async (d) => {
-    try {
-      const st = await d.client!.status();
-      console.log(`unit: project ${st.project + 1}, bank ${"ABCDEFGHIJ"[st.bank]}, pad ${st.pad + 1}${st.workingMode ? " (menu screen)" : ""}; firmware mode: ${d.firmware}`);
-      const fw = await d.client!.stat("SD:SP404MKII_APP1.bin");
-      if (fw && flags["hash-card"]) {
-        console.log(`Reading SD:SP404MKII_APP1.bin to identify it (takes a while)...`);
-        const id = identifyApp1(await d.client!.readFile("SD:SP404MKII_APP1.bin", 4 << 20));
-        console.log(`SD card APP1: ${id.name ?? "unrecognised"} (sha256 ${id.sha256}). That's the file on the card, which may differ from what's installed.`);
-      } else if (fw) {
-        console.log(`The SD card has SP404MKII_APP1.bin. Run doctor --hash-card to identify it.`);
-      }
-    } catch (e) {
-      console.log(`unit: no answer (${(e as Error).message})`);
+  yield* withDevice((d) => Effect.gen(function* () {
+    const st = yield* d.client!.status();
+    console.log(`unit: project ${st.project + 1}, bank ${"ABCDEFGHIJ"[st.bank]}, pad ${st.pad + 1}${st.workingMode ? " (menu screen)" : ""}; firmware mode: ${d.firmware}`);
+    const fw = yield* d.client!.stat("SD:SP404MKII_APP1.bin");
+    if (fw && flags["hash-card"]) {
+      console.log(`Reading SD:SP404MKII_APP1.bin to identify it (takes a while)...`);
+      const id = identifyApp1(yield* d.client!.readFile("SD:SP404MKII_APP1.bin", 4 << 20));
+      console.log(`SD card APP1: ${id.name ?? "unrecognised"} (sha256 ${id.sha256}). That's the file on the card, which may differ from what's installed.`);
+    } else if (fw) {
+      console.log(`The SD card has SP404MKII_APP1.bin. Run doctor --hash-card to identify it.`);
     }
-  });
+  }).pipe(Effect.catch((e) => Effect.sync(() => console.log(`unit: no answer (${e.message})`)))));
   console.log(`\nConnect your agent: 404-agent setup claude${flags.fake ? " --fake --fake-play" : ""} (or setup opencode)`);
-}
+});
 
-async function cmdStatus() {
-  await withDevice(async (d) => {
-    const st = await d.client!.status();
-    const p = await loadProject(d.client!, st.project + 1, 0);
+const cmdStatus = Effect.fnUntraced(function* (): Command {
+  yield* withDevice((d) => Effect.gen(function* () {
+    const st = yield* d.client!.status();
+    const p = yield* loadProject(d.client!, st.project + 1, 0);
     const pad = st.bank * 16 + st.pad;
     const name = p.padNames[pad]?.trim();
     console.log(`project ${st.project + 1}${p.name ? ` "${p.name}"` : ""} at ${p.tempo} BPM; selected ${padLabel(pad)}${name ? ` (${name})` : ""}; ${st.position === null ? "nothing sounding" : `sounding at frame ${st.position}`}; firmware mode ${d.firmware}`);
-  });
-}
+  }));
+});
 
-async function cmdLs(path = "ROLAND/SP-404MKII") {
-  await withDevice(async (d) => {
-    for (const e of await d.client!.listDir(path)) {
-      const st = e.isDir ? null : await d.client!.stat(`${path}/${e.name}`);
+const cmdLs = Effect.fnUntraced(function* (path = "ROLAND/SP-404MKII"): Command {
+  yield* withDevice((d) => Effect.gen(function* () {
+    for (const e of yield* d.client!.listDir(path)) {
+      const st = e.isDir ? null : yield* d.client!.stat(`${path}/${e.name}`);
       console.log(`${e.isDir ? "d" : "-"} ${String(st?.size ?? "").padStart(10)}  ${e.name}`);
     }
-  });
-}
+  }));
+});
 
-async function cmdShow(file?: string) {
+const patternFile = (file: string) => attempt(() => parsePattern(readFileSync(file)));
+
+const cmdShow = Effect.fnUntraced(function* (file?: string): Command {
   if (file) {
-    console.log(renderGrid(parsePattern(readFileSync(file))));
+    console.log(renderGrid(yield* patternFile(file)));
     return;
   }
-  if (!flags.pattern) die("show needs FILE.BIN or --pattern A1");
-  await withDevice(async (d) => {
-    const project = await currentProject(d);
-    const slot = parsePadLabel(flags.pattern!);
+  if (!flags.pattern) return yield* die("show needs FILE.BIN or --pattern A1");
+  yield* withDevice((d) => Effect.gen(function* () {
+    const project = yield* currentProject(d);
+    const slot = yield* attempt(() => parsePadLabel(flags.pattern!));
     const path = `${projectDir(project)}/PTN/${patternFileName(slot)}`;
-    if (!(await d.client!.stat(path))) die(`project ${project} has no pattern ${padLabel(slot)}`);
-    const p = await loadProject(d.client!, project, 0);
+    if (!(yield* d.client!.stat(path))) return yield* die(`project ${project} has no pattern ${padLabel(slot)}`);
+    const p = yield* loadProject(d.client!, project, 0);
     console.log(`Project ${project}, pattern ${padLabel(slot)}:`);
-    console.log(renderGrid(parsePattern(await d.client!.readFile(path)), Object.fromEntries(p.padNames.map((n, i) => [i, n]))));
-  });
-}
+    const bytes = yield* d.client!.readFile(path);
+    console.log(renderGrid(yield* attempt(() => parsePattern(bytes)), Object.fromEntries(p.padNames.map((n, i) => [i, n]))));
+  }));
+});
 
-async function cmdSnapshot() {
-  await withDevice(async (d) => {
-    const project = await currentProject(d);
+const cmdSnapshot = Effect.fnUntraced(function* (): Command {
+  yield* withDevice((d) => Effect.gen(function* () {
+    const project = yield* currentProject(d);
     const store = dir("projects");
     console.log(`Backing up project ${project} to ${store}...`);
-    const r = await snapshotProject(d.client!, project, store, { withSamples: !!flags["with-samples"], log: console.log });
+    const r = yield* snapshotProject(d.client!, project, store, { withSamples: !!flags["with-samples"], log: console.log });
     console.log(`${r.files} file(s) saved to ${r.dir}${r.commit ? `, commit ${r.commit}` : ", no changes since the last snapshot"}.`);
     if (r.unknown.length) console.log(`Kept as is (probably DOOM OS data): ${r.unknown.join(", ")}`);
     console.log(`Summary: ${join(r.dir, "README.md")}`);
-  });
-}
+  }));
+});
 
-function cmdHistory() {
+const cmdHistory = Effect.fnUntraced(function* (): Command {
   const store = join(HOME, "projects");
-  if (!existsSync(join(store, ".git"))) die("no backups yet. Run: 404-agent snapshot");
+  if (!existsSync(join(store, ".git"))) return yield* die("no backups yet. Run: 404-agent snapshot");
   const r = Bun.spawnSync(["git", "-C", store, "log", "--stat", "--format=%h %ad %s", "--date=short"]);
   process.stdout.write(r.stdout);
-}
+});
 
-async function cmdAudition(file?: string) {
-  if (!file) die("audition needs a pattern file");
-  await withDevice(async (d) => {
-    const port = openMidiPort({ midi: flags.midi ?? config.midi, log }, d.fake);
-    if (!port) die("no MIDI port. Run: 404-agent doctor");
+const cmdAudition = Effect.fnUntraced(function* (file?: string): Command {
+  if (!file) return yield* die("audition needs a pattern file");
+  yield* withDevice((d) => Effect.gen(function* () {
+    const port = yield* openMidiPort({ midi: flags.midi ?? config.midi, log }, d.fake);
+    if (!port) return yield* die("no MIDI port. Run: 404-agent doctor");
     const bpm = Number(flags.bpm ?? 90), loops = Number(flags.loops ?? 2);
     console.log(`Playing ${file} on ${port.name} at ${bpm} BPM, ${loops} loop(s)...`);
-    await audition(port, parsePattern(readFileSync(file)), bpm, loops, midiMap);
-    await port.close();
-  }, "off");
-}
+    yield* audition(port, yield* patternFile(file), bpm, loops, midiMap);
+  }), "off");
+});
 
-function cmdChanges() {
-  const session = newSession();
+const cmdChanges = Effect.fnUntraced(function* (): Command {
+  const session = yield* newSession;
   const st = session.history.stacks(20);
   console.log(`Undo stack (${st.undoDepth}, newest first):`);
   for (const e of st.undo) console.log(`  #${e.id}  ${e.at.slice(0, 19).replace("T", " ")}  ${e.label}`);
   console.log(`Redo stack (${st.redoDepth}):`);
   for (const e of st.redo) console.log(`  #${e.id}  ${e.label}`);
   console.log(`\nFull history: git -C ${session.history.dir} log`);
-}
+});
 
-async function cmdUndoRedo(which: "undo" | "redo", n?: string) {
+const cmdUndoRedo = Effect.fnUntraced(function* (which: "undo" | "redo", n?: string): Command {
   const steps = n ? Number(n) : 1;
-  if (!Number.isInteger(steps) || steps < 1 || steps > 100) die(`${which} takes a count 1-100`);
-  await takeUnit();
-  const session = newSession();
-  await session.start();
-  try {
-    const done = await session[which](steps);
-    if (!done.length) console.log(`nothing to ${which}`);
-    for (const d of done) {
-      console.log(`${which === "undo" ? "undid" : "redid"} #${d.id}: ${d.label} (commit ${d.commit})`);
-      for (const w of d.warnings) console.log(`  note: ${w}`);
-    }
-  } finally {
-    await session.close();
+  if (!Number.isInteger(steps) || steps < 1 || steps > 100) return yield* die(`${which} takes a count 1-100`);
+  yield* takeUnit();
+  const session = yield* newSession;
+  yield* session.start();
+  const done = yield* session[which](steps);
+  if (!done.length) console.log(`nothing to ${which}`);
+  for (const d of done) {
+    console.log(`${which === "undo" ? "undid" : "redid"} #${d.id}: ${d.label} (commit ${d.commit})`);
+    for (const w of d.warnings) console.log(`  note: ${w}`);
   }
-  process.exit(0);
-}
+});
 
-function cmdSimReset() {
+const cmdSimReset = Effect.sync(() => {
   for (const d of ["sim-unit", "sim-history", "sim-unit-doomos", "sim-history-doomos"]) rmSync(join(HOME, d), { recursive: true, force: true });
   console.log("The simulated unit and its history start fresh next time.");
-}
+});
 
-function cmdConfig(args: string[]) {
+const cmdConfig = Effect.fnUntraced(function* (args: string[]): Command {
   const [op, key, value] = args;
   if (op !== "set" || !key || value === undefined) {
     console.log(JSON.stringify(config, null, 2));
@@ -382,84 +380,67 @@ function cmdConfig(args: string[]) {
     midiMode: (v) => v === "A" || v === "B",
     server: () => true,
   };
-  if (!allowed[key]?.(value)) die(`can't set ${key}=${value}. Keys: firmware (stock|doomos|auto), port, midi, midiMode (A|B), server (URL)`);
+  if (!allowed[key]?.(value)) return yield* die(`can't set ${key}=${value}. Keys: firmware (stock|doomos|auto), port, midi, midiMode (A|B), server (URL)`);
   const saved = key === "server" ? serverUrl(value) : value;
-  saveConfig({ ...config, [key]: saved });
+  yield* attempt(() => saveConfig({ ...config, [key]: saved }));
   console.log(`saved ${key}=${saved}`);
   if (key === "server") console.log("Now connect your agents to it: 404-agent setup claude");
-}
-
+});
 
 // ---------------------------------------------------------------- scripting and setup
 
 /** An in-process MCP client on a fresh session: what `call` and `tools` run against. */
-async function withTools<T>(fn: (c: Awaited<ReturnType<typeof localClient>>, session: LiveSession) => Promise<T>, needsUnit = true): Promise<T> {
-  if (needsUnit) await takeUnit();
-  const session = newSession();
-  const server = createServer(session, { version: pkg.version, storeDir: () => dir("projects") });
-  if (needsUnit) void session.start().catch(() => {});
-  const client = await localClient(server, pkg.version);
-  try {
-    return await fn(client, session);
-  } finally {
-    await client.close().catch(() => {});
-    await session.close().catch(() => {});
-  }
-}
+const tools = Effect.fnUntraced(function* (needsUnit = true): Command<{ client: LocalClient; session: LiveSession }> {
+  if (needsUnit) yield* takeUnit();
+  const session = yield* newSession;
+  const server = yield* toolServer(session);
+  if (needsUnit) yield* connectInBackground(session);
+  return { client: yield* localClient(server, pkg.version), session };
+});
 
-async function cmdTools(name?: string) {
-  await withTools(async (c) => {
-    const tools = await c.listTools();
-    if (name) {
-      const t = tools.find((x) => x.name === name);
-      if (!t) die(`no tool "${name}". Run: 404-agent tools`);
-      console.log(`${t.name}: ${t.description ?? ""}\n`);
-      console.log(JSON.stringify(t.inputSchema.properties ?? {}, null, 2));
-      return;
-    }
-    if (flags.json) return void console.log(JSON.stringify(tools, null, 2));
-    const w = Math.max(...tools.map((t) => t.name.length));
-    for (const t of tools) console.log(`${t.name.padEnd(w)}  ${t.title ?? ""}`);
-    console.log(`\nInputs of one tool: 404-agent tools NAME. Run one: 404-agent call NAME '{...}'`);
-  }, false);
-  process.exit(0);
-}
-
-async function cmdCall(name?: string, rawArgs?: string) {
-  if (!name) die("call needs a tool name. Run: 404-agent tools");
-  const text = rawArgs === "-" ? await Bun.stdin.text() : rawArgs ?? "{}";
-  let args: Record<string, unknown>;
-  try {
-    args = JSON.parse(text);
-  } catch {
-    die(`the arguments must be JSON, e.g. '{"pad":"A1"}'`);
+const cmdTools = Effect.fnUntraced(function* (name?: string): Command {
+  const list = yield* (yield* tools(false)).client.listTools;
+  if (name) {
+    const t = list.find((x) => x.name === name);
+    if (!t) return yield* die(`no tool "${name}". Run: 404-agent tools`);
+    console.log(`${t.name}: ${t.description ?? ""}\n`);
+    console.log(JSON.stringify(t.inputSchema.properties ?? {}, null, 2));
+    return;
   }
-  if (typeof args !== "object" || args === null || Array.isArray(args)) die("the arguments must be a JSON object");
+  if (flags.json) return console.log(JSON.stringify(list, null, 2));
+  const w = Math.max(...list.map((t) => t.name.length));
+  for (const t of list) console.log(`${t.name.padEnd(w)}  ${t.title ?? ""}`);
+  console.log(`\nInputs of one tool: 404-agent tools NAME. Run one: 404-agent call NAME '{...}'`);
+});
+
+const cmdCall = Effect.fnUntraced(function* (name?: string, rawArgs?: string): Command<number> {
+  if (!name) return yield* die("call needs a tool name. Run: 404-agent tools");
+  const text = rawArgs === "-" ? yield* Effect.promise(() => Bun.stdin.text()) : rawArgs ?? "{}";
+  const args: unknown = yield* attempt(() => JSON.parse(text)).pipe(Effect.catch(() => die(`the arguments must be JSON, e.g. '{"pad":"A1"}'`)));
+  if (typeof args !== "object" || args === null || Array.isArray(args)) return yield* die("the arguments must be a JSON object");
   // Progress (e.g. listenSeconds) goes to stderr on a terminal, so stdout stays clean for scripts.
   const onProgress = process.stderr.isTTY ? (m: string) => process.stderr.write(`\r${m}   `) : undefined;
-  let shown = false;
-  const r = await withTools(async (c, session) => {
-    const res = await c.callTool(name, args, onProgress);
-    if (onProgress) process.stderr.write("\r\x1b[K");
-    // play_pattern plays in the background: let it finish before the process exits. Ctrl-C stops it.
-    if (session.playing) {
-      // Show the result now, not after the music.
-      if (flags.json) console.log(JSON.stringify(res, null, 2));
-      else for (const part of res.content) console.log(part.text ?? JSON.stringify(part));
-      res.content = [];
-      shown = true;
-      if (process.stderr.isTTY) process.stderr.write("playing (Ctrl-C stops)\n");
-      process.once("SIGINT", () => void session.stop());
-      await session.finished();
-    }
-    return res;
-  });
-  if (!shown) {
+  const show = (r: ToolResult) => {
     if (flags.json) console.log(JSON.stringify(r, null, 2));
     else for (const part of r.content) console.log(part.text ?? JSON.stringify(part));
-  }
-  process.exit(r.isError ? 1 : 0);
-}
+  };
+  // The unit is let go of before the result is shown, unless it's still playing.
+  const { result, shown } = yield* Effect.scoped(Effect.gen(function* () {
+    const { client, session } = yield* tools();
+    const result = yield* client.callTool(name, args as Record<string, unknown>, onProgress);
+    if (onProgress) process.stderr.write("\r\x1b[K");
+    if (!session.playing) return { result, shown: false };
+    // play_pattern plays in the background: show the result now, and let it finish before the process exits.
+    show(result);
+    if (process.stderr.isTTY) process.stderr.write("playing (Ctrl-C stops)\n");
+    onCtrlC = () => { onCtrlC = null; Effect.runFork(session.stop()); };
+    yield* session.finished();
+    onCtrlC = null;
+    return { result, shown: true };
+  }));
+  if (!shown) show(result);
+  return result.isError ? 1 : 0;
+});
 
 /** The options that say which 404 this is, to pass on to a command that runs later. */
 function unitArgs(): string[] {
@@ -475,8 +456,8 @@ const quoted = (args: string[]) => args.map((s) => (/^[\w@%+=:,./-]+$/.test(s) ?
 
 const APPS: Record<string, string> = { claude: "Claude Code", opencode: "OpenCode", json: "MCP app" };
 
-async function cmdSetup(client = "claude") {
-  if (!(client in APPS) && client !== "app") die("setup takes claude, opencode, app or json");
+const cmdSetup = Effect.fnUntraced(function* (client = "claude"): Command {
+  if (!(client in APPS) && client !== "app") return yield* die("setup takes claude, opencode, app or json");
   const name = flags.name ?? (flags.fake ? "sp404-sim" : "sp404");
   const print = (o: { claude: string; opencode: unknown; json: unknown }) => {
     if (client === "claude") console.log(`Run this once:\n\n  ${o.claude}\n\nThen start claude. Starter prompts: /mcp__${name}__produce, jam, teach, practice, coach.`);
@@ -489,7 +470,7 @@ async function cmdSetup(client = "claude") {
   };
 
   if (flags.local) {
-    if (client === "app") die("for apps on this computer: 404-agent setup json --local");
+    if (client === "app") return yield* die("for apps on this computer: 404-agent setup json --local");
     const command = [process.execPath, cli, "mcp", ...unitArgs()];
     return print({
       claude: `claude mcp add -s user ${name} -- ${quoted(command)}`,
@@ -500,85 +481,76 @@ async function cmdSetup(client = "claude") {
 
   const a = account();
   // The JSON is for pasting or piping, so everything else goes to stderr.
-  if ((await a.ensure()).created) log(`Made your account on ${server}.`);
-  keepLinked();
+  if ((yield* a.ensure()).created) log(`Made your account on ${server}.`);
+  yield* keepLinked();
   const url = `${server}/mcp`;
   if (client === "app") {
-    console.log(`In your app's settings, add a custom connector with this address:\n\n  ${url}\n\nPress Connect. When it asks for a code, type:\n\n  ${await a.code()}\n\nThe code works once, for 15 minutes.`);
+    console.log(`In your app's settings, add a custom connector with this address:\n\n  ${url}\n\nPress Connect. When it asks for a code, type:\n\n  ${yield* a.code()}\n\nThe code works once, for 15 minutes.`);
     return;
   }
-  const authorization = `Bearer ${await a.agentKey(APPS[client]!)}`;
+  const authorization = `Bearer ${yield* a.agentKey(APPS[client]!)}`;
   print({
     claude: `claude mcp add --transport http -s user ${name} ${url} --header "Authorization: ${authorization}"`,
     opencode: { type: "remote", url, headers: { Authorization: authorization }, oauth: false, enabled: true },
     json: { type: "http", url, headers: { Authorization: authorization } },
   });
-}
+});
 
 // ---------------------------------------------------------------- the server side: link, account, serve, stats
 
 /** Start (or restart) the background link, or say how to run it by hand. */
-function keepLinked() {
+const keepLinked = Effect.fnUntraced(function* (): Command {
   const command = [process.execPath, cli, "link", "--foreground", ...unitArgs(), "--server", server];
   const byHand = `Keep this running so your agents can reach the 404:\n\n  ${quoted(command)}\n`;
   if (flags.fake || !canService()) return log(byHand);
   // systemd starts with a bare environment. The link runs git, ffmpeg and stty, so it needs this PATH.
-  startService(command, { PATH: process.env.PATH ?? "/usr/bin", ...(process.env.SP404_AGENT_HOME ? { SP404_AGENT_HOME: HOME } : {}) });
+  yield* startService(command, { PATH: process.env.PATH ?? "/usr/bin", ...(process.env.SP404_AGENT_HOME ? { SP404_AGENT_HOME: HOME } : {}) });
   log("This computer is linked. It stays linked in the background.");
-}
+});
 
-async function cmdLink(code?: string) {
+const cmdLink = Effect.fnUntraced(function* (code?: string): Command {
   const a = account();
-  if (flags.foreground) return runLink(a);
+  if (flags.foreground) return yield* runLink(a);
   if (code) {
-    const agents = await a.join(code);
+    const agents = yield* a.join(code);
     console.log(agents.length ? `Linked. ${[...new Set(agents)].join(", ")} can use this 404 now.` : "Linked.");
-    const i = await a.info(), others = i.keys.filter((k) => k.kind === "computer" && k.id !== i.me).map((k) => k.name);
+    const i = yield* a.info(), others = i.keys.filter((k) => k.kind === "computer" && k.id !== i.me).map((k) => k.name);
     if (others.length) console.log(`Also on this account: ${others.join(", ")}. Not yours? 404-agent account remove NAME`);
-  } else if ((await a.ensure()).created) console.log(`Made your account on ${server}. Next: 404-agent setup claude`);
-  keepLinked();
-}
+  } else if ((yield* a.ensure()).created) console.log(`Made your account on ${server}. Next: 404-agent setup claude`);
+  yield* keepLinked();
+});
 
-async function runLink(a: LocalAccount) {
-  await a.ensure();
-  if ((await askRelease(linkSocket)) !== "none") die("404-agent is already linked on this computer. To stop it: 404-agent unlink");
+const runLink = Effect.fnUntraced(function* (a: LocalAccount): Command {
+  yield* a.ensure();
+  if ((yield* askRelease(linkSocket)) !== "none") return yield* die("404-agent is already linked on this computer. To stop it: 404-agent unlink");
   dir();
-  const session = newSession();
-  const tools = await localClient(createServer(session, { version: pkg.version, storeDir: () => dir("projects"), soundsDir: () => dir("sounds"), files: remoteFiles(HOME) }), pkg.version);
-  const link = new Link({ server, key: () => a.key, session, tools, version: pkg.version, plugged: () => !!flags.fake || findSerialPorts().length > 0, log });
-  const door = listen(linkSocket, () => link.release());
-  const shutdown = async () => {
-    door.stop();
-    await link.stop().catch(() => {});
-    process.exit(0);
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
-  const why = await link.run();
-  if (why) log(why);
-  await shutdown();
-}
+  const session = yield* newSession;
+  const tools = yield* localClient(yield* toolServer(session, { soundsDir: () => dir("sounds"), files: remoteFiles(HOME) }), pkg.version);
+  const link = new Link({ server, key: a.key, session, tools, version: pkg.version, plugged: () => !!flags.fake || findSerialPorts().length > 0, log });
+  yield* listen(linkSocket, link.release());
+  log(yield* link.run());
+});
 
-function cmdUnlink() {
-  console.log(stopService() ? "Unlinked. Your agents can't reach this 404 until you run 404-agent link." : "This computer wasn't linked in the background.");
-}
+const cmdUnlink = Effect.map(stopService, (was) => {
+  console.log(was ? "Unlinked. Your agents can't reach this 404 until you run 404-agent link." : "This computer wasn't linked in the background.");
+});
 
-async function cmdAccount(op?: string, name?: string) {
+const cmdAccount = Effect.fnUntraced(function* (op?: string, name?: string): Command {
   const a = account();
-  if (!a.key) die(`this computer has no account on ${server} yet. Run: 404-agent setup claude`);
-  if (op === "code") return console.log(`${await a.code()}\n\nWorks once, for 15 minutes. Type it when an app asks, or on another computer: 404-agent link CODE`);
+  if (!(yield* a.key)) return yield* die(`this computer has no account on ${server} yet. Run: 404-agent setup claude`);
+  if (op === "code") return console.log(`${yield* a.code()}\n\nWorks once, for 15 minutes. Type it when an app asks, or on another computer: 404-agent link CODE`);
   if (op === "remove") {
-    if (!name) die("remove needs a name from 404-agent account");
-    for (const k of await a.remove(name)) console.log(`Removed ${k.name}. It can't use this account any more.`);
+    if (!name) return yield* die("remove needs a name from 404-agent account");
+    for (const k of yield* a.remove(name)) console.log(`Removed ${k.name}. It can't use this account any more.`);
     return;
   }
   if (op === "delete") {
-    await a.destroy();
-    if (!flags.fake && serviceInstalled()) stopService();
+    yield* a.destroy();
+    if (!flags.fake && serviceInstalled()) yield* stopService;
     return console.log("Deleted your account and its usage counts. Your undo history is still on this computer.");
   }
-  if (op) die("account takes code, remove NAME or delete");
-  const i = await a.info();
+  if (op) return yield* die("account takes code, remove NAME or delete");
+  const i = yield* a.info();
   console.log(`Account ${i.id} on ${server}\n`);
   const on = new Map(i.computers.map((c) => [c.keyId, c]));
   for (const k of i.keys.filter((x) => x.kind === "computer")) {
@@ -586,28 +558,27 @@ async function cmdAccount(op?: string, name?: string) {
     console.log(`  computer  ${k.name.padEnd(24)} ${c ? (c.unit.connected ? "linked, 404 plugged in" : "linked, no 404 plugged in") : "offline"}${k.id === i.me ? " (this one)" : ""}`);
   }
   for (const k of i.keys.filter((x) => x.kind !== "computer")) console.log(`  ${k.kind.padEnd(8)}  ${k.name.padEnd(24)} last used ${k.lastUsedAt ? new Date(k.lastUsedAt).toISOString().slice(0, 10) : "never"}  ${k.id.slice(0, 6)}`);
-}
+});
 
-async function cmdServe() {
-  const { serve } = await import("./server/host");
+const cmdServe = Effect.fnUntraced(function* (): Command {
+  const { serve } = yield* Effect.promise(() => import("./server/host"));
   const port = Number(flags.port ?? 4404), data = flags.data ?? dir("server");
-  if (!Number.isInteger(port) || port < 0 || port > 65535) die("--port must be a number");
+  if (!Number.isInteger(port) || port < 0 || port > 65535) return yield* die("--port must be a number");
   const publicUrl = flags.url ? serverUrl(flags.url) : undefined;
-  const s = serve({ port, hostname: flags.host ?? "127.0.0.1", dir: data, version: pkg.version, publicUrl, statsKey: process.env.STATS_KEY });
+  const s = yield* serve({ port, hostname: flags.host ?? "127.0.0.1", dir: data, version: pkg.version, publicUrl, statsKey: process.env.STATS_KEY });
   const url = publicUrl ?? s.url;
   console.log(`404-agent server: ${url}\n\nOn the computer with the 404:\n\n  404-agent config set server ${url}\n  404-agent setup claude\n\nUsage: ${url}/stats (password in ${process.env.STATS_KEY ? "STATS_KEY" : join(data, "stats-key")})\nAccounts are kept in ${data}. Ctrl-C stops it.`);
-  const stop = async () => { await s.stop(); process.exit(0); };
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
-}
+  yield* Effect.never;
+});
 
-async function cmdStats() {
+const cmdStats = Effect.fnUntraced(function* (): Command {
   const file = join(HOME, "stats-key");
   const key = flags.key ?? process.env.STATS_KEY ?? (existsSync(file) ? readFileSync(file, "utf8").trim() : null);
-  if (!key) die(`stats need the server's stats key. Pass --key, or save it in ${file}`);
-  const r = await fetch(`${server}/stats.json?days=${encodeURIComponent(flags.days ?? "30")}`, { headers: { authorization: `Basic ${btoa(`stats:${key}`)}` } });
-  if (!r.ok) die(r.status === 401 ? "that stats key is wrong" : `${server} answered ${r.status}`);
-  const s = (await r.json()) as import("./server/directory").Report;
+  if (!key) return yield* die(`stats need the server's stats key. Pass --key, or save it in ${file}`);
+  const ask = <A>(f: (signal: AbortSignal) => Promise<A>) => Effect.tryPromise({ try: f, catch: (e) => new CliError({ message: messageOf(e) }) });
+  const r = yield* ask((signal) => fetch(`${server}/stats.json?days=${encodeURIComponent(flags.days ?? "30")}`, { headers: { authorization: `Basic ${btoa(`stats:${key}`)}` }, signal }));
+  if (!r.ok) return yield* die(r.status === 401 ? "that stats key is wrong" : `${server} answered ${r.status}`);
+  const s = (yield* ask(() => r.json())) as import("./server/directory").Report;
   if (flags.json) return console.log(JSON.stringify(s, null, 2));
   const t = s.totals;
   console.log(`${server}, last ${s.daily.length} days\n`);
@@ -618,7 +589,7 @@ async function cmdStats() {
   if (s.tools.length) console.log("");
   for (const x of s.tools.slice(0, 15)) console.log(`  ${x.tool.padEnd(24)} ${x.calls} calls, ${x.errors} errors`);
   console.log(`\nCharts: ${server}/stats`);
-}
+});
 
 const [cmd, ...rest] = positionals;
 if (flags.version) {
@@ -636,7 +607,7 @@ const removed: Record<string, string> = {
   generate: "generate was removed. Connect your agent with `404-agent mcp` and ask it for a pattern.",
 };
 
-const commands: Record<string, () => Promise<void> | void> = {
+const commands: Record<string, () => Effect.Effect<number | void, Failure, Scope.Scope>> = {
   mcp: cmdMcp,
   watch: cmdWatch,
   doctor: cmdDoctor,
@@ -654,19 +625,36 @@ const commands: Record<string, () => Promise<void> | void> = {
   call: () => cmdCall(rest[0], rest[1]),
   setup: () => cmdSetup(rest[0]),
   link: () => cmdLink(rest[0]),
-  unlink: cmdUnlink,
+  unlink: () => cmdUnlink,
   account: () => cmdAccount(rest[0], rest[1]),
   serve: cmdServe,
   stats: cmdStats,
-  "sim-reset": cmdSimReset,
+  "sim-reset": () => cmdSimReset,
 };
 
-if (removed[cmd]) die(removed[cmd]);
-const run = commands[cmd];
-if (!run) die(`unknown command "${cmd}". Run: 404-agent help`);
-try {
-  await run();
-} catch (e) {
-  if (e instanceof WriteRefused || e instanceof DeviceUnavailable) die(e.message);
-  die(e instanceof Error ? e.message : String(e));
+if (removed[cmd]) quit(removed[cmd]);
+const command = commands[cmd];
+if (!command) quit(`unknown command "${cmd}". Run: 404-agent help`);
+
+/** These run until they're told to stop, so stopping them is a normal end (systemd restarts the link on anything else). */
+const untilStopped = cmd === "mcp" || cmd === "serve" || cmd === "watch" || (cmd === "link" && flags.foreground);
+const running = Effect.runFork(Effect.scoped(command()));
+let signalled = 0;
+/** Close what's open, and finish a change to the unit that's under way. Asked twice, just stop. */
+function stop(code: number) {
+  if (signalled) process.exit(signalled);
+  signalled = code;
+  running.interruptUnsafe();
 }
+process.on("SIGINT", () => (onCtrlC ? onCtrlC() : stop(130)));
+process.on("SIGTERM", () => stop(143));
+
+const exit = await Effect.runPromise(Fiber.await(running));
+let code = Exit.isSuccess(exit) ? exit.value ?? 0 : 1;
+if (Exit.isFailure(exit)) {
+  if (signalled) code = untilStopped ? 0 : signalled;
+  else console.error(`404-agent: ${messageOf(Cause.squash(exit.cause))}`);
+}
+// Whatever is still open (a socket the server hasn't closed) shouldn't keep the command alive. Output comes first.
+await new Promise((done) => process.stdout.write("", done));
+process.exit(code);
