@@ -9,8 +9,19 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.7.4 (2026-12-30)
+
 - Fixed: `undo` could say that pads were changed on the unit, or that it didn't take effect, when all was well. The unit fills in a tempo of its own when a project is opened again.
 - The guide says that `find_sounds` searches DOOM OS, the SD card and the pads already loaded.
+
+<details><summary>Commits</summary>
+
+### Changes
+- Undo doesn't take the unit's own tempo for a change, and the guide says where find_sounds looks ([db0de84](https://github.com/silvabyte/404-agent/commit/db0de844d97a20cf1df2041f18ba3534934c78e3))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.7.3...v0.7.4
 
 ## 0.7.3 (2026-12-30)
 
