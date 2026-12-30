@@ -67,6 +67,9 @@ export const previewStop = (pad: number) => [0x8f, ...u16(pad), 0x00];
 export const bracketBegin = (kind: number) => [0xfb, ...u16(kind)];
 export const BRACKET_END = [0xfc, 0x00, 0x00];
 
+/** Global parameters: the selected bank and pad. */
+export const ID_BANK = 0x00, ID_PAD = 0x01;
+
 /** Device error codes (pushed as `32 code:i32` after a failed edit). */
 export const DEVICE_ERRORS: Record<number, string> = {
   [-1]: "error", 1: "error", 2: "media full", 3: "media protected", 4: "media error", 5: "unsupported format",

@@ -18,8 +18,8 @@ import { Cause, Effect, Exit, Semaphore } from "effect";
 import { attempt, messageOf, Problem, type UnitError } from "../errors";
 
 export interface UnitIO {
-  /** Current contents of a key on the unit, or null if it doesn't exist there. */
-  read(key: string): Effect.Effect<Uint8Array | null, UnitError>;
+  /** Give `each` the current contents of these keys on the unit, or null for what doesn't exist there. In any order. */
+  read(keys: string[], each: (key: string, data: Uint8Array | null) => Effect.Effect<void, UnitError>): Effect.Effect<void, UnitError>;
   /** Write keys to the unit (null = remove). Returns warnings for anything it couldn't fully restore. */
   write(changes: Array<{ key: string; data: Uint8Array | null }>): Effect.Effect<string[], UnitError>;
 }
@@ -148,7 +148,7 @@ export class History {
 
   /** Read keys from the unit into the mirror. */
   private capture(keys: string[]): Effect.Effect<void, UnitError> {
-    return Effect.forEach(keys, (k) => Effect.flatMap(this.io.read(k), (data) => attempt(() => this.mirrorWrite(k, data))), { discard: true });
+    return this.io.read(keys, (k, data) => attempt(() => this.mirrorWrite(k, data)));
   }
 
   /**

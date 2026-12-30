@@ -8,13 +8,15 @@ import { Clock, Deferred, Effect, FiberHandle, Schedule, Scope, Semaphore } from
 import { attempt, DeviceError, messageOf, type Problem, type WriteRefused } from "../errors";
 import { CH_CONTROL, CH_FILE, Deframer, encodeMessage, longMessage, shortMessage, type Message } from "../protocol/frame";
 import {
-  BEFORE_SAMPLE_WRITE, BRACKET_END, bracketBegin, commitPad, deletePad, DEVICE_ERRORS, emphasisPad, GLOBAL_TARGET, movePad, normalizePad,
+  BEFORE_SAMPLE_WRITE, BRACKET_END, bracketBegin, commitPad, deletePad, DEVICE_ERRORS, emphasisPad, GLOBAL_TARGET, ID_BANK, ID_PAD, movePad, normalizePad,
   parseDeviceError, parseStatus, prepareImport, previewStart, previewStop, projectSettings, readPadBlock, selectProject, setPadName,
   setParam, setProjectName, STATUS_POLL, truncatePad, type DeviceStatus,
 } from "../protocol/control";
 import { CHUNK, OpenFlags, parseDirEntry, parseReply, parseStat, req, WRITE_BATCH, type DirEntry, type Reply, type Stat } from "../protocol/fileapi";
 import { encodeBlock, IMPORT_BLOCK_LEN, parseBlock, sampleBytes, type PadBlock, type SetParam } from "../formats/padblock";
-import { parseSettingsReply, type ProjectSettings } from "../formats/project";
+import { savedSettings } from "../formats/padconf";
+import { projectDir } from "../formats/pads";
+import { isBareSettingsReply, newProject, parseSettingsReply, type ProjectSettings } from "../formats/project";
 import { assertWritable } from "./safety";
 import type { Transport } from "./transport";
 
@@ -534,8 +536,17 @@ export class Sp404Client {
   }
 
   projectSettings(project1: number): Effect.Effect<ProjectSettings, DeviceError> {
-    return this.control(`project ${project1} settings`, projectSettings(project1 - 1), (r) => r[0] === 0x7d && r[1] === project1 - 1).pipe(Effect.flatMap((p) => parse(() => parseSettingsReply(p))));
+    return this.control(`project ${project1} settings`, projectSettings(project1 - 1), (r) => r[0] === 0x7d && r[1] === project1 - 1)
+      .pipe(Effect.flatMap((p) => (isBareSettingsReply(p) ? this.savedProjectSettings(project1) : parse(() => parseSettingsReply(p)))));
   }
+
+  /** Of a project the unit isn't in. It saves them when it leaves one. */
+  private savedProjectSettings = Effect.fnUntraced(function* (this: Sp404Client, project1: number): Effect.fn.Return<ProjectSettings, DeviceError> {
+    const path = `${yield* parse(() => projectDir(project1))}/PADCONF.BIN`;
+    if (!(yield* this.stat(path))) return newProject(project1);
+    const bytes = yield* this.readFile(path);
+    return yield* parse(() => savedSettings(bytes, project1));
+  });
 
   deletePadSample(pad: number): Effect.Effect<void, DeviceError> {
     return Effect.asVoid(this.edit(`delete pad ${pad}`, this.control(`delete pad ${pad}`, deletePad(pad), this.replyTo(0x11))));
@@ -558,13 +569,21 @@ export class Sp404Client {
     return Effect.asVoid(this.edit(`move pad ${src} to ${dst}`, this.control("move pad", movePad(src, dst, mode === "exchange" ? 1 : 0), this.replyTo(0x15))));
   }
 
-  /** Audition a pad over the serial link (no MIDI needed). It's let go of even if the wait is cut short. */
+  /** Select a pad, as the app does. Selecting a bank selects its first pad, so the pad comes second. */
+  private selectPad(pad: number): Effect.Effect<void, DeviceError> {
+    return this.setParams(GLOBAL_TARGET, [{ id: ID_BANK, value: pad >> 4 }, { id: ID_PAD, value: pad & 15 }]);
+  }
+
+  /**
+   * Audition a pad over the serial link (no MIDI needed). It's let go of even if the wait is cut short. The unit selects
+   * the pad too, but DOOM OS plays the one that was selected before, so it's selected first.
+   */
   preview(pad: number, ms: number): Effect.Effect<void, DeviceError> {
-    return Effect.acquireUseRelease(
+    return Effect.andThen(this.selectPad(pad), Effect.acquireUseRelease(
       this.control(`preview pad ${pad}`, previewStart(pad), this.replyTo(0x0e)),
       () => Effect.sleep(ms),
       () => Effect.asVoid(this.control(`stop preview ${pad}`, previewStop(pad), this.replyTo(0x0f))),
-    );
+    ));
   }
 
   /**

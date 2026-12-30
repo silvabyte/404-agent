@@ -4,6 +4,7 @@
  * Live pad and project state is read over channel 5 (padblock.ts, project.ts); this file is
  * the persisted copy and can lag behind it.
  */
+import { decodeSettings, defaultName, SETTINGS_WORDS, type ProjectSettings } from "./project";
 import { blockToPadconf, emptyBlock, type PadBlock } from "./padblock";
 
 export interface ProjectConf {
@@ -40,6 +41,12 @@ export function parsePadconf(b: Uint8Array): ProjectConf {
     padNames.push(at + NAME_LEN <= b.length ? ascii.decode(b.slice(at, at + NAME_LEN)).replace(/\0.*$/s, "").trimEnd() : "");
   }
   return { version, name, tempo: (w0 & 0xffff) / 100, tempoSelect: w0 & 0x10000 ? "project" : "bank", bankTempos, padNames };
+}
+
+/** A project's settings as they were when the unit last left it. */
+export function savedSettings(b: Uint8Array, project: number): ProjectSettings {
+  const name = parsePadconf(b).name, v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  return decodeSettings(project, Array.from({ length: SETTINGS_WORDS }, (_, i) => v.getUint32(SETTINGS + 4 * i, false)), name || defaultName(project));
 }
 
 /** Build a minimal version-3 PADCONF.BIN. Used for fixtures and the simulated unit only. */

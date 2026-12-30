@@ -66,9 +66,29 @@ type PadChange = Change & { k: OnPad };
 export class UnitStore implements UnitIO {
   constructor(private host: UnitHost) {}
 
-  read(key: string): Effect.Effect<Uint8Array | null, UnitError> {
+  read(keys: string[], each: (key: string, data: Uint8Array | null) => Effect.Effect<void, UnitError>): Effect.Effect<void, UnitError> {
     return Effect.gen({ self: this }, function* () {
-      const k = yield* attempt(() => parseKey(key));
+      const parsed = yield* attempt(() => keys.map((key) => ({ key, k: parseKey(key) })));
+      const pads = parsed.flatMap(({ key, k }) => (k.kind === "pad" ? [{ key, ...k }] : []));
+      // Pads are read in their project, and getting there and back takes the unit two seconds: once for all of them.
+      for (const project of new Set(pads.map((p) => p.project))) {
+        const client = yield* this.host.client;
+        yield* client.inProject(project, Effect.forEach(pads.filter((p) => p.project === project), ({ key, pad }) => Effect.gen(function* () {
+          const b = yield* client.readPad(pad);
+          yield* each(key, padDoc(b, isEmpty(b) ? null : yield* smpChannels(client, smpPath(project, pad))));
+        }), { discard: true }));
+      }
+      const instruments = new Map<number, Binding[]>();
+      for (const { key, k } of parsed) {
+        if (k.kind === "pad") continue;
+        if (k.kind === "instrument" && !instruments.has(k.project)) instruments.set(k.project, (yield* readInstruments(yield* this.host.client, k.project)).instruments);
+        yield* each(key, yield* this.readOne(k, instruments));
+      }
+    });
+  }
+
+  private readOne(k: ParsedKey, instruments: Map<number, Binding[]>): Effect.Effect<Uint8Array | null, UnitError> {
+    return Effect.gen({ self: this }, function* () {
       if (k.kind === "fx") return this.host.fx[k.target] ? text(this.host.fx[k.target]) : null;
       const client = yield* this.host.client;
       switch (k.kind) {
@@ -76,14 +96,11 @@ export class UnitStore implements UnitIO {
           const st = yield* client.stat(k.path);
           return !st || st.isDir ? null : yield* client.readFile(k.path, 1 << 30);
         }
-        case "pad": {
-          const b = yield* client.inProject(k.project, client.readPad(k.pad));
-          return padDoc(b, isEmpty(b) ? null : yield* smpChannels(client, smpPath(k.project, k.pad)));
-        }
         case "instrument": {
-          const i = (yield* readInstruments(client, k.project)).instruments.find((x) => x.pad === k.pad);
+          const i = instruments.get(k.project)!.find((x) => x.pad === k.pad);
           return i ? instrumentDoc(i) : null;
         }
+        case "pad": return null; // read above
         case "project":
           return settingsDoc(yield* client.projectSettings(k.project));
       }

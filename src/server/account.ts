@@ -202,13 +202,18 @@ export class Account {
     if (typeof m !== "object" || m === null) return;
     const p = "id" in m ? this.pending.get(m.id) : undefined;
     switch (m.type) {
-      case "hello": socket.state = { ...withUnit(socket.state, m.unit), version: String(m.version).slice(0, 20) }; return;
-      case "unit": socket.state = withUnit(socket.state, m.unit); return;
+      case "hello": socket.state = { ...withUnit(socket.state, m.unit), version: String(m.version).slice(0, 20) }; this.holds(socket.state); return;
+      case "unit": socket.state = withUnit(socket.state, m.unit); this.holds(socket.state); return;
       case "ack": if (p) Deferred.doneUnsafe(p.ack, Effect.void); return;
       case "progress": p?.onProgress?.({ progress: m.progress, total: m.total, message: m.message }); return;
       case "result": if (p) Deferred.doneUnsafe(p.answer, Effect.succeed(m.result)); return;
       case "error": this.settle(m.id, new Dropped({ message: m.message })); return;
     }
+  }
+
+  /** Remember which computer had the 404 last: the one to turn on when none is linked. */
+  private holds(s: LinkState): void {
+    if (s.unit.connected && this.meta("holder") !== s.keyId) this.sql.all("INSERT OR REPLACE INTO meta (key, value) VALUES ('holder', ?)", s.keyId);
   }
 
   private settle(id: string, why: CallFailure) {
@@ -250,7 +255,7 @@ export class Account {
     return Effect.suspend((): Effect.Effect<ToolResult, CallFailure> => {
       const socket = this.computer();
       if (!socket) {
-        const known = this.sql.all<{ name: string }>("SELECT name FROM keys WHERE kind = 'computer' ORDER BY last_used_at DESC LIMIT 1")[0];
+        const known = this.sql.all<{ name: string }>("SELECT name FROM keys WHERE kind = 'computer' ORDER BY id = ? DESC, last_used_at DESC LIMIT 1", this.meta("holder"))[0];
         return Effect.fail(known ? new Offline({ computer: known.name }) : new Unlinked());
       }
       const id = newId(), offline = new Offline({ computer: socket.state.name });
