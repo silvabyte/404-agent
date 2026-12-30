@@ -408,6 +408,56 @@
   }
  },
  {
+  "name": "find_sounds",
+  "title": "Find sounds by style",
+  "description": "Pick sounds for a style, era, machine or kind of sound, like \"80s new wave beats\", \"FM synth\", \"dusty boom bap snare\" or \"808 cowbell\". Searches DOOM OS's instruments and kits, the SD card (it knows what drum machines are from when and what music they're known for), and pads in all projects. Best first. Put artists and songs in style words yourself. Known styles come with a tempo and what the parts usually do. Load your picks together with load_kit: from the card, pads whose file is folder/name; from DOOM OS, pads whose instrument is one of the sounds, or a kit by name. For exact file names, use find_files.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "query": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200
+    },
+    "sources": {
+     "description": "Default all",
+     "minItems": 1,
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "doomos",
+       "card",
+       "pads"
+      ]
+     }
+    },
+    "path": {
+     "description": "Folder on the card to search, default SD:IMPORT",
+     "type": "string"
+    },
+    "limit": {
+     "description": "Most results of each kind, default 6",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 40
+    },
+    "everywhere": {
+     "description": "Look in every folder of the card, not only the likely ones. Can take 40 s",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "query"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
   "name": "trigger_pads",
   "title": "Play pads",
   "description": "Hit pads on the unit, now or at offsets in ms.",
@@ -1009,46 +1059,6 @@
    "readOnlyHint": false,
    "destructiveHint": true,
    "idempotentHint": false,
-   "openWorldHint": false
-  }
- },
- {
-  "name": "find_sounds",
-  "title": "Find sounds for an idea",
-  "description": "Find sounds for a style, part or character (\"80s new wave\", \"warm bass\", \"909 kick\", \"claps for house\") in everything the person has: DOOM OS instruments and kits, samples on the SD card, and pads in the project. Sorted by part, with the style's usual tempo and feel. Load what you pick with load_kit, all at once: instruments by name, samples by path.",
-  "inputSchema": {
-   "type": "object",
-   "$schema": "https://json-schema.org/draft/2020-12/schema",
-   "properties": {
-    "query": {
-     "type": "string",
-     "minLength": 1,
-     "maxLength": 200,
-     "description": "Style, part, machine or character, in any mix"
-    },
-    "project": {
-     "description": "Project 1-16 (default: the unit's current project)",
-     "type": "integer",
-     "minimum": 1,
-     "maximum": 16
-    },
-    "folder": {
-     "description": "Where on the card to look, default SD:IMPORT",
-     "type": "string"
-    },
-    "perPart": {
-     "description": "Samples to list for each part, default 4",
-     "type": "integer",
-     "minimum": 1,
-     "maximum": 20
-    }
-   },
-   "required": [
-    "query"
-   ]
-  },
-  "annotations": {
-   "readOnlyHint": true,
    "openWorldHint": false
   }
  },

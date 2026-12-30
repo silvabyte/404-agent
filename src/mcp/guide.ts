@@ -97,8 +97,9 @@ export function guide(firmware: FirmwareMode): string {
 - Each target has its own effect list (list_effects). bus1/bus2 and bus3/bus4 differ, and input has vocal effects. On bus1/bus2, Direct FX1-5 are whatever is assigned to the five effect buttons.
 
 ## Samples
-- find_sounds is the quickest way to good samples: it knows which drum machines go with a style and what part each file plays.
 - load_sample and load_kit also take sounds from the unit's SD card (SD:IMPORT/...). find_files finds them by words in the path, like "909 kick". The link is slow (about 90 KB/s), so big files take a while.
+- find_sounds picks by style instead: era, genre, machine, character or kind of sound. Tags come from names and from what's known about the machines, so check with hear_unit before you promise anything. It shows one folder per machine. Name the machine to see all of them.
+- For a beat in a style, mix sources: drums from a card folder or DOOM OS, bass and synths from DOOM OS instruments, and pads that are already loaded.
 - analyze_sample finds transients and guesses a loop's tempo. chop_pad sets chop points at transients or in equal slices, between the pad's start and end.
 - Chop points include the first slice's start, as on the unit.
 

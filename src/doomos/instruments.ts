@@ -69,21 +69,21 @@ export const INSTRUMENTS: Instrument[] = [
     tune(24), hz("tone", "brightness of the click", 305, 24, 110), ms("decay", "length", 103.616, 16, 105), amount("accent", "punch"), gain] },
   { type: "BD09", name: "909 Kick", also: ["kick9", "tr-909 kick", "909 bass drum", "bd09"], what: "a 909 kick: tight, with a hard attack", settings: [
     tune(23), ms("bendTime", "how long the pitch drop takes", 47.016, 24, 99), semitones("bend", "how far the pitch drops", 36), amount("attack", "level of the click"), ms("decay", "length", 41.646, 16, 86), gain] },
-  { type: "SD08", name: "808 Snare", also: ["snar8", "tr-808 snare", "sd08"], what: "an 808 snare: two tones and a snappy noise", settings: [
+  { type: "SD08", name: "808 Snare", also: ["snare8", "snar8", "tr-808 snare", "sd08"], what: "an 808 snare: two tones and a snappy noise", settings: [
     tune(41, 3600), amount("tone", "low tone at 0, high tone at 127"), amount("snap", "level of the noise"), ms("bodyDecay", "length of the tones", 12.898, 16), ms("decay", "length of the noise", 33.309, 24), gain] },
-  { type: "SD09", name: "909 Snare", also: ["snar9", "tr-909 snare", "sd09"], what: "a 909 snare: bright and hard", settings: [
+  { type: "SD09", name: "909 Snare", also: ["snare9", "snar9", "tr-909 snare", "sd09"], what: "a 909 snare: bright and hard", settings: [
     tune(41, 3600), steps("body", "length of the drum", 52.519, 1.123, 127), amount("snap", "level of the noise"), ms("decay", "length of the noise", 10.452, 16), gain] },
   { type: "CP08", name: "808/909 Clap", also: ["808 clap", "909 clap", "claps", "cp08"], what: "the 808's or the 909's clap", settings: [
     choice("model", "which machine", "808 909"), hz("tone", "brightness", 394, 24, 80), steps("spread", "time between the hands", 1, 1, 39), steps("roomTime", "when the room comes in", 0, 1, 100), amount("snap", "level of the hands"), amount("room", "level of the room"), ms("decay", "length of the room", 92.6, 16, 100), gain] },
-  { type: "TM08", name: "808 Tom", also: ["808 conga", "tr-808 tom", "tm08"], what: "808 toms and congas", settings: [
+  { type: "TM08", name: "808 Tom", also: ["tom8", "808 conga", "tr-808 tom", "tm08"], what: "808 toms and congas", settings: [
     tune(23, 6000), ms("decay", "length", 10, 20), amount("strike", "pitch drop at the start"), amount("click", "click at the start"), amount("noise", "level of the noise: toms have some, congas none"), ms("noiseDecay", "length of the noise", 10, 20), hz("noiseTone", "brightness of the noise", 100, 24), gain] },
-  { type: "TM09", name: "909 Tom", also: ["tr-909 tom", "tm09"], what: "909 toms", settings: [
+  { type: "TM09", name: "909 Tom", also: ["tom9", "tr-909 tom", "tm09"], what: "909 toms", settings: [
     choice("drum", "which tom", "low mid high"), { id: "tune", what: "pitch (the low tom sounds an octave lower)", unit: { is: "note", from: 23, perSemitone: 100, max: 4800 } }, ms("decay", "length", 20, 16), semitones("bend", "how far the pitch drops", 36), amount("noise", "level of the noise"), gain] },
   { type: "RS08", name: "Rim and Claves", also: ["rimshot", "rim", "808 rim", "909 rim", "claves", "rs08"], what: "808 and 909 rimshots, and claves", settings: [
     choice("model", "which sound", "808 claves 909"), hz("tune", "pitch", 55, 1200, 9000), ms("ring", "how long it rings", 1, 16, 128), ms("decay", "length", 1, 16, 176), hz("tone", "brightness", 37, 24, 168), gain] },
   { type: "CB08", name: "808 Cowbell", also: ["cowbell", "tr-808 cowbell", "cb08"], what: "the 808's cowbell", settings: [
     tune(48.55, 3460), hz("tone", "brightness", 216, 24, 96), ms("decay", "length", 10, 16), gain] },
-  { type: "MA08", name: "808 Maracas", also: ["maracas", "shaker", "tr-808 maracas", "ma08"], what: "the 808's maracas, and shakers", settings: [
+  { type: "MA08", name: "808 Maracas", also: ["maracas", "rasp", "shaker", "tr-808 maracas", "ma08"], what: "the 808's maracas, and shakers", settings: [
     hz("tone", "filter: higher is thinner", 2593, 24, 72), ms("attack", "fade in: longer is more of a shake", 1.939, 16), ms("decay", "length", 3.723, 16), gain] },
 ];
 

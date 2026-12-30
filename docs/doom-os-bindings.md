@@ -1,6 +1,6 @@
 # DOOMOS/BINDINGS.DAT
 
-Can 404-agent load DOOM OS instruments and kits by writing this file? **Yes. It worked on a real unit, but it isn't built in yet.** For now kits are loaded on the unit, and 404-agent notices when one is (the `changed` event).
+How 404-agent loads DOOM OS instruments from the computer: it writes this file. `load_instrument`, `set_instrument` and `load_kit` do it, and the simulated unit reads it the way DOOM OS does.
 
 This is for DOOM OS 0.7.4 (651C). It comes from studying the 0.7.4 image, its manual and changelog, and testing on one unit. It describes the format in our own words and has none of DOOM OS's code, presets or sounds.
 
@@ -23,7 +23,7 @@ The header is 12 bytes: `DENG`, the version (1), and the record size (84). Recor
 | 8 | 4 | Length of the pad's sample, in frames |
 | 12 | 4 | Size of the pad's sample file: (frames + 256) x 2 |
 | 16 | 24 | The pad's name, byte for byte as stored for the pad |
-| 40 | 40 | Up to 10 settings, 4 bytes each. The last one used is pitch in semitones, 0-24, with 12 as normal |
+| 40 | 40 | Up to 10 settings, 4 bytes each. The last one used is always the level: 0-24 for -12 to +12 dB. What the others mean is in `src/doomos/instruments.ts` |
 | 80 | 4 | ID, unique in the project |
 
 Types: `KICK` `BASS` `HATS` `SNAR` `CLAP` `FMOP` `WAVE` `MALT` `PERC` `SYNT` `BD08` `BD09` `SD08` `SD09` `CP08` `TM08` `TM09` `RS08` `CB08` `MA08`.
@@ -36,7 +36,7 @@ Records with `STEP`, `LOCK` or `TRAK` in the type field hold parameter locks and
 - If a linked record's ID is 0, it gives it a new one and saves the file. So a written record that comes back with an ID was linked.
 - It skips records with an unknown type or a setting out of range.
 - After that it works from memory. If the file's size has changed when it saves, it doesn't save.
-- It plays the instrument live from the record. Roland's own screens play the pad's sample.
+- It plays the instrument live from the record.
 - Instruments and kits are built into the firmware. A loaded kit is just 13 to 16 instruments.
 
 No MIDI, SysEx or serial message that loads one was found.
@@ -52,23 +52,25 @@ On a unit, with files written from the computer and a project switch, and nothin
 
 DOOM OS later added track records to the file and kept ours.
 
-**Not tested:** how it sounds, the instrument editor on a written record, and note pitches in patterns.
+## How it's loaded
 
-## How loading could work
+`src/doomos/unit.ts`:
 
-1. Check for DOOM OS 0.7.4, version 1 and 84-byte records, with no `.TMP` or `.BAK`. Refuse anything else.
-2. Put a sample on the pad: 48 kHz, 16-bit, mono.
-3. Switch to another project, so DOOM OS lets go of the file.
-4. Add the record, with ID 0, and keep all the others. Copy the pad's name exactly: 404-agent fills it out with spaces, DOOM OS with zeros.
-5. Switch back. DOOM OS reads the file.
-6. Read the file again. An ID that is still 0 means that instrument didn't link.
+1. Put a sample on the pad: a plain stand-in of our own (`stand-in.ts`), 48 kHz, 16-bit, mono. An instrument can't be on an empty pad.
+2. Switch to another project, so that the unit saves the pads and DOOM OS lets go of the file.
+3. Stop if there's a `.TMP` or `.BAK`, another version or another record size.
+4. Add the record with ID 0, and keep all the others. The pad's name and the sample's size are copied from the pad settings the unit saved: 404-agent fills names out with spaces, DOOM OS with zeros.
+5. Switch back, and wait until the unit says the project is loaded.
+6. Read the file again. An ID that's still 0 means that instrument didn't link. The answer says so.
 
-Every file is saved first, so a kit loaded this way could be undone. On the unit it can't be.
+The unit answers a project switch at once, and shows the new project about a second before its pads are there. A sample loaded in that second is lost. A second, longer `1A` message comes when it's done, and the client waits for that.
 
-DOOM OS's own kit presets and sounds can't ship with 404-agent. Its [license](https://github.com/klangfeld-labs/doom-os/blob/main/LICENSE) restricts copying. A kit that the user already loaded could be copied between their own projects.
+Renaming, moving or trimming a pad changes what the record has to match, so it's written again after those. Undo puts records back like everything else.
 
-## Before building it
+## Sounds and kits
 
-1. Have someone play a written instrument in DOOM OS, open its editor, change a setting, and check that the change was saved.
-2. After a project switch, wait for the project to finish loading. A `load_sample` sent too soon was lost once, with no error.
-3. Ask [DOOM OS](https://github.com/klangfeld-labs/doom-os)'s maker if the format is meant to stay. A supported way in, such as a MIDI message, would be better.
+DOOM OS's own presets, kits and sounds aren't in 404-agent. Its [license](https://github.com/klangfeld-labs/doom-os/blob/main/LICENSE) restricts copying. The named sounds and kits in `src/doomos/sounds.ts` are 404-agent's own settings. A kit the person loaded on the unit can be copied between their own projects (`load_kit` with `copyFrom`).
+
+## Open
+
+[DOOM OS](https://github.com/klangfeld-labs/doom-os)'s maker hasn't said if the format is meant to stay. A newer version of the file is left alone. A supported way in, such as a MIDI message, would be better.

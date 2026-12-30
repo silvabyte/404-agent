@@ -16,6 +16,7 @@ import { anyFiles, type LocalFiles } from "./files";
 import { guide, GUIDE, INSTRUCTIONS } from "./guide";
 import { FOCUS, promptDescription, PROMPTS, promptText } from "./prompts";
 import { Computer, registrar, type Kit } from "./tool";
+import { catalogTools } from "./tools/catalog";
 import { fileTools } from "./tools/files";
 import { instrumentTools } from "./tools/instruments";
 import { listenTools } from "./tools/listen";
@@ -58,7 +59,7 @@ export const createServer = (version: string): Effect.Effect<McpServer, never, S
     tool: registrar(server, session),
   };
   // The order agents see them in.
-  for (const add of [listenTools, readTools, playTools, patternTools, instrumentTools, soundTools, padTools, settingsTools, fileTools, undoTools]) add(kit);
+  for (const add of [listenTools, readTools, catalogTools, playTools, patternTools, instrumentTools, soundTools, padTools, settingsTools, fileTools, undoTools]) add(kit);
 
   server.registerResource("guide", GUIDE.uri, {
     title: GUIDE.title,
