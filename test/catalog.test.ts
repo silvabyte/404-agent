@@ -113,7 +113,7 @@ test("only what's there: no DOOM OS on stock firmware, and no card is no reason 
 
 test("a big card: likely folders first, and the rest only when asked or needed", () => onClock(async (clock) => {
   // Every folder takes a second to list, as a full one does on the real link.
-  const folders = Array.from({ length: 300 }, (_, i) => ({ name: i === 250 ? "Linn-LM-1" : `Nobody-X${i}`, isDir: true }));
+  const folders = Array.from({ length: 300 }, (_, i) => ({ name: i === 250 ? "Linn-LM-1" : i % 5 ? `Nobody-X${i}` : `Nobody-Mode-X${i}`, isDir: true }));
   const client = { listDir: (path: string) => Effect.promise(() => new Promise<void>((done) => { clock.in(1000, done); })).pipe(Effect.as(
     path === "SD:IMPORT" ? folders : [{ name: "Kick.wav", isDir: false }])) };
   const search = (query: string, everywhere = false) => clock.until(run(searchCard(client, "SD:IMPORT", readRequest(query), { limit: 6, budgetMs: 40_000, everywhere })));
@@ -121,11 +121,11 @@ test("a big card: likely folders first, and the rest only when asked or needed",
   const likely = await search("80s new wave kick");
   expect(likely.folders).toMatchObject([{ folder: "SD:IMPORT/Linn-LM-1", sounds: { kick: "Kick.wav" } }]);
   expect(clock.now() - start).toBeLessThan(5_000);
-  // Nothing fits by name: it doesn't go through the whole card to say so.
+  // Nothing fits: it doesn't go through the whole card to say so, not even with many folders that have one of the words.
   const none = clock.now(), hopeless = await search("depeche mode");
   expect(hopeless.folders).toEqual([]);
   expect(hopeless.left).toBeGreaterThan(0);
-  expect(clock.now() - none).toBeLessThan(15_000);
+  expect(clock.now() - none).toBeLessThan(8_000);
   // Everywhere, it goes on for as long as an agent will wait.
   const all = await search("80s new wave kick", true);
   expect(all.folders).toEqual(likely.folders);

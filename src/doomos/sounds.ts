@@ -46,7 +46,7 @@ export const SOUNDS: Sound[] = [
 
   s("WAVE", "wave bass", "bass", "resonant rubbery 80s new-wave synth-pop electro italo", { shape: "resonant", amount: 40, sweep: 70, sweepDecay: 170, octave: 2, tone: 3500, attack: 1, decay: 420 }),
   s("WAVE", "wave lead", "lead", "sharp sync 80s new-wave synth-pop italo", { shape: "sync", amount: 55, sweep: 45, sweepDecay: 420, octave: 4, tone: 9000, attack: 4, decay: 900 }),
-  s("WAVE", "wave pad", "pad", "soft wide slow ambient new-wave dream-pop 80s", { shape: "saw", amount: 38, sweep: 25, sweepDecay: 1600, octave: 3, tone: 2600, attack: 220, decay: 2400 }),
+  s("WAVE", "wave pad", "pad", "soft wide slow ambient new-wave dream-pop 80s", { shape: "saw", amount: 38, sweep: 25, sweepDecay: 1600, octave: 3, tone: 2600, attack: 220, decay: 2400, gain: 11 }),
   s("WAVE", "wave brass", "brass", "bold 80s synth-pop funk", { shape: "saw", amount: 45, sweep: 65, sweepDecay: 380, octave: 3, tone: 6500, attack: 18, decay: 800 }),
   s("WAVE", "wave grit", "bass", "distorted harsh industrial techno electro", { shape: "grit", amount: 75, sweep: 50, sweepDecay: 240, octave: 2, tone: 5000, attack: 1, decay: 450 }),
 
@@ -60,13 +60,13 @@ export const SOUNDS: Sound[] = [
   s("PERC", "conga", "conga", "warm hand latin house disco afrobeat", { shape: "sine", tune: 210, ratio: 7, bend: 5, decay: 210, noise: 10, noiseDecay: 14, noiseTone: 2200 }),
   s("PERC", "bongo", "bongo", "short high hand latin house boom-bap", { shape: "sine", tune: 420, ratio: 7, bend: 4, decay: 110, noise: 12, noiseDecay: 10, noiseTone: 3000 }),
   s("PERC", "tambourine", "tambourine", "bright jingle disco pop soul motown", { shape: "square", tune: 3600, ratio: 9, bend: 0, decay: 70, noise: 100, noiseDecay: 150, noiseTone: 8500 }),
-  s("PERC", "syn drum", "tom", "zap pew 80s disco new-wave synth-pop electro", { shape: "triangle", tune: 330, ratio: 12, bend: 24, decay: 320, noise: 12, noiseDecay: 60, noiseTone: 2500 }),
+  s("PERC", "syn drum", "tom", "zap pew 80s disco new-wave synth-pop electro", { shape: "triangle", tune: 330, ratio: 12, bend: 24, decay: 320, noise: 12, noiseDecay: 60, noiseTone: 2500, gain: 5 }),
 
   s("SYNT", "poly keys", "keys", "warm analog 80s new-wave synth-pop house", { shape: "pulse", octave: 3, width: 40, cutoff: 1500, resonance: 25, envelope: 24, attack: 3, decay: 900 }),
   s("SYNT", "synth bass", "bass", "analog punchy 80s new-wave synth-pop house electro post-punk", { shape: "saw", octave: 2, width: 0, cutoff: 260, resonance: 45, envelope: 38, attack: 1, decay: 420 }),
   s("SYNT", "acid bass", "bass", "squelchy resonant acid house techno", { shape: "saw", octave: 2, width: 0, cutoff: 180, resonance: 105, envelope: 48, attack: 1, decay: 300 }),
   s("SYNT", "saw lead", "lead", "bright wide trance techno pop new-wave", { shape: "two-saws", octave: 4, width: 35, cutoff: 5200, resonance: 20, envelope: 12, attack: 4, decay: 900 }),
-  s("SYNT", "warm pad", "pad", "slow wide soft analog ambient new-wave dream-pop house", { shape: "two-saws", octave: 3, width: 28, cutoff: 900, resonance: 15, envelope: 10, attack: 260, decay: 2600 }),
+  s("SYNT", "warm pad", "pad", "slow wide soft analog ambient new-wave dream-pop house", { shape: "two-saws", octave: 3, width: 28, cutoff: 900, resonance: 15, envelope: 10, attack: 260, decay: 2600, gain: 12 }),
   s("SYNT", "synth brass", "brass", "analog bold 80s synth-pop new-wave funk", { shape: "two-saws", octave: 3, width: 18, cutoff: 700, resonance: 20, envelope: 32, attack: 24, decay: 1000 }),
   s("SYNT", "synth pluck", "pluck", "short bright house trance synth-pop", { shape: "square", octave: 3, width: 0, cutoff: 700, resonance: 40, envelope: 40, attack: 1, decay: 220 }),
 
@@ -78,7 +78,7 @@ export const SOUNDS: Sound[] = [
   s("CP08", "808 clap", "clap", "roomy 808 hip-hop electro trap rnb", { model: "808", tone: 1500, spread: 10, roomTime: 25, snap: 105, room: 75, decay: 420 }),
   s("CP08", "909 clap", "clap", "bright 909 house techno disco", { model: "909", tone: 1800, spread: 11, roomTime: 30, snap: 110, room: 70, decay: 360 }),
   s("TM08", "808 tom", "tom", "round 808 electro hip-hop", { tune: "G2", decay: 220, strike: 70, click: 15, noise: 45, noiseDecay: 130, noiseTone: 700 }),
-  s("TM08", "808 conga", "conga", "round 808 electro latin house", { tune: "D4", decay: 150, strike: 40, click: 10, noise: 0, noiseDecay: 20, noiseTone: 700 }),
+  s("TM08", "808 conga", "conga", "round 808 electro latin house", { tune: "D4", decay: 150, strike: 40, click: 10, noise: 0, noiseDecay: 20, noiseTone: 700, gain: 4 }),
   s("TM09", "909 low tom", "tom", "punchy 909 house techno", { drum: "low", tune: "G3", decay: 420, bend: 9, noise: 25 }),
   s("TM09", "909 mid tom", "tom", "punchy 909 house techno", { drum: "mid", tune: "C3", decay: 360, bend: 9, noise: 25 }),
   s("TM09", "909 high tom", "tom", "punchy 909 house techno", { drum: "high", tune: "F3", decay: 300, bend: 9, noise: 25 }),

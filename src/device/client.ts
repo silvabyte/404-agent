@@ -13,7 +13,7 @@ import {
   setParam, setProjectName, STATUS_POLL, truncatePad, type DeviceStatus,
 } from "../protocol/control";
 import { CHUNK, OpenFlags, parseDirEntry, parseReply, parseStat, req, WRITE_BATCH, type DirEntry, type Reply, type Stat } from "../protocol/fileapi";
-import { encodeBlock, IMPORT_BLOCK_LEN, parseBlock, sampleBytes, type PadBlock, type SetParam } from "../formats/padblock";
+import { encodeBlock, IMPORT_BLOCK_LEN, isEmpty, parseBlock, sampleBytes, type PadBlock, type SetParam } from "../formats/padblock";
 import { savedSettings } from "../formats/padconf";
 import { projectDir } from "../formats/pads";
 import { isBareSettingsReply, newProject, parseSettingsReply, type ProjectSettings } from "../formats/project";
@@ -548,9 +548,15 @@ export class Sp404Client {
     return yield* parse(() => savedSettings(bytes, project1));
   });
 
-  deletePadSample(pad: number): Effect.Effect<void, DeviceError> {
-    return Effect.asVoid(this.edit(`delete pad ${pad}`, this.control(`delete pad ${pad}`, deletePad(pad), this.replyTo(0x11))));
-  }
+  /** The unit answers first and deletes after that. With many in a row it gets behind, so wait until the pad is empty. */
+  deletePadSample = Effect.fnUntraced(function* (this: Sp404Client, pad: number): Effect.fn.Return<void, DeviceError> {
+    yield* this.edit(`delete pad ${pad}`, this.control(`delete pad ${pad}`, deletePad(pad), this.replyTo(0x11)));
+    const deadline = Date.now() + this.opts.timeoutMs;
+    while (!isEmpty(yield* this.readPad(pad))) {
+      if (Date.now() >= deadline) return yield* fail(`the unit didn't delete pad ${pad}`);
+      yield* Effect.sleep(50);
+    }
+  });
 
   /** Truncate / normalize / emphasis: destructive edits the unit does to the sample itself. */
   padOperation(op: "truncate" | "normalize" | "emphasis", pad: number): Effect.Effect<void, DeviceError> {

@@ -107,8 +107,8 @@ export function searchDoom(w: Wanted, limit: number): DoomFound {
 const AUDIO = /\.(wav|wave|aif|aiff|flac|mp3|ogg|m4a|aac|opus)$/i;
 /** Seen this many that fit, more of the same won't be better. */
 const PLENTY = 60;
-/** How long to go on looking in folders whose names promise nothing, when nothing was found in them. */
-const BLIND_MS = 8_000;
+/** How long to go on while nothing was found. The likeliest folders come first, so what's left is less and less likely. */
+const NOTHING_MS = 4_000;
 /** What a beat needs. */
 const BASICS = ["kick", "snare", "hat", "clap"];
 /** Whether it's for drums as a whole. Then a full set is worth a point, which only shows once a folder is listed. */
@@ -140,13 +140,12 @@ export const searchCard = Effect.fnUntraced(function* (client: Pick<Sp404Client,
   /** The best folder of each machine. Asked for a machine or a name, all of them. */
   const found = new Map<string, CardFolder & { score: number; named: number }>();
   const all = w.machines.length + w.words.length > 0;
-  /** Whether a folder that fits by its own name was found, and since when only the others were left without any find. */
-  let named = false, searched = 0, blind: number | null = null;
+  const started = Date.now();
+  /** Whether a folder that fits by its own name was found. */
+  let named = false, searched = 0;
   const enough = (next: number) => {
     if (o.everywhere) return false;
-    if (next > 0 || found.size) blind = null;
-    else if (Date.now() - (blind ??= Date.now()) >= BLIND_MS) return true;
-    if (!found.size) return false;
+    if (!found.size) return Date.now() - started >= NOTHING_MS;
     const scores = [...found.values()].sort(byScore).map((f) => f.score);
     // No other folder has any of it in its name.
     if (named && next === 0) return true;
