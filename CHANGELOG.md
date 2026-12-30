@@ -9,6 +9,8 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+- `find_sounds` says sooner that it found nothing: about 5 seconds, not 15. Folders with only one of the words in their name no longer keep it looking.
+
 ## 0.7.2 (2026-12-30)
 
 - Loading a whole kit into another project no longer switches projects twice per pad, so it takes seconds and not over a minute.
