@@ -42,3 +42,16 @@ test("a late write to a closed port can't land in another file", async () => {
   closeSync(fd);
   expect(readFileSync(other).length).toBe(0);
 });
+
+test("a closed port is closed once: files opened after it stay open", async () => {
+  // Closing a number twice shuts whatever file got it in between, or ends the program with EBADF.
+  for (let i = 0; i < 10; i++) {
+    const { port } = listen(pipe());
+    if (i % 2) await pause(5);
+    await port.close();
+    await port.close();
+    const files = Array.from({ length: 8 }, (_, j) => openSync(join(dir, `after-${i}-${j}`), "w"));
+    await pause(20);
+    for (const fd of files) { writeFileSync(fd, "still open"); closeSync(fd); }
+  }
+});
