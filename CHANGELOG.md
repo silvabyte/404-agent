@@ -9,11 +9,22 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.7.2 (2026-12-30)
+
 - Loading a whole kit into another project no longer switches projects twice per pad, so it takes seconds and not over a minute.
 - `find_sounds` understands more styles, and a word it doesn't know no longer empties the answer. It says which words those were. "FM bass" finds the FM synth.
 - Fixed: `project`, `set_project` and `undo` failed for a project that wasn't open on the unit.
 - Fixed: on DOOM OS, `preview_pad` played the pad selected before.
 - Fixed: with several computers linked, the offline message could name one that never had the 404.
+
+<details><summary>Commits</summary>
+
+### Changes
+- Fix what a night on a real unit turned up ([3fa1b2d](https://github.com/silvabyte/404-agent/commit/3fa1b2d00d41881a0e1afb3e3009cdc6778ae92e))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.7.1...v0.7.2
 
 ## 0.7.1 (2026-12-30)
 
