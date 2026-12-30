@@ -11,6 +11,9 @@ import { cloneBlock, describeBlock, diffBlocks, encodeBlock, isEmpty, parseBlock
 import { diffSettings, planSettings, type ProjectSettings } from "../formats/project";
 import { padLabel } from "../formats/pads";
 import { GLOBAL_TARGET } from "../protocol/control";
+import { decodeBinding, encodeBinding, type Binding } from "../formats/bindings";
+import { describeValues, instrumentOf } from "../doomos/instruments";
+import { changeInstruments, readInstruments } from "../doomos/unit";
 import { padKey, parseKey, smpPath, type ParsedKey } from "./keys";
 import type { UnitIO } from "./history";
 
@@ -49,9 +52,16 @@ export function settingsDoc(s: ProjectSettings): Uint8Array {
   return text(s);
 }
 
+/** A pad's instrument: readable settings for diffs, plus the raw record for exact restores. */
+export function instrumentDoc(i: Binding): Uint8Array {
+  return text({ pad: padLabel(i.pad), instrument: instrumentOf(i.type).name, settings: describeValues(i.type, i.settings), raw: Buffer.from(encodeBinding(i)).toString("hex") });
+}
+const instrumentFromDoc = (b: Uint8Array): Binding => decodeBinding(new Uint8Array(Buffer.from(json(b).raw, "hex")))!;
+
 type Change = { key: string; data: Uint8Array | null };
 type FileChange = Change & { k: Extract<ParsedKey, { kind: "file" }> };
-type PadChange = Change & { k: Extract<ParsedKey, { kind: "pad" }> };
+type OnPad = { project: number; pad: number };
+type PadChange = Change & { k: OnPad };
 
 export class UnitStore implements UnitIO {
   constructor(private host: UnitHost) {}
@@ -70,6 +80,10 @@ export class UnitStore implements UnitIO {
           const b = yield* client.inProject(k.project, client.readPad(k.pad));
           return padDoc(b, isEmpty(b) ? null : yield* smpChannels(client, smpPath(k.project, k.pad)));
         }
+        case "instrument": {
+          const i = (yield* readInstruments(client, k.project)).instruments.find((x) => x.pad === k.pad);
+          return i ? instrumentDoc(i) : null;
+        }
         case "project":
           return settingsDoc(yield* client.projectSettings(k.project));
       }
@@ -80,12 +94,18 @@ export class UnitStore implements UnitIO {
     return Effect.gen({ self: this }, function* () {
       const parsed = yield* attempt(() => changes.map((c) => ({ ...c, k: parseKey(c.key) })));
       const of = <K extends ParsedKey["kind"]>(kind: K) => parsed.filter((c): c is Change & { k: Extract<ParsedKey, { kind: K }> } => c.k.kind === kind);
-      const files = of("file"), pads = of("pad"), projects = of("project"), fx = of("fx");
+      const onPads = (kind: "pad" | "instrument") => parsed.filter((c) => c.k.kind === kind) as PadChange[];
+      const files = of("file"), pads = onPads("pad"), instruments = onPads("instrument"), projects = of("project"), fx = of("fx");
       if (files.length) yield* this.writeFiles(files, new Set(pads.map((p) => p.key)));
       // Pads grouped by project: pad commands act on the current project.
       const warnings: string[] = [];
       for (const project of new Set(pads.map((p) => p.k.project))) warnings.push(...(yield* this.writePads(project, pads.filter((p) => p.k.project === project), files)));
       for (const p of projects) if (p.data) yield* this.writeSettings(p.k.project, p.data);
+      // Last: an instrument only links to a pad that has its sample and name.
+      for (const project of new Set(instruments.map((i) => i.k.project))) {
+        const wanted = new Map(instruments.filter((i) => i.k.project === project).map((i) => [i.k.pad, i.data ? instrumentFromDoc(i.data) : null]));
+        yield* changeInstruments(yield* this.host.client, project, wanted);
+      }
       for (const f of fx) warnings.push(...(yield* this.writeFx(f.k.target, f.data)));
       return warnings;
     });

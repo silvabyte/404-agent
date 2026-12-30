@@ -21,6 +21,16 @@ export interface Note {
   pitch: number;
 }
 
+/**
+ * The pitch byte. Notes with the mono bit share the pad's one voice, so each cuts off the one before it. Without it they
+ * ring together, as in a chord. A plain note (0) is a voice of its own, so a pad with pitched notes has none.
+ */
+const PITCH_CENTRE = 13, PITCH_MONO = 0x80;
+export const PITCH_RANGE = 12;
+export const pitchByte = (semitones: number, mono: boolean) => (PITCH_CENTRE + semitones) | (mono ? PITCH_MONO : 0);
+/** Semitones from the pad's own pitch, or null for a plain note. */
+export const semitonesOf = (pitch: number): number | null => ((pitch & 0x7f) === 0 ? null : (pitch & 0x7f) - PITCH_CENTRE);
+
 export interface Pattern {
   /** All event records (everything before the end record), raw. */
   records: Uint8Array[];

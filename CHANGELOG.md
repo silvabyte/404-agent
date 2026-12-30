@@ -9,6 +9,12 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+- DOOM OS instruments load from chat: "put the FM synth on B1". All 20 of them, by name, with any settings changed, or as whole kits. They play live and can be edited in DOOM OS. `copyFrom` copies a bank from another project, instruments and all.
+- `find_sounds` picks sounds for a style, machine or part ("80s new wave", "909 kick") across DOOM OS, the SD card and your pads.
+- Patterns can have pitches, so the agent can write basslines, melodies and chords.
+- `hear_unit` records the 404 over USB and measures level and notes.
+- Fixed: a sample loaded into another project could be lost without an error, if that project was still opening.
+
 ## 0.6.0 (2026-12-30)
 
 ### Changes

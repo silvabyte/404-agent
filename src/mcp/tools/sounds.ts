@@ -6,11 +6,15 @@ import { analyzeSample, detectOnsets, equalChops, transientChops } from "../../a
 import { encodeWav, frames as pcmFrames } from "../../audio/pcm";
 import type { SynthSpec } from "../../audio/synth";
 import { attempt, problem } from "../../errors";
-import type { PadEdit } from "../../formats/padblock";
-import { padLabel } from "../../formats/pads";
+import type { Values } from "../../doomos/instruments";
+import { kitNamed, KITS } from "../../doomos/sounds";
+import type { Binding } from "../../formats/bindings";
+import { blockName, type PadBlock, type PadEdit } from "../../formats/padblock";
+import { BANKS, padLabel } from "../../formats/pads";
 import type { SampleLoad } from "../../live/session";
 import { AUDIO_EXT, describePcm, onCard, safeName, sourceAudio } from "../audio";
-import { CHANGES, padIndex, PadLabel, PadSettings, Project, READS, Synth } from "../schemas";
+import { instrumentLoad, notLinked } from "../instruments";
+import { CHANGES, InstrumentSettings, padIndex, PadLabel, PadSettings, Project, READS, Synth } from "../schemas";
 import { fail, ok, report, type Kit } from "../tool";
 
 // Settings that make sense for every pad in a kit: not a name, and not points in frames (files differ in length).
@@ -66,26 +70,44 @@ export function soundTools(kit: Kit) {
   tool("load_kit", {
     title: "Put several sounds on pads",
     description:
-      "Load several sounds onto pads as one change (one undo puts them all back): a list of pads, or every audio file in a folder (sorted by name) onto pads from startPad on. Files and folders can be on the computer or on the unit's SD card (SD:IMPORT/...; find_files finds them). Fine-tune pads afterwards with set_pad.",
+      "Load several sounds onto pads as one change (one undo puts them all back). Give one of: pads (each a DOOM OS instrument, an audio file or a synth spec, in any mix), a DOOM OS kit by name, a folder of audio files (sorted by name), or a bank to copy from another project, instruments and all. The last three go onto pads from startPad on. " +
+      "Files and folders can be on the computer or on the unit's SD card (SD:IMPORT/...). find_sounds finds instruments, kits and samples. Fine-tune pads afterwards with set_pad and set_instrument.",
     inputSchema: z.object({
       project: Project,
       pads: z.array(z.object({
         pad: PadLabel,
+        instrument: z.string().max(64).optional().describe("DOOM OS instrument or sound, like FM, wave bass or 808 kick"),
+        instrumentSettings: InstrumentSettings.optional(),
         file: z.string().optional(),
         synth: Synth.optional(),
         name: z.string().max(23).optional(),
         bpm: z.number().min(40).max(200).optional(),
       })).max(160).optional(),
       folder: z.string().optional().describe("Or: a folder of audio files, local or on the card (SD:...)"),
-      startPad: PadLabel.optional().describe("With folder: the first pad, default A1"),
+      kit: z.string().max(64).optional().describe(`Or: a DOOM OS kit made of instruments: ${KITS.map((k) => k.name).join(", ")}`),
+      copyFrom: z.object({ project: z.number().int().min(1).max(16), bank: z.enum(BANKS.split("") as [string, ...string[]]) }).optional().describe("Or: a bank to copy, like a kit the person loaded in DOOM OS"),
+      startPad: PadLabel.optional().describe("With folder, kit or copyFrom: the first pad, default A1"),
       settings: KitSettings.optional().describe("Settings for every pad"),
     }),
     annotations: CHANGES,
   }, function* (a, ctx) {
     const proj = yield* kit.project(a.project);
-    type Item = { pad: string; file?: string; synth?: SynthSpec; name?: string; bpm?: number };
+    type Item = { pad: string; instrument?: string; instrumentSettings?: Values; copy?: { project: number; pad: number; block: PadBlock; on?: Binding }; file?: string; synth?: SynthSpec; name?: string; bpm?: number };
     let list: Item[];
     if (a.pads?.length) list = a.pads as Item[];
+    else if (a.kit) {
+      const found = kitNamed(a.kit), first = yield* padIndex(a.startPad ?? "A1");
+      if (!found) return fail(`no kit called "${a.kit}". There's ${KITS.map((k) => k.name).join(", ")}. A kit the person loaded in DOOM OS can be copied with copyFrom`);
+      if (first + found.sounds.length > 160) return fail(`${found.sounds.length} sounds from ${padLabel(first)} would run past J16`);
+      list = found.sounds.map((instrument, i) => ({ pad: padLabel(first + i), instrument }));
+    } else if (a.copyFrom) {
+      const { project, bank } = a.copyFrom, from = BANKS.indexOf(bank) * 16, first = yield* padIndex(a.startPad ?? "A1");
+      if (first % 16) return fail("startPad has to be a bank's first pad with copyFrom, like B1");
+      const pads = Array.from({ length: 16 }, (_, i) => from + i);
+      const blocks = yield* session.padBlocks(project, pads), on = yield* session.instrumentsOn(project, pads);
+      if (!blocks.size) return fail(`bank ${bank} of project ${project} is empty`);
+      list = [...blocks].map(([pad, block]) => ({ pad: padLabel(first + pad - from), name: blockName(block), copy: { project, pad, block, on: on.get(pad) } }));
+    }
     else if (a.folder) {
       const card = onCard(a.folder), folder = card ? a.folder.replace(/\/+$/, "") : yield* computer.files.read(a.folder);
       const client = card ? yield* session.requireClient() : null;
@@ -96,7 +118,7 @@ export function soundTools(kit: Kit) {
       const first = yield* padIndex(a.startPad ?? "A1");
       if (first + found.length > 160) return fail(`${found.length} files from ${padLabel(first)} would run past J16. Pick some with pads`);
       list = found.map((f, i) => ({ pad: padLabel(first + i), file: `${folder}/${f}` }));
-    } else return fail("give pads or folder");
+    } else return fail("give pads, kit, folder or copyFrom");
     // Check pads before decoding any audio.
     const seen = new Set<number>();
     for (const it of list) {
@@ -108,13 +130,23 @@ export function soundTools(kit: Kit) {
     for (const it of list) {
       // Reading from the card takes a second or two for each.
       yield* report(ctx, items.length, list.length, `reading ${it.file ? basename(it.file) : it.pad}`);
+      if (it.instrument) {
+        items.push(yield* instrumentLoad({ pad: yield* padIndex(it.pad), instrument: it.instrument, settings: it.instrumentSettings, name: it.name, edit: a.settings as PadEdit | undefined }));
+        continue;
+      }
+      if (it.copy) {
+        const { project, pad, block, on } = it.copy;
+        items.push({ pad: yield* padIndex(it.pad), pcm: yield* audio.read(project, padLabel(pad)), name: it.name!, like: block, edit: a.settings as PadEdit | undefined, source: `${padLabel(pad)} of project ${project}`, ...(on ? { instrument: { type: on.type, settings: on.settings } } : {}) });
+        continue;
+      }
       const { pcm, source } = yield* sourceAudio(kit, it);
       if (pcmFrames(pcm) < 480) return yield* problem(`${it.pad.toUpperCase()}: that sound is under 10 ms; the unit rejects very short samples`);
       const name = it.name ?? (it.file ? basename(it.file).replace(/\.[^.]+$/, "") : "SYNTH");
       items.push({ pad: yield* padIndex(it.pad), pcm, name: name.slice(0, 23), bpm: it.bpm, edit: a.settings as PadEdit | undefined, source });
     }
     const r = yield* session.loadSamples(proj, items);
-    return ok({ project: proj, loaded: r.pads.map((p) => ({ pad: p.pad, name: (p.settings as { name?: string }).name, seconds: p.seconds })), ...changed(r.change) });
+    const missed = r.pads.filter((p) => p.linked === false).map((p) => p.pad);
+    return ok({ project: proj, loaded: r.pads.map((p) => ({ pad: p.pad, name: (p.settings as { name?: string }).name, seconds: p.seconds, ...(p.linked === undefined ? {} : { linked: p.linked }) })), ...(missed.length ? { problem: notLinked(missed) } : {}), ...changed(r.change) });
   });
 
   tool("export_sample", {

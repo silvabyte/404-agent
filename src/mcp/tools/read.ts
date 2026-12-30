@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { padLabel } from "../../formats/pads";
 import { info, notes } from "../../formats/pattern";
+import { instrumentOf } from "../../doomos/instruments";
 import { findFiles } from "../../device/search";
 import { loadProject } from "../../live/device";
 import { describePattern, readPattern } from "../playing";
@@ -13,20 +14,21 @@ export function readTools(kit: Kit) {
 
   tool("project", {
     title: "Project overview",
-    description: "A project's name, settings, named pads, pattern slots, and any DOOM OS data. Use read_pad for one pad's settings.",
+    description: "A project's name, settings, named pads and the DOOM OS instruments on them, and pattern slots. Use read_pad for one pad's settings.",
     inputSchema: z.object({ project: Project }),
     annotations: READS,
   }, function* ({ project }) {
     yield* session.ensure();
     const proj = yield* kit.project(project);
     const p = yield* loadProject(yield* session.requireClient(), proj, 160);
+    const on = yield* session.instrumentsOn(proj);
     return ok({
       project: p.project,
       name: p.settings.name,
       tempo: p.settings.tempo,
       tempoNow: yield* session.view.tempoNow(proj),
       settings: p.settings,
-      pads: p.padNames.map((name, i) => ({ pad: padLabel(i), name })).filter((x) => x.name),
+      pads: p.padNames.map((name, i) => ({ pad: padLabel(i), name, ...(on.has(i) ? { instrument: instrumentOf(on.get(i)!.type).name } : {}) })).filter((x) => x.name),
       patterns: p.patterns.map((x) => ({ slot: padLabel(x.slot), ...(x.pattern ? { bars: info(x.pattern).bars, notes: notes(x.pattern).length } : { unreadable: true }) })),
       nonStockData: p.nonStock,
     });

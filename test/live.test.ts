@@ -15,10 +15,10 @@ const changes = async (a: Agent) => (await a.call("events", { since: 0, types: [
 
 /** How each tool that looks at the unit is asked. The last one stands for playing and scoring, which use the tempo and names. */
 const LOOKS: Array<[string, Record<string, unknown>]> = [["project", {}], ["project", { project: 2 }], ["read_pattern", { slot: "A1" }], ["read_pad", { pad: "A2" }], ["read_pad", { pad: "B1", project: 2 }],
-  ["analyze_sample", { pad: "A3" }], ["export_sample", { pad: "A3" }], ["list_files", { path: "ROLAND/SP-404MKII/PROJECT_01/SMPL" }], ["find_files", { path: "ROLAND/SP-404MKII", query: "bank1" }],
+  ["analyze_sample", { pad: "A3" }], ["export_sample", { pad: "A3" }], ["list_files", { path: "ROLAND/SP-404MKII/PROJECT_01/SMPL" }], ["find_files", { path: "ROLAND/SP-404MKII", query: "bank1" }], ["find_sounds", { query: "snare", sources: ["pads"] }],
   ["read_file", { path: "ROLAND/SP-404MKII/PROJECT_01/PTN/PTN00001.BIN" }], ["save_pattern", { grid: "A1 |x... x... x... x...|\nA2 |.... x... .... x...|", name: "p" }], ["play_pattern", { slot: "A1", loops: 1 }]];
 /** Tools that only look, and whose answer isn't the state of the unit (or is tested below). */
-const OTHERS = ["events", "analyze_playing", "capture_playing", "compare_playing", "list_effects", "make_sound", "snapshot", "history", "changes"];
+const OTHERS = ["events", "analyze_playing", "capture_playing", "compare_playing", "list_effects", "make_sound", "list_instruments", "snapshot", "history", "changes"];
 
 /** Everything an agent can see of the unit, less what's about the session itself. */
 async function look(a: Agent) {
@@ -51,7 +51,7 @@ test("a session that's been on for hours says the same as one that just connecte
     ["a pad's name", () => setName(unit.padBlock(1), "RENAMED")],
     ["DOOM OS data", () => unit.putFile("dev:ROLAND/SP-404MKII/PROJECT_01/DOOMOS/BINDINGS.DAT", new Uint8Array(8))],
     ["a file of another project", () => { unit.files.set("dev:ROLAND/SP-404MKII/PROJECT_02/PADCONF.BIN", unit.files.get("dev:ROLAND/SP-404MKII/PROJECT_01/PADCONF.BIN")!.slice()); }],
-    ["the project", () => { unit.status = { ...unit.status, project: 1, bank: 1 }; }],
+    ["the project", () => unit.openProject(1, 1)],
   ];
   let agent = old;
   for (const [what, change] of byHand) {

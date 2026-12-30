@@ -11,6 +11,8 @@ export function fileKey(toolPath: string): string {
 }
 
 export const padKey = (project1: number, pad: number) => `pads/${pp(project1)}/${padLabel(pad)}.json`;
+/** The DOOM OS instrument on a pad. */
+export const instrumentKey = (project1: number, pad: number) => `instruments/${pp(project1)}/${padLabel(pad)}.json`;
 export const projectKey = (project1: number) => `projects/${pp(project1)}.json`;
 export const fxKey = (target: string) => `fx/${target}.json`;
 
@@ -18,7 +20,7 @@ export const smpPath = (project1: number, pad: number) => `${projectDir(project1
 
 export type ParsedKey =
   | { kind: "file"; path: string; project: number | null; smpPad: number | null }
-  | { kind: "pad"; project: number; pad: number }
+  | { kind: "pad" | "instrument"; project: number; pad: number }
   | { kind: "project"; project: number }
   | { kind: "fx"; target: string };
 
@@ -30,7 +32,7 @@ export function parseKey(key: string): ParsedKey {
     const sm = pm && /^SMPL\/BANK(\d{1,2})-(\d{2})\.SMP$/i.exec(pm[2]!);
     return { kind: "file", path, project: pm ? Number(pm[1]) : null, smpPad: sm ? (Number(sm[1]) - 1) * 16 + Number(sm[2]) - 1 : null };
   }
-  if ((m = /^pads\/PROJECT_(\d{2})\/([A-J]\d{1,2})\.json$/.exec(key))) return { kind: "pad", project: Number(m[1]), pad: parsePadLabel(m[2]!) };
+  if ((m = /^(pad|instrument)s\/PROJECT_(\d{2})\/([A-J]\d{1,2})\.json$/.exec(key))) return { kind: m[1] as "pad" | "instrument", project: Number(m[2]), pad: parsePadLabel(m[3]!) };
   if ((m = /^projects\/PROJECT_(\d{2})\.json$/.exec(key))) return { kind: "project", project: Number(m[1]) };
   if ((m = /^fx\/([\w-]+)\.json$/.exec(key))) return { kind: "fx", target: m[1]! };
   throw new Error(`unknown history key ${key}`);
