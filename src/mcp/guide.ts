@@ -15,6 +15,7 @@ export const DOOMOS_SHORTCUTS = [
 const DOOMOS_INSTRUMENTS = `
 ### DOOM OS instruments
 DOOM OS has 20 instruments: FM, Wave (phase distortion), Poly, Bass, Mallet, Kick, Snare, Hats, Clap, Perc, and 808 and 909 drums. They're played live on a pad, not sampled, and you can load and change them from here.
+- find_sounds finds them by style or by part, along with SD card samples and the pads already loaded in every project.
 - load_instrument puts one on a pad by name ("fm", "wave synth", "808 kick", or a sound like "acid bass"), with any settings changed. set_instrument changes settings later. list_instruments explains each setting.
 - load_kit loads whole kits of them (808, 909, new wave, boom bap, house, techno, trap, lo-fi) or mixes them with samples in one go.
 - Their pads play, sequence and take pad settings and effects like any other. The person can edit them in DOOM OS.
@@ -99,6 +100,7 @@ More, when you need it:
       B1 @C2  |x-x- .... ..x- ....|
       B1 @Eb2 |.... x-.. .... x---|
 
+- find_sounds picks sounds for an idea ("80s new wave", "FM bass"). It searches DOOM OS's instruments and kits, the SD card and the pads already loaded in every project.
 - Making a beat in a style: find_sounds for it, load_kit with a mix of what it finds (drums from the card or DOOM OS, a bass, a chord or lead sound) onto one empty bank, set_project with tempoHeard, then write_pattern in the style's feel, and offer to play it.
 - A small change: write_pattern with startFrom (usually the same slot) and only the rows that change. The other pads keep their exact timing and velocity.
 - A fill: startFrom with atBar, e.g. 4 for the last of four bars.

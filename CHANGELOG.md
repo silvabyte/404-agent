@@ -9,6 +9,9 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+- Fixed: `undo` could say that pads were changed on the unit, or that it didn't take effect, when all was well. The unit fills in a tempo of its own when a project is opened again.
+- The guide says that `find_sounds` searches DOOM OS, the SD card and the pads already loaded.
+
 ## 0.7.3 (2026-12-30)
 
 - `find_sounds` says sooner that it found nothing: about 5 seconds, not 15. Folders with only one of the words in their name no longer keep it looking.

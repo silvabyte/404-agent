@@ -56,6 +56,17 @@ export const PAD_ENUMS = {
   humanize: { id: 0x8c, word: 68, values: HUMANIZE },
 } as const;
 
+/**
+ * A tempo the unit works out for itself: 90 on a sample just loaded, the sample's own once the project is opened again.
+ * It can't be set, so it says nothing about whether a pad is as it was.
+ */
+const OWN_TEMPO_WORD = 27;
+export function settleTempo(b: PadBlock): PadBlock {
+  const out = cloneBlock(b);
+  if (!isEmpty(b)) setWord(out, OWN_TEMPO_WORD, word(b, PAD_PARAMS.bpm.word));
+  return out;
+}
+
 export const ID_FLAGS = 0x70;
 export const WORD_FLAGS = 10;
 export const FLAG_FIXED_VELOCITY = 1;

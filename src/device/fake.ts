@@ -12,7 +12,7 @@ import { buildChain } from "../formats/chain";
 import { noteToPad, padToNote, type MidiMapOptions } from "../midi/map";
 import { MidiParser, noteOff, noteOn } from "../midi/parse";
 import { buildPadconf } from "../formats/padconf";
-import { blockFromPadconf, blockName, blockToPadconf, emptyBlock, framesToBytes, ID_END, ID_LOOP_TOP, ID_START, IMPORT_BLOCK_LEN, newSampleBlock, rawName, sampleBytes, setName, setWord, wordForParam, word, type PadBlock } from "../formats/padblock";
+import { blockFromPadconf, blockName, blockToPadconf, emptyBlock, framesToBytes, ID_END, ID_LOOP_TOP, ID_START, IMPORT_BLOCK_LEN, newSampleBlock, rawName, sampleBytes, setName, settleTempo, setWord, wordForParam, word, type PadBlock } from "../formats/padblock";
 import { bindingsPath, buildBindings, parseBindings, type Bindings } from "../formats/bindings";
 import { decodeSettings, encodeSettings, encodeSettingsReply, newProject, ID_BANK_PROTECT, ID_BANK_TEMPO, ID_BANK_VOLUME, ID_TEMPO, ID_TEMPO_SELECT, SETTINGS_WORDS } from "../formats/project";
 import { projectDir } from "../formats/pads";
@@ -462,7 +462,7 @@ export class FakeSp404 {
       encodeSettings(newProject(project + 1), words).forEach((w, i) => (words[i] = w));
     }
     // A pad whose sample is gone is empty.
-    const pads = Array.from({ length: 160 }, (_, k) => (conf && this.files.has(this.smpKey(project, k)) ? blockFromPadconf(conf, k) : emptyBlock(k)));
+    const pads = Array.from({ length: 160 }, (_, k) => (conf && this.files.has(this.smpKey(project, k)) ? settleTempo(blockFromPadconf(conf, k)) : emptyBlock(k)));
     return { project, pads, words, name };
   }
 
