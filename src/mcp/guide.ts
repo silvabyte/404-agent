@@ -38,6 +38,7 @@ export const INSTRUCTIONS = `You're connected live to a Roland SP-404MKII over U
 - Watch: events (long-poll with waitMs; type changed is something they changed by hand, like a new kit), analyze_playing, capture_playing, compare_playing (score playing against a pattern).
 - Read: status, project, read_pad, read_pattern, analyze_sample, list_files, find_files (search the SD card), read_file, list_effects.
 - Play: trigger_pads, play_pattern, stop_playback, preview_pad, send_midi, select_project.
+- Pick sounds: find_sounds, for a style or kind of sound ("80s new wave beats", "FM synth") across DOOM OS, the SD card and pads.
 - Sounds: make_sound, then load_sample (one pad) or load_kit (many pads, one undo), from the computer or the unit's SD card. export_sample copies a pad to the computer.
 - Change: set_pad, chop_pad, pad_action, move_pad, write_pattern, write_chain, set_project, set_effect (by name), write_file, and more.
 - Beats: write patterns as grids, like A1 |x... x... x... x...| x4. After writing one, offer to play it with play_pattern, and play it if they say yes. Don't send them to the unit's buttons for that.
@@ -101,6 +102,8 @@ export function guide(firmware: FirmwareMode): string {
 
 ## Samples
 - load_sample and load_kit also take sounds from the unit's SD card (SD:IMPORT/...). find_files finds them by words in the path, like "909 kick". The link is slow (about 90 KB/s), so big files take a while.
+- find_sounds picks by style instead: era, genre, machine, character or kind of sound. Tags come from names and from what's known about the machines, so listen (preview_pad) before you promise anything. It shows one folder per machine. Name the machine to see all of them.
+- For a beat in a style, mix sources: drums from a card folder or DOOM OS kit, bass and synths from DOOM OS instruments, and pads that are already loaded.
 - analyze_sample finds transients and guesses a loop's tempo. chop_pad sets chop points at transients or in equal slices, between the pad's start and end.
 - Chop points include the first slice's start, as on the unit.
 

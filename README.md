@@ -210,6 +210,7 @@ Every tool your agent gets also runs from the shell, with the same undo:
 404-agent call set_effect '{"target":"bus1","effect":"Lo-fi","on":true}'
 404-agent call load_kit '{"folder":"/home/me/kits/dusty","startPad":"C1"}'
 404-agent call find_files '{"query":"909 kick"}'                       # on the unit's SD card
+404-agent call find_sounds '{"query":"80s new wave beats"}'            # by style: DOOM OS, SD card and pads
 404-agent call write_pattern '{"slot":"A1","grid":"A1 |x... x... x... x...| x4\nA2 |.... x... .... x...| x4"}'
 echo '{"seconds":8}' | 404-agent call analyze_playing -
 ```
@@ -228,6 +229,7 @@ bun scripts/catalogue.ts                 # after changing a tool: update the ser
 ```
 src/errors.ts   everything that can go wrong, as typed errors
 src/mcp/        MCP tools (one file per group in tools/), the sp404://guide resource, starter prompts, in-process client for `call`
+src/catalog/    what the sounds are: drum machines, DOOM OS instruments and kits, words for styles, and one search over all of them (find_sounds)
 src/server/     the hosted server: accounts, sign-in, relay, usage. Runs on Cloudflare or with `404-agent serve`
 src/link/       this computer's side: its account, the link to the server, the background service, agents that follow the 404
 src/live/       the live session: serial + MIDI link, events, playback, and what's on the unit (view.ts: ask it, don't keep a copy)

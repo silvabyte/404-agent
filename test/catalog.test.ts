@@ -1,0 +1,129 @@
+/** Finding sounds by style, over DOOM OS, the SD card and the pads. */
+import { afterAll, describe, expect, test } from "bun:test";
+import { Effect } from "effect";
+import { encodeWav } from "../src/audio/pcm";
+import { DOOM_INSTRUMENTS } from "../src/catalog/doomos";
+import { roleOf } from "../src/catalog/roles";
+import { searchCard, searchDoom } from "../src/catalog/search";
+import { readRequest } from "../src/catalog/tags";
+import type { FakeSp404 } from "../src/device/fake";
+import { closeAll, connect } from "./agent";
+import { onClock } from "./clock";
+import { run } from "./run";
+
+afterAll(closeAll);
+
+const wav = encodeWav({ rate: 48000, channels: 1, samples: new Int16Array(2400).fill(1000) });
+const MACHINES = "SD:IMPORT/drum_machines";
+
+/** A card like a real one: hundreds of machines, each spelling its sounds its own way. */
+function fillCard(unit: FakeSp404) {
+  for (let i = 0; i < 320; i++) unit.dirs.add(`sd:IMPORT/drum_machines/Nobody-X${i}`);
+  const machines: Record<string, string[]> = {
+    "Linn-LM-2": ["Kick Hard.wav", "Snare Hard.wav", "Cl Hat.wav", "Open Hat.wav", "Clap.wav"],
+    "Oberheim-DMX": ["01.wav", "Kick01.wav", "Snare01.wav", "Hat_C.wav", "Clap.wav", "._Clap.wav", "readme.txt"],
+    "EMU-SP1200": ["Kick1.wav", "Snare1.wav", "Clhh1.wav"],
+    "Roland-TR808": ["BD0000.WAV", "SD0000.WAV", "Cow.wav"],
+    "Seeburg-Rhythm-Prince": ["BassDrum1.wav", "CYM.wav"],
+    "Zoom-RT-123/Gated Set": ["Snr 1.wav"],
+    "Zoom-RT-123/Toms": ["01.wav"],
+  };
+  for (const [m, files] of Object.entries(machines)) for (const f of files) unit.putFile(`sd:IMPORT/drum_machines/${m}/${f}`, wav);
+}
+
+test("80s new wave beats: picks from the whole stack, ready to load", async () => {
+  const { call, session } = await connect({ firmware: "doomos" });
+  fillCard(session.fake!);
+  await call("load_sample", { pad: "C5", project: 2, synth: { seconds: 0.1, layers: [{ wave: "noise" }] }, name: "DMX SNARE" });
+
+  const r = await call("find_sounds", { query: "make me some 80s new-wave beats" });
+  const { doomos, card, pads } = r.data;
+  expect(card.map((c: any) => c.folder).slice(0, 2).sort()).toEqual([`${MACHINES}/Linn-LM-2`, `${MACHINES}/Oberheim-DMX`]);
+  expect(card.map((c: any) => c.folder)).not.toContain(`${MACHINES}/Seeburg-Rhythm-Prince`);
+  expect(doomos.kits.map((k: any) => k.kit)).toEqual(expect.arrayContaining(["707", "CR78"]));
+  expect(doomos.kits.map((k: any) => k.kit)).not.toContain("TRAP");
+  expect(doomos.instruments.map((i: any) => i.type)).toEqual(expect.arrayContaining(["BASS", "FMOP"]));
+  expect(pads).toContainEqual({ project: 2, pads: { C5: "DMX SNARE" } });
+  // Hundreds of folders on the card, and an answer an agent can afford.
+  expect(r.text.length).toBeLessThan(4000);
+
+  const dmx = card.find((c: any) => c.folder.endsWith("DMX"));
+  const loaded = await call("load_kit", { pads: ["kick", "snare", "closed hat", "clap"].map((s, i) => ({ pad: `B${i + 1}`, file: `${dmx.folder}/${dmx.sounds[s]}` })) });
+  expect(loaded.data.loaded.map((p: any) => p.name)).toEqual(["Kick01", "Snare01", "Hat_C", "Clap"]);
+});
+
+test("a kind of sound, or one machine's, wherever it is", async () => {
+  const { call, session } = await connect({ firmware: "doomos" });
+  fillCard(session.fake!);
+  await call("set_pad", { pad: "A2", settings: { name: "808 COWBELL" } });
+  await call("set_pad", { pad: "A3", settings: { name: "CHAT FM" } });
+  const find = async (query: string) => (await call("find_sounds", { query })).data;
+
+  const cowbell = await find("808 cowbell");
+  expect(cowbell.doomos.instruments.map((i: any) => i.type)).toEqual(["CB08"]);
+  expect(cowbell.doomos.kits).toMatchObject([{ kit: "808", pads: { cowbell: [15] } }]);
+  expect(cowbell.card).toMatchObject([{ folder: `${MACHINES}/Roland-TR808`, sounds: { cowbell: "Cow.wav" } }]);
+  expect(cowbell.pads).toEqual([{ project: 1, pads: { A2: "808 COWBELL" } }]);
+
+  const fm = await find("use the FM synth");
+  expect(fm.doomos.instruments.map((i: any) => i.type)).toEqual(["FMOP"]);
+  expect(fm.pads).toEqual([{ project: 1, pads: { A3: "CHAT FM" } }]);
+  expect((await find("wave synth")).doomos.instruments[0].type).toBe("WAVE");
+  expect((await find("gritty boom bap snare")).card[0]).toMatchObject({ folder: `${MACHINES}/EMU-SP1200`, sounds: { snare: "Snare1.wav" } });
+  // Known from the folder alone: a style in its name, and files that are only numbered.
+  expect((await find("gated snare")).card).toMatchObject([{ folder: `${MACHINES}/Zoom-RT-123/Gated Set` }]);
+  expect((await find("zoom toms")).card).toMatchObject([{ folder: `${MACHINES}/Zoom-RT-123/Toms`, sounds: { tom: "01.wav" } }]);
+});
+
+test("only what's there: no DOOM OS on stock firmware, and no card is no reason to say nothing", async () => {
+  const { call } = await connect({ firmware: "stock" });
+  const r = (await call("find_sounds", { query: "dusty kick", path: "SD:NOPE" })).data;
+  expect(r.doomos).toBeUndefined();
+  expect(r.pads).toEqual([{ project: 1, pads: { A1: "KICK DUSTY" } }]);
+  expect((await call("find_sounds", { query: "kick", sources: ["card"] })).data).not.toHaveProperty("pads");
+  expect((await call("find_sounds", { query: "some sounds please" })).isError).toBe(true);
+});
+
+test("a big card: likely folders first, and the rest only when asked or needed", () => onClock(async (clock) => {
+  // Every folder takes a second to list, as a full one does on the real link.
+  const folders = Array.from({ length: 300 }, (_, i) => ({ name: i === 250 ? "Linn-LM-1" : `Nobody-X${i}`, isDir: true }));
+  const client = { listDir: (path: string) => Effect.promise(() => new Promise<void>((done) => { clock.in(1000, done); })).pipe(Effect.as(
+    path === "SD:IMPORT" ? folders : [{ name: "Kick.wav", isDir: false }])) };
+  const search = (query: string, everywhere = false) => clock.until(run(searchCard(client, "SD:IMPORT", readRequest(query), { limit: 6, budgetMs: 40_000, everywhere })));
+  const start = clock.now();
+  const likely = await search("80s new wave kick");
+  expect(likely.folders).toMatchObject([{ folder: "SD:IMPORT/Linn-LM-1", sounds: { kick: "Kick.wav" } }]);
+  expect(clock.now() - start).toBe(2000);
+  const all = await search("80s new wave kick", true);
+  expect(all.folders).toEqual(likely.folders);
+  expect([all.searched, all.left]).toEqual([40, 261]);
+}));
+
+describe("names", () => {
+  test("what a sound is, in the spellings sample libraries use", () => {
+    const names: Record<string, string[]> = {
+      kick: ["BD0010", "Bassdrum-01", "Bass Drum 2", "909Kik", "KCK_LONG", "TR808Kick"], snare: ["SnareDrumh", "SD 03", "09snare", "808 SN"], rim: ["Sst", "RimShot2", "Side Stick"], clap: ["HandClap", "Clp1", "CP"],
+      "closed hat": ["Chh", "Hat_C01", "HiHat Closed", "HH Cl", "Closedhat"], "open hat": ["Ohh", "Hat_O", "Open HH", "Hat Open-01"], hat: ["HH1", "Hihat"], tom: ["Tomhh", "TomLo", "LT"], crash: ["8splash", "Crash"],
+      conga: ["Congalll"], cowbell: ["Cowb", "Cow Bell"], shaker: ["Cabasa", "Maracas"], bass: ["Synth Bass", "SubBass"],
+    };
+    for (const [role, list] of Object.entries(names)) for (const n of list) expect([n, roleOf(n)]).toEqual([n, role]);
+    expect(roleOf("SAMPLE10")).toBeUndefined();
+  });
+
+  test("a machine is known by any of its names, and not taken for another maker's", () => {
+    const machine = (q: string) => readRequest(q).machines;
+    for (const same of [["LinnDrum", "Linn-LM-2"], ["808", "Roland TR-808", "tr808"], ["Casio-RZ-1", "RZ1"]]) for (const n of same) expect([n, machine(n)]).toEqual([n, machine(same[0]!)]);
+    expect(machine("MC-909")).not.toEqual(machine("909"));
+    expect(machine("Boss-PS-2")).not.toEqual(machine("Yamaha-PS-2"));
+  });
+
+  test("every DOOM OS instrument can be found by its name and by its type", () => {
+    expect(DOOM_INSTRUMENTS.length).toBe(20);
+    for (const { type, name } of DOOM_INSTRUMENTS) for (const n of [type, name]) expect([n, searchDoom(readRequest(n), 20).instruments.map((i) => i.type)]).toEqual([n, expect.arrayContaining([type])]);
+  });
+
+  test("styles are understood however they're written", () => {
+    for (const [said, genre] of [["R&B", "r&b"], ["drum & bass", "drum and bass"], ["hip-hop", "hip hop"], ["Newwave", "new wave"], ["lo-fi goth", "post-punk"]] as const) expect([said, readRequest(said).genre]).toEqual([said, [genre]]);
+    expect(readRequest("eighties, 1970s").era).toEqual(["80s", "70s"]);
+  });
+});

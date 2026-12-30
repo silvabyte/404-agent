@@ -347,6 +347,56 @@
   }
  },
  {
+  "name": "find_sounds",
+  "title": "Find sounds by style",
+  "description": "Pick sounds for a style, era, machine or kind of sound, like \"80s new wave beats\", \"FM synth\", \"dusty boom bap snare\" or \"808 cowbell\". Searches DOOM OS's instruments and kits, the SD card (it knows what drum machines are from when and what music they're known for), and pads in all projects. Best first. Put artists and songs in style words yourself. To load from the card: load_kit with pads whose file is folder/name. For exact file names, use find_files.",
+  "inputSchema": {
+   "type": "object",
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "properties": {
+    "query": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 200
+    },
+    "sources": {
+     "description": "Default all",
+     "minItems": 1,
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "doomos",
+       "card",
+       "pads"
+      ]
+     }
+    },
+    "path": {
+     "description": "Folder on the card to search, default SD:IMPORT",
+     "type": "string"
+    },
+    "limit": {
+     "description": "Most results of each kind, default 6",
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 40
+    },
+    "everywhere": {
+     "description": "Look in every folder of the card, not only the likely ones. Can take 40 s",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "query"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
   "name": "trigger_pads",
   "title": "Play pads",
   "description": "Hit pads on the unit, now or at offsets in ms.",
