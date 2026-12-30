@@ -4,7 +4,7 @@ An AI production assistant for the **Roland SP-404MKII**. Ask for a sound, a cho
 
 Use Claude Code, Claude Desktop, OpenCode or another AI agent. Every change is saved, so you can undo anything.
 
-Works with stock firmware 5.52 and with DOOM OS. Runs on Linux, with the 404 plugged in over USB-C.
+Works with stock firmware 5.52 and with DOOM OS. Runs on macOS, Windows and Linux, with the 404 plugged in over USB-C.
 
 Website: [404agent.dev](https://404agent.dev)
 
@@ -16,11 +16,21 @@ Website: [404agent.dev](https://404agent.dev)
 
 **Or do it yourself:**
 
-1. **Install it.** You need `git`, `bun` and `ffmpeg` (on Arch: `sudo pacman -S --needed git bun ffmpeg`).
+1. **Install it.**
+
+   On **macOS** (13 or newer). You need `git` (`xcode-select --install`), and `ffmpeg` to load mp3 and flac (`brew install ffmpeg`).
    ```sh
    curl -fsSL https://404agent.dev/install.sh | sh
    ```
-2. **Let your user open the 404's USB port.** It asks for your password, once. You don't have to log out or restart.
+   On **Windows** (10 or newer), in PowerShell. You need `git` (`winget install Git.Git`), and `ffmpeg` to load mp3 and flac (`winget install Gyan.FFmpeg`).
+   ```powershell
+   irm https://404agent.dev/install.ps1 | iex
+   ```
+   On **Linux**. You need `git`, `bun` and `ffmpeg` (on Arch: `sudo pacman -S --needed git bun ffmpeg`).
+   ```sh
+   curl -fsSL https://404agent.dev/install.sh | sh
+   ```
+2. **Linux only: let your user open the 404's USB port.** It asks for your password, once. You don't have to log out or restart. macOS and Windows need no driver and no permission for this.
    ```sh
    404-agent access
    ```
@@ -30,7 +40,7 @@ Website: [404agent.dev](https://404agent.dev)
    ```sh
    404-agent doctor
    ```
-   You should see a serial port and a MIDI device marked `<- using`. If not, see [Troubleshooting](#troubleshooting).
+   You should see a serial port and a MIDI port marked `<- using`. If not, see [Troubleshooting](#troubleshooting).
 6. **Connect your agent:**
    ```sh
    404-agent setup claude     # or: setup opencode, setup app
@@ -86,7 +96,7 @@ There's no sign-up. Your account is made the first time you connect. It has no n
 - **Each agent has its own key.** Remove one and the others keep working.
 - **Your computer's key never leaves it.** It signs every request, and each signature works once.
 - **Your computer dials out.** No open ports.
-- **Agents that come in through a server can't touch hidden files** (like `~/.ssh`), and can't overwrite files on your computer.
+- **Agents that come in through a server can't touch hidden files** (like `~/.ssh`, `~/Library` or `AppData`), and can't overwrite files on your computer.
 
 What the server keeps: key fingerprints, the names of your agents and computers, and how often each tool is used. What you ask for and your sounds pass through and are never stored.
 
@@ -168,24 +178,29 @@ The agent loads DOOM OS's instruments onto pads for you: FM, wave, poly, bass, m
 |---|---|
 | `doctor` finds no serial port | Plug in without a hub and power the unit on. |
 | You unplugged the 404 or turned it off | Plug it back in and turn it on. 404-agent reconnects within a few seconds. If a change was cut short, undo takes it back. |
+| "Another program has the port open" | Close it. Roland's SP-404MKII app and 404-agent can't both use the 404. |
 | Permission denied on `/dev/ttyACM*` or `/dev/snd/midi*` | `404-agent access`. To see what it runs as root: `404-agent access --print`. |
 | The port keeps disappearing | ModemManager is probing it. `404-agent access` tells it not to. |
-| No MIDI device | Check `amidi -l` lists the SP-404MKII. |
+| No MIDI port | Linux: `amidi -l` lists the SP-404MKII if it's there. macOS: Audio MIDI Setup, Window > Show MIDI Studio. Windows: Device Manager. |
+| macOS: the agent can't hear the 404 | macOS asks once whether 404-agent may use the microphone, because the 404 is a sound input. To change it: System Settings > Privacy & Security > Microphone. An update can make it ask again. |
+| Windows: the agent can't hear the 404 | Turn on Settings > Privacy & security > Microphone > Let desktop apps access your microphone. |
 | MIDI port `EBUSY` | Close the other program using it (a DAW in raw MIDI mode, `amidi --dump`, `a2jmidid`). |
 | No velocity on pad hits | Turn on PAD Note Out (step 4). |
 | Your 404 uses MIDI Mode B | Add `--midi-mode B`. |
-| Loading mp3/flac fails | `sudo pacman -S ffmpeg`. |
+| Loading mp3/flac fails | Install `ffmpeg`: `sudo pacman -S ffmpeg`, `brew install ffmpeg` or `winget install Gyan.FFmpeg`. Then run `404-agent link` again from a new terminal. |
 | Your agent says no linked computer has the 404 | Plug it into a linked one, or [link the computer it's in](#more-than-one-computer). |
 | Your agent says the computer is offline | Turn it on, then run `404-agent link` on it. |
-| Something still doesn't work | `journalctl --user -u 404-agent -n 50` shows what the link is doing. |
+| Something still doesn't work | See what the link is doing. Linux: `journalctl --user -u 404-agent -n 50`. macOS: `~/Library/Logs/404-agent.log`. Windows: `~\.404-agent\link.log`. |
 
 ## Command line
 
 To update, run the install command again.
 
+The background link is a systemd user service on Linux, a launchd agent on macOS and a startup app on Windows. It starts when you log in, and `404-agent unlink` takes it out. To remove 404-agent after that, delete `~/.local/share/404-agent` and `~/.local/bin/404-agent`, or on Windows `%LOCALAPPDATA%\Programs\404-agent`.
+
 ```sh
 404-agent doctor              # find the unit and check access
-404-agent access              # let your user open the unit
+404-agent access              # Linux: let your user open the unit
 404-agent setup opencode      # connect an agent (claude, opencode, app, json)
 404-agent link                # link this computer's 404 again
 404-agent account             # your agents and computers
@@ -225,6 +240,8 @@ echo '{"seconds":8}' | 404-agent call analyze_playing -
 git clone https://github.com/silvabyte/404-agent.git && cd 404-agent && bun install
 bun run check                            # typecheck and tests
 bun src/cli.ts doctor                    # run it from the source
+bun scripts/build.ts --usb               # macOS and Windows: build the USB helper first (needs clang, or MinGW's gcc)
+bun scripts/build.ts                     # build it as a program of its own, into build/
 bun scripts/catalogue.ts                 # after changing a tool: update the server's tool list
 ```
 
@@ -237,14 +254,15 @@ src/link/       this computer's side: its account, the link to the server, the b
 src/live/       the live session: serial + MIDI link, events, playback, and what's on the unit (view.ts: ask it, don't keep a copy)
 src/analysis/   timing, swing and dynamics; practice drills; sample transients and tempo
 src/protocol/   the unit's serial protocol
-src/device/     unit client, serial transport, access to the port (udev), firmware write guard, fake unit for the tests
+native/         the USB helper for macOS and Windows: serial, MIDI and sound over pipes (see usb.h), and the background link on Windows
+src/device/     unit client, serial transport, the USB helper's other end (usb.ts), access to the port (udev), firmware write guard, fake unit for the tests
 src/doomos/     DOOM OS instruments: settings, our own sounds and kits, and putting them on pads
 src/history/    git-backed undo and redo
 src/audio/      WAV/SMP conversion, ffmpeg, built-in synth
 src/formats/    patterns, pads, project settings and other file formats
 src/midi/       MIDI I/O and pad-to-note maps
 src/projects/   project snapshots
-scripts/        release.ts: the next version and its notes
+scripts/        release.ts: the next version and its notes; build.ts: programs for each system
 server/         Cloudflare config for mcp.404agent.dev (see server/README.md)
 website/        the site at 404agent.dev (see website/README.md)
 ```
@@ -254,7 +272,7 @@ lives in a scope, which closes it. File formats, the unit's protocol and the ana
 
 ### Releases
 
-Every push to main that changes the tool is released by CI: version bump, a `CHANGELOG.md` entry, a tag and a GitHub release. Write the notes under "Unreleased" in `CHANGELOG.md`, or leave it empty to list the commits. A patch bump is the default; put `Release: minor` (or `major`, or `skip`) on its own line in a commit message to change that. `bun scripts/release.ts` previews the next release. Each release also deploys the server. Changes to `website/` deploy the site instead.
+Every push to main that changes the tool is released by CI: version bump, a `CHANGELOG.md` entry, a tag and a GitHub release. Write the notes under "Unreleased" in `CHANGELOG.md`, or leave it empty to list the commits. A patch bump is the default; put `Release: minor` (or `major`, or `skip`) on its own line in a commit message to change that. `bun scripts/release.ts` previews the next release. CI builds the programs for each system, tries them out and adds them to the release before it's published. Each release also deploys the server. Changes to `website/` deploy the site instead.
 
 ## Sources
 

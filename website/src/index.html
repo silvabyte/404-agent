@@ -62,7 +62,8 @@
 
     <div class="tabs" role="tablist" data-tabs="setup">
       <button class="tab" role="tab" aria-selected="true" data-tab="agent">ask your agent</button>
-      <button class="tab" role="tab" aria-selected="false" data-tab="terminal">terminal</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="terminal">mac / linux</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="windows">windows</button>
     </div>
     <div data-panels="setup">
       <div class="copybox" data-panel="agent">
@@ -73,6 +74,12 @@
         <pre><span class="p">$ </span>curl -fsSL https://404agent.dev/install.sh | sh
 <span class="p">$ </span>404-agent doctor
 <span class="p">$ </span>404-agent setup claude   <span class="c"># or: setup opencode, setup app</span></pre>
+        <button class="copy">copy</button>
+      </div>
+      <div class="copybox" data-panel="windows" hidden>
+        <pre><span class="p">&gt; </span>irm https://404agent.dev/install.ps1 | iex
+<span class="p">&gt; </span>404-agent doctor
+<span class="p">&gt; </span>404-agent setup claude   <span class="c"># or: setup opencode, setup app</span></pre>
         <button class="copy">copy</button>
       </div>
     </div>
@@ -172,7 +179,7 @@
         <tr><td>other apps</td><td>use the address <code>https://mcp.404agent.dev/mcp</code></td></tr>
         <tr><td>your own server</td><td>on your computer or anywhere you like. <a href="https://github.com/silvabyte/404-agent#run-it-yourself">here's how</a></td></tr>
         <tr><td>firmware</td><td>stock 5.52, or DOOM OS with <code>--firmware doomos</code></td></tr>
-        <tr><td>computer</td><td>linux, with the 404 plugged straight in over USB-C</td></tr>
+        <tr><td>computer</td><td>mac, windows or linux, with the 404 plugged straight in over USB-C</td></tr>
       </table>
       <p class="say">or start from a ready-made first message:</p>
       <div class="starters">

@@ -608,7 +608,8 @@ const runLink = Effect.fnUntraced(function* (a: LocalAccount): Command {
   log(yield* link.run());
 });
 
-const cmdUnlink = Effect.map(Effect.andThen(account().unfollow(), stopService), (was) => {
+/** A simulated 404 never had the background link (keepLinked), so unlinking one leaves the real one alone. */
+const cmdUnlink = Effect.map(Effect.andThen(account().unfollow(), flags.fake ? Effect.succeed(true) : stopService), (was) => {
   console.log(was ? "Unlinked. Your agents can't reach this 404 until you run 404-agent link." : "This computer wasn't linked in the background.");
 });
 

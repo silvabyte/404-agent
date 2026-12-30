@@ -145,7 +145,7 @@ tabs("setup");
 $$(".copy").forEach((b) => b.addEventListener("click", async () => {
   // Terminal boxes: copy the commands only. Agent box: copy the sentence.
   const lines = $("pre", b.parentElement).innerText.split("\n");
-  const cmds = lines.filter((l) => l.startsWith("$ ")).map((l) => l.slice(2).replace(/\s+#.*$/, ""));
+  const cmds = lines.filter((l) => /^[$>] /.test(l)).map((l) => l.slice(2).replace(/\s+#.*$/, ""));
   const text = (cmds.length ? cmds : lines).join("\n").trim();
   try { await navigator.clipboard.writeText(text); b.textContent = "copied"; b.classList.add("done"); }
   catch { b.textContent = "select it"; }

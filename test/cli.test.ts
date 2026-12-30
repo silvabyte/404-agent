@@ -1,8 +1,8 @@
 /** End-to-end: run the CLI against the simulated unit (--fake), including the MCP server over real stdio. */
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { until } from "./wait";
@@ -201,6 +201,21 @@ describe("cli --fake", () => {
     expect(run(["undo", "--fake"], home).out).toContain("undid #1: set level on pad A1");
     expect(run(["call", "read_pad", '{"pad":"A1"}', "--fake"], home).out).toContain('"level":127');
   }, 20000);
+
+  test.if(process.platform === "linux")("unlinking a simulated 404 leaves the real one's background link alone", () => {
+    // Another folder for the account doesn't make it another service: there's one for each person.
+    const units = mkdtempSync(join(tmpdir(), "404-agent-units-")), unit = join(units, "systemd", "user", "404-agent.service");
+    mkdirSync(dirname(unit), { recursive: true });
+    writeFileSync(unit, "[Service]\nExecStart=/bin/true\n");
+    // Should this ever fail, it mustn't stop the real one of whoever runs it.
+    const bin = join(units, "bin"), calls = join(units, "calls");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "systemctl"), `#!/bin/sh\necho "$*" >> '${calls}'\n`, { mode: 0o755 });
+    const r = Bun.spawnSync(["bun", CLI, "unlink", "--fake"], { env: { ...process.env, SP404_AGENT_HOME: home, XDG_CONFIG_HOME: units, PATH: `${bin}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
+    expect(r.exitCode).toBe(0);
+    expect(existsSync(unit)).toBe(true);
+    expect(existsSync(calls)).toBe(false);
+  });
 
   test("the write flags are gone", () => {
     const r = run(["mcp", "--fake", "--allow-writes"], home);

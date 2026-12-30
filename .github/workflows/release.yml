@@ -1,5 +1,7 @@
 # Every push to main that changes the tool (anything outside website/, .github/ and CHANGELOG.md)
 # cuts a release: package.json version, a CHANGELOG.md entry, a v* tag and a GitHub release.
+# The release is a draft until the programs for Linux, macOS and Windows are built, tried out and added to it: the installers
+# for macOS and Windows get them from the latest release. If that fails, fix it and run the failed jobs again.
 # See scripts/release.ts for how the version and notes are chosen. The release commit is pushed with GITHUB_TOKEN, so it
 # doesn't trigger another run.
 name: Release
@@ -25,6 +27,8 @@ jobs:
     # Only from main, whoever starts this.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.release == 'true' && steps.plan.outputs.version || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -56,10 +60,36 @@ jobs:
           # the next push to main releases everything.
           git push --atomic origin HEAD:main "v$VERSION"
 
-      - name: Publish the GitHub release
+      - name: Draft the GitHub release
         if: steps.plan.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.plan.outputs.version }}
           NOTES: ${{ steps.plan.outputs.notes }}
-        run: gh release create "v$VERSION" --title "404-agent $VERSION" --notes-file "$NOTES" --verify-tag --latest
+        run: gh release create "v$VERSION" --title "404-agent $VERSION" --notes-file "$NOTES" --verify-tag --draft
+
+  programs:
+    needs: release
+    if: needs.release.outputs.version != ''
+    uses: ./.github/workflows/programs.yml
+    with:
+      ref: v${{ needs.release.outputs.version }}
+
+  publish:
+    name: Publish the GitHub release
+    needs: [release, programs]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.release.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: programs-*
+          merge-multiple: true
+      - name: All five are there and whole
+        run: |
+          for p in linux-x64.tar.gz linux-arm64.tar.gz darwin-x64.tar.gz darwin-arm64.tar.gz windows-x64.zip; do sha256sum -c "404-agent-$p.sha256"; done
+      - run: gh release upload "$TAG" 404-agent-* --clobber
+      - run: gh release edit "$TAG" --draft=false --latest
