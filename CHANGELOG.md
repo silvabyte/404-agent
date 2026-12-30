@@ -9,6 +9,16 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.6.0 (2026-12-30)
+
+### Changes
+- Always show what's on the unit, and make beats quicker to write ([7298937](https://github.com/silvabyte/404-agent/commit/7298937e44e7bf0d020434c1404a977831bec066))
+
+### Docs
+- Live state, grids, the SD card and DOOM OS kits ([0260e7c](https://github.com/silvabyte/404-agent/commit/0260e7c83724b79778dc93992082aabbf1ca9f5c))
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.5.5...v0.6.0
+
 ## 0.5.5 (2026-12-30)
 
 - Move the 404 between computers and your agents follow it. Link each computer once: `404-agent account code` on one, `404-agent link CODE` on the other.
