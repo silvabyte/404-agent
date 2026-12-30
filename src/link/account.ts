@@ -18,17 +18,28 @@ export type AccountError = ServerProblem | Problem | WriteRefused;
 export interface AccountInfo { id: string; me: string; keys: KeyInfo[]; computers: LinkState[] }
 interface Joined { account: string; key: KeyInfo }
 
+/** What's kept for each server. */
+interface Kept extends Signer {
+  /** Agents on this computer that start `404-agent mcp` go through the server (follow.ts). */
+  follow?: boolean;
+  /** The key those agents share, made when the first one needs it. */
+  agent?: string;
+}
+
+/** The network or the server isn't there right now. It can be later. */
+export const unreachable = (e: AccountError) => e._tag === "ServerProblem" && (e.status === 0 || e.status >= 500);
+
 export class LocalAccount {
   constructor(readonly server: string, private file: string) {}
 
-  private all(): Record<string, Signer> {
+  private all(): Record<string, Kept> {
     return existsSync(this.file) ? JSON.parse(readFileSync(this.file, "utf8")) : {};
   }
 
   /** This computer's key on this server, if it has one. */
-  readonly key: Effect.Effect<Signer | null, Problem | WriteRefused> = attempt(() => this.all()[this.server] ?? null);
+  readonly key: Effect.Effect<Kept | null, Problem | WriteRefused> = attempt(() => this.all()[this.server] ?? null);
 
-  private save(key: Signer | null) {
+  private save(key: Kept | null) {
     return attempt(() => {
       const all = this.all();
       if (key) all[this.server] = key;
@@ -50,7 +61,7 @@ export class LocalAccount {
       if (key) headers.authorization = yield* sign(key, method, url, text);
       const r = yield* Effect.tryPromise({
         try: (stop) => fetch(url, { method, headers, body: text || undefined, signal: AbortSignal.any([stop, AbortSignal.timeout(20_000)]) }),
-        catch: (e) => new ServerProblem({ message: `can't reach ${this.server} (${messageOf(e)}). To work without a server: 404-agent setup claude --local`, status: 0 }),
+        catch: (e) => new ServerProblem({ message: `can't reach ${this.server} (${messageOf(e)})`, status: 0 }),
       });
       const data = (yield* Effect.orElseSucceed(Effect.tryPromise(() => r.json()), () => ({}))) as T & { error?: string };
       if (!r.ok) return yield* new ServerProblem({ message: data.error ?? `${this.server} answered ${r.status}`, status: r.status });
@@ -103,6 +114,25 @@ export class LocalAccount {
       }
       yield* this.signUp("/v1/link", { code });
       return (yield* this.info()).keys.filter((k) => k.kind === "agent").map((k) => k.name);
+    });
+  }
+
+  /** From here on, `404-agent mcp` on this computer uses the account's 404, wherever it's plugged in. */
+  follow(): Effect.Effect<void, AccountError> {
+    return Effect.flatMap(this.key, (key) => (key ? this.save({ ...key, follow: true, agent: undefined }) : problem("this computer has no account")));
+  }
+  /** Back to this computer's own USB. */
+  unfollow(): Effect.Effect<void, AccountError> {
+    return Effect.flatMap(this.key, (key) => (key?.follow ? this.save({ ...key, follow: undefined, agent: undefined }) : Effect.void));
+  }
+  /** The key for agents here that start `404-agent mcp`. */
+  sharedAgentKey(): Effect.Effect<string, AccountError> {
+    return Effect.gen({ self: this }, function* () {
+      const have = (yield* this.key)?.agent;
+      if (have) return have;
+      const agent = yield* this.agentKey(`Agents on ${hostname()}`), key = yield* this.key;
+      if (key) yield* this.save({ ...key, agent });
+      return agent;
     });
   }
 

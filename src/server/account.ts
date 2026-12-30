@@ -5,7 +5,7 @@
  * Tool inputs and results pass through and are never stored.
  */
 import { Data, Deferred, Effect } from "effect";
-import { CLOSED, type FromComputer, type ToComputer, type ToolResult } from "./protocol";
+import { CLOSED, type FromComputer, type ToComputer, type ToolResult, type UnitState } from "./protocol";
 import { newId, SIGNATURE_WINDOW_SECONDS, verify, type SignedRequest } from "./signing";
 import type { LinkSocket, LinkState, Sql } from "./store";
 
@@ -49,6 +49,7 @@ const SCHEMA = [
 ];
 
 const COLUMNS = "id, kind, name, secret, created_at AS createdAt, last_used_at AS lastUsedAt";
+const withUnit = (s: LinkState, unit: UnitState): LinkState => ({ ...s, unit, pluggedAt: unit.connected ? s.pluggedAt ?? Date.now() : undefined });
 const info = ({ secret: _s, ...k }: KeyRow): KeyInfo => k;
 
 export class Account {
@@ -135,7 +136,7 @@ export class Account {
     const rows = this.sql.all<KeyRow>(`SELECT ${COLUMNS} FROM keys WHERE id = ? OR lower(name) = lower(?)`, idOrName, idOrName);
     for (const k of rows) {
       this.sql.all("DELETE FROM keys WHERE id = ?", k.id);
-      this.sql.all("DELETE FROM meta WHERE key = ?", `app:${k.id}`);
+      this.sql.all("DELETE FROM meta WHERE key IN (?, ?)", `app:${k.id}`, `at:${k.id}`);
       for (const s of this.sockets()) if (s.state.keyId === k.id) s.close(CLOSED.revoked, "removed from the account");
     }
     return rows.map(info);
@@ -201,8 +202,8 @@ export class Account {
     if (typeof m !== "object" || m === null) return;
     const p = "id" in m ? this.pending.get(m.id) : undefined;
     switch (m.type) {
-      case "hello": socket.state = { ...socket.state, version: String(m.version).slice(0, 20), unit: m.unit }; return;
-      case "unit": socket.state = { ...socket.state, unit: m.unit }; return;
+      case "hello": socket.state = { ...withUnit(socket.state, m.unit), version: String(m.version).slice(0, 20) }; return;
+      case "unit": socket.state = withUnit(socket.state, m.unit); return;
       case "ack": if (p) Deferred.doneUnsafe(p.ack, Effect.void); return;
       case "progress": p?.onProgress?.({ progress: m.progress, total: m.total, message: m.message }); return;
       case "result": if (p) Deferred.doneUnsafe(p.answer, Effect.succeed(m.result)); return;
@@ -215,9 +216,25 @@ export class Account {
     if (p) Deferred.doneUnsafe(p.answer, Effect.fail(why));
   }
 
-  /** The computer to use: one with a 404 plugged in if there is one, else the last to connect. */
+  /**
+   * The computer to use: the one the 404 was plugged into last, else the last to connect. A laptop that was shut with the
+   * 404 in it looks linked, 404 and all, for a while after the 404 has moved on.
+   */
   computer(): LinkSocket | undefined {
-    return [...this.sockets()].sort((a, b) => Number(b.state.unit.connected) - Number(a.state.unit.connected) || b.state.since - a.state.since)[0];
+    return [...this.sockets()].sort((a, b) => (b.state.pluggedAt ?? 0) - (a.state.pluggedAt ?? 0) || b.state.since - a.state.since)[0];
+  }
+
+  /** Remember that this agent used the 404 on `computer`. The answer says if it was on another one before. */
+  usedOn(keyId: string, computer: LinkState): boolean {
+    const was = this.meta(`at:${keyId}`);
+    if (was !== computer.keyId) this.sql.all("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", `at:${keyId}`, computer.keyId);
+    return was !== null && was !== computer.keyId;
+  }
+
+  /** The account's other computers that aren't linked right now. */
+  away(): string[] {
+    const here = new Set(this.sockets().map((s) => s.state.keyId));
+    return this.sql.all<KeyRow>(`SELECT ${COLUMNS} FROM keys WHERE kind = 'computer' ORDER BY last_used_at DESC`).filter((k) => !here.has(k.id)).map((k) => k.name);
   }
 
   wake(): void {

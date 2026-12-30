@@ -1,19 +1,20 @@
 /**
- * The MCP endpoint, for both current and older clients (the SDK speaks both). Lists, prompts and the guide
+ * The MCP endpoint of an account, for both current and older clients (the SDK speaks both). Lists, prompts and the guide
  * are answered here, so an agent can connect before any computer is linked. Tool calls go to the computer.
  */
 import { createMcpHandler, Server } from "@modelcontextprotocol/server";
 import type { Effect } from "effect";
-import { guide, GUIDE, REMOTE_INSTRUCTIONS } from "../mcp/guide";
+import { GUIDE, REMOTE_INSTRUCTIONS } from "../mcp/guide";
 import { FOCUS, promptDescription, PROMPTS, promptText } from "../mcp/prompts";
 import type { Progress } from "./account";
 import catalogue from "./catalogue.json";
-import type { ToolResult, UnitState } from "./protocol";
+import type { ToolResult } from "./protocol";
 import type { ServerFault } from "./services";
 
 export interface McpBackend {
   version: string;
-  firmware: () => UnitState["firmware"];
+  /** The guide's text, which depends on the 404's firmware. */
+  guide: Effect.Effect<string, ServerFault>;
   /** Run a tool. `signal` says the client gave up on it. */
   call: (tool: string, args: Record<string, unknown>, o: { signal: AbortSignal; onProgress?: (p: Progress) => void }) => Effect.Effect<ToolResult, ServerFault>;
   /** The SDK's handlers are promises. This runs an Effect as one. */
@@ -28,36 +29,39 @@ export function connecting(body: unknown): string | null {
   return typeof name === "string" && name ? name : "unknown";
 }
 
-export function mcpEndpoint(b: McpBackend) {
-  const handler = createMcpHandler(() => {
-    const server = new Server(
-      { name: "sp404", title: "SP-404MKII live", version: b.version },
-      { capabilities: { tools: {}, prompts: {}, resources: {} }, instructions: REMOTE_INSTRUCTIONS },
-    );
-    server.setRequestHandler("tools/list", () => ({ tools: catalogue as never }));
-    server.setRequestHandler("tools/call", async (req, ctx) => {
-      const token = ctx.mcpReq._meta?.progressToken;
-      const r = await b.run(b.call(req.params.name, (req.params.arguments ?? {}) as Record<string, unknown>, {
-        signal: ctx.mcpReq.signal,
-        onProgress: token === undefined ? undefined : (p) => void ctx.mcpReq.notify({ method: "notifications/progress", params: { progressToken: token, ...p } }).catch(() => {}),
-      }));
-      return { ...r };
-    });
-    server.setRequestHandler("prompts/list", () => ({
-      prompts: PROMPTS.map((p) => ({ name: p.name, title: p.title, description: promptDescription(p), arguments: [{ name: "focus", description: FOCUS, required: false }] })),
+/** The tools, prompts and guide of a 404 that's somewhere else. `call` gets there. */
+export function relayServer(b: McpBackend): Server {
+  const server = new Server(
+    { name: "sp404", title: "SP-404MKII live", version: b.version },
+    { capabilities: { tools: {}, prompts: {}, resources: {} }, instructions: REMOTE_INSTRUCTIONS },
+  );
+  server.setRequestHandler("tools/list", () => ({ tools: catalogue as never }));
+  server.setRequestHandler("tools/call", async (req, ctx) => {
+    const token = ctx.mcpReq._meta?.progressToken;
+    const r = await b.run(b.call(req.params.name, (req.params.arguments ?? {}) as Record<string, unknown>, {
+      signal: ctx.mcpReq.signal,
+      onProgress: token === undefined ? undefined : (p) => void ctx.mcpReq.notify({ method: "notifications/progress", params: { progressToken: token, ...p } }).catch(() => {}),
     }));
-    server.setRequestHandler("prompts/get", (req) => {
-      const p = PROMPTS.find((x) => x.name === req.params.name);
-      if (!p) throw new Error(`no prompt "${req.params.name}"`);
-      return { description: promptDescription(p), messages: [{ role: "user" as const, content: { type: "text" as const, text: promptText(p, req.params.arguments?.focus) } }] };
-    });
-    server.setRequestHandler("resources/list", () => ({ resources: [GUIDE] }));
-    server.setRequestHandler("resources/templates/list", () => ({ resourceTemplates: [] }));
-    server.setRequestHandler("resources/read", (req) => {
-      if (req.params.uri !== GUIDE.uri) throw new Error(`no resource ${req.params.uri}`);
-      return { contents: [{ uri: GUIDE.uri, mimeType: GUIDE.mimeType, text: guide(b.firmware()) }] };
-    });
-    return server;
+    return { ...r };
   });
+  server.setRequestHandler("prompts/list", () => ({
+    prompts: PROMPTS.map((p) => ({ name: p.name, title: p.title, description: promptDescription(p), arguments: [{ name: "focus", description: FOCUS, required: false }] })),
+  }));
+  server.setRequestHandler("prompts/get", (req) => {
+    const p = PROMPTS.find((x) => x.name === req.params.name);
+    if (!p) throw new Error(`no prompt "${req.params.name}"`);
+    return { description: promptDescription(p), messages: [{ role: "user" as const, content: { type: "text" as const, text: promptText(p, req.params.arguments?.focus) } }] };
+  });
+  server.setRequestHandler("resources/list", () => ({ resources: [GUIDE] }));
+  server.setRequestHandler("resources/templates/list", () => ({ resourceTemplates: [] }));
+  server.setRequestHandler("resources/read", async (req) => {
+    if (req.params.uri !== GUIDE.uri) throw new Error(`no resource ${req.params.uri}`);
+    return { contents: [{ uri: GUIDE.uri, mimeType: GUIDE.mimeType, text: await b.run(b.guide) }] };
+  });
+  return server;
+}
+
+export function mcpEndpoint(b: McpBackend) {
+  const handler = createMcpHandler(() => relayServer(b));
   return (request: Request, body: unknown) => handler.fetch(request, { parsedBody: body });
 }

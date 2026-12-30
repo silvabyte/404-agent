@@ -60,7 +60,7 @@ function rawMidi(path: string): MidiPort {
 export function midiOpenHint(e: unknown): string {
   const code = (e as NodeJS.ErrnoException)?.code ?? "";
   if (code === "EACCES")
-    return "run `sudo usermod -aG audio $USER`, then log in again";
+    return "run `404-agent access` to let your user open it. You don't have to log out";
   if (code === "EBUSY")
     return "another program has the MIDI port open (a DAW, amidi, a2jmidid). Close it and retry";
   return "check `amidi -l` lists the SP-404MKII";

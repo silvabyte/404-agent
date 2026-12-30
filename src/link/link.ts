@@ -127,16 +127,14 @@ export class Link {
   }
 
   private ping() {
-    const ws = this.ws;
-    if (ws?.readyState !== WebSocket.OPEN) return;
-    // Two pings unanswered: the network changed under us.
-    if (Date.now() - this.heard > 60_000) return ws.terminate();
-    ws.send("ping");
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send("ping");
   }
 
   /** Say when the 404 is plugged in or out, and let go of it once nobody has used it for a while. */
   private tick() {
     return Effect.suspend(() => {
+      // Two pings unanswered: the network changed under us, or the computer slept. Looked at here, so it's noticed soon after waking up.
+      if (this.ws?.readyState === WebSocket.OPEN && Date.now() - this.heard > 60_000) this.ws.terminate();
       const unit = this.unit(), now = JSON.stringify(unit);
       if (now !== this.sent && this.ws?.readyState === WebSocket.OPEN) { this.sent = now; this.send({ type: "unit", unit }); }
       return this.open && !this.busy && Date.now() - this.lastUse > (this.o.idleMs ?? 30 * 60_000) ? Effect.asVoid(this.release()) : Effect.void;
