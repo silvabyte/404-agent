@@ -22,3 +22,10 @@ A busy CI runner fires timers late, so a test that measures timing in real time 
 - Where time matters (takes, clicks, listens, polls, timeouts), run the test on its own clock: `onClock` in `test/clock.ts`.
 - To wait for another process, a worker or a port, use `until` in `test/wait.ts`. Don't measure how long it took.
 - `test/clock.test.ts` fails on real sleeps, timers and clock reads in `test/`, and `test/setup.ts` fails any test that measures a take in real time.
+
+## What's on the unit
+
+People change pads, kits and the tempo by hand, and the unit doesn't say so. A copy of anything on it goes stale.
+
+- To show or use something that's on the unit, ask for it when it's needed: `session.view` (`src/live/view.ts`) or the client. Don't keep it in a field.
+- A new tool that only reads goes in the list in `test/live.test.ts`, which checks that a long session says the same as a fresh one after changes by hand.
