@@ -194,7 +194,7 @@ test("a whole kit goes into another project in a few switches, not a few for eac
 test("pads that were deleted are gone, also for who looks from another project, and undo waits for the unit to delete them", () => onClock(async (clock) => {
   const { call } = await onDoom(clock, { unit: new FakeSp404({ doomos: true, slowLoad: 3, slowDelete: 3 }) });
   await call("select_project", { project: 4 });
-  await call("load_kit", { kit: "new wave" });
+  await call("load_kit", { pads: ["A1", "A2", "A3"].map((pad) => ({ pad, synth: { seconds: 0.1, layers: [{ wave: "sine" }] } })) });
   // Leaving saves the pads. The unit doesn't save it when they're deleted later.
   await call("select_project", { project: 1 });
   await call("select_project", { project: 4 });
