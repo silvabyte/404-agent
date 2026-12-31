@@ -7,6 +7,8 @@ import { clip, MOST } from "./brief";
 import type { LiveSession } from "../live/session";
 import type { LocalFiles } from "./files";
 import type { PadAudio } from "./audio";
+import { dropped, type Calls } from "../sessions/mcp";
+import { CurrentCall } from "../sessions/recorder";
 
 /** The computer the tools run on: where things are kept, and which files the agent may use. */
 export class Computer extends Context.Service<Computer, {
@@ -61,7 +63,7 @@ export type Register = <S extends z.ZodObject>(name: string, info: ToolInfo<S>, 
  * read and act on. Calls wait for the session's first connection attempt, which may still be running when the client
  * connects. A client that cancels interrupts the tool; changes to the unit finish anyway (history.ts).
  */
-export const registrar = (server: McpServer, session: LiveSession): Register => (name, info, run) => {
+export const registrar = (server: McpServer, session: LiveSession, calls?: Calls): Register => (name, info, run) => {
   const work = Effect.fnUntraced(run);
   const answer = (args: any, ctx: ServerContext) => Effect.suspend(() => session.ready).pipe(
     Effect.andThen(Effect.suspend(() => work(args, ctx))),
@@ -70,7 +72,14 @@ export const registrar = (server: McpServer, session: LiveSession): Register => 
     Effect.catchTag("DeviceUnavailable", (e) => Effect.succeed(fail(`Unit unavailable: ${e.message}`))),
     Effect.catchCause((cause) => (Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed(fail(messageOf(Cause.squash(cause)))))),
   );
-  server.registerTool(name, info, ((args: unknown, ctx: ServerContext) => Effect.runPromise(answer(args, ctx), { signal: ctx.mcpReq.signal })) as never);
+  const recorded = (args: unknown, ctx: ServerContext) => {
+    const call = calls?.of(ctx);
+    if (!call) return answer(args, ctx);
+    const inputs = dropped(call.args, args);
+    if (inputs.length) session.opts.recorder?.add({ type: "ignored", call: call.id, inputs });
+    return Effect.provideService(answer(args, ctx), CurrentCall, call.id);
+  };
+  server.registerTool(name, info, ((args: unknown, ctx: ServerContext) => Effect.runPromise(recorded(args, ctx), { signal: ctx.mcpReq.signal })) as never);
 };
 
 /** Tell the client how far a long job is, if it asked (a progressToken). That also keeps clients from giving up on it. */

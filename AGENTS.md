@@ -23,6 +23,9 @@ A busy CI runner fires timers late, so a test that measures timing in real time 
 - To wait for another process, a worker or a port, use `until` in `test/wait.ts`. Don't measure how long it took.
 - `test/clock.test.ts` fails on real sleeps, timers and clock reads in `test/`, and `test/setup.ts` fails any test that measures a take in real time.
 
+- `bun run test` goes through `scripts/test.ts`. If a run says nothing for two minutes, it names the test that's stuck and the programs it's waiting for, and ends the run. Look into what it names. Running it again only hides it.
+- Use Bun 1.4.3 or newer. Before that, `spawnSync` could wait forever for a program that had finished (oven-sh/bun#34069), and it's how the history runs git. Before 1.4, `dlopen` in several workers at once (`test/plugged-worker.ts`) could take the run down. CI and the programs people install use the version in `packageManager` (`package.json`).
+
 ## Where CI runs
 
 Linux jobs run on Mat's Beelink (`[self-hosted, Linux, X64]`, two runners for all of silvabyte), macOS and Windows jobs on GitHub's.
@@ -46,6 +49,10 @@ People change pads, kits and the tempo by hand, and the unit doesn't say so. A c
 
 - To show or use something that's on the unit, ask for it when it's needed: `session.view` (`src/live/view.ts`) or the client. Don't keep it in a field.
 - A new tool that only reads goes in the list in `test/live.test.ts`, which checks that a long session says the same as a fresh one after changes by hand.
+
+## Something went wrong on a real unit
+
+`404-agent sessions show --wire` on the computer with the 404 has what the agent asked for, how it was taken and every message to and from the unit. Look there before you guess. It doesn't have the agent's own words to the person: for a mix-up like bank C or B, compare what the recording says with what the agent said.
 
 ## DOOM OS
 

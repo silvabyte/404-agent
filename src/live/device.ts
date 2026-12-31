@@ -17,6 +17,8 @@ import { projectDir, slotFromPatternFileName } from "../formats/pads";
 import { parsePattern, type Pattern } from "../formats/pattern";
 import { findSp404Midi, midiOpenHint, midiThere, openRawMidi, type MidiPort } from "../midi/io";
 import type { MidiMapOptions } from "../midi/map";
+import type { Recorder } from "../sessions/recorder";
+import { recordSerial } from "../sessions/wire";
 
 export interface DeviceOptions {
   fake?: boolean;
@@ -28,6 +30,8 @@ export interface DeviceOptions {
   serial?: "required" | "optional" | "off";
   /** Diagnostics (stderr; never stdout, which carries MCP traffic). */
   log?: (msg: string) => void;
+  /** Writes down what goes to and from the unit for each call. */
+  recorder?: Recorder;
   /** With fake: keep the simulated unit in this folder between runs. */
   fakeStateDir?: string;
 }
@@ -57,7 +61,7 @@ export const openDevice = Effect.fnUntraced(function* (o: DeviceOptions, simulat
   );
   const kept = fake && o.fakeStateDir ? keepSimulated(fake, o.fakeStateDir, o) : null;
   if (kept) yield* Effect.addFinalizer(() => kept.saveIfChanged.pipe(Effect.catch((e) => Effect.sync(() => log(`(could not save the simulated unit: ${e.message})`)))));
-  const client = link ? yield* Sp404Client.make(link.transport, { closeDelayMs: o.fake ? 0 : 3000, settleMs: o.fake ? 0 : 150 }) : null;
+  const client = link ? yield* Sp404Client.make(o.recorder ? recordSerial(link.transport, o.recorder) : link.transport, { closeDelayMs: o.fake ? 0 : 3000, settleMs: o.fake ? 0 : 150 }) : null;
   return {
     client, fake, serialPath: link?.path ?? null,
     firmware: yield* resolveFirmware(o.firmware, client),

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LiveSession } from "../src/live/session";
 import { onOwnClock } from "./clock";
+import { writeDown } from "./running";
 
 process.env.SP404_AGENT_TEST = "1";
 // The background link belongs to the person, not to a 404-agent folder, so a test that unlinked its own once took out theirs.
@@ -16,3 +17,6 @@ LiveSession.prototype.take = function (...args) {
   if (!onOwnClock()) throw new Error("this test measures a take in real time, so a busy machine can fail it. Run it on a clock of its own: onClock in test/clock.ts");
   return take.apply(this, args);
 };
+
+// Which test is running, for when it never ends (scripts/test.ts).
+if (process.env.TESTS_RUNNING) writeDown(process.env.TESTS_RUNNING);

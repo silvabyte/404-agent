@@ -26,11 +26,15 @@ export class EventLog {
   private nextSeq = 1;
   private waiters = new Set<Deferred.Deferred<void>>();
 
+  /** Hears each event as it happens. */
+  onEvent?: (e: LiveEvent) => void;
+
   constructor(private readonly max = 20000) {}
 
   push(e: LiveEventBody, t = Date.now()): LiveEvent {
     const ev = { ...e, seq: this.nextSeq++, t } as LiveEvent;
     this.events.push(ev);
+    this.onEvent?.(ev);
     if (this.events.length > this.max) this.events.splice(0, this.events.length - this.max);
     for (const w of [...this.waiters]) Deferred.doneUnsafe(w, Effect.void);
     return ev;

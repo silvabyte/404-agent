@@ -38,6 +38,9 @@ import { follow } from "./link/follow";
 import { Link } from "./link/link";
 import { askRelease, linkSocket as socketFor, listen } from "./link/release";
 import { canService, restartService, serviceInstalled, startService, stopService } from "./link/service";
+import { testRun } from "./link/mark";
+import { Recorder, recordings, type Via } from "./sessions/recorder";
+import { readRecording, story, summary } from "./sessions/show";
 import { SELF } from "./self";
 import type { KeyInfo } from "./server/account";
 import { DEFAULT_SERVER } from "./server/protocol";
@@ -76,6 +79,11 @@ Undo
   changes                List changes you can undo
   undo [N] / redo [N]    Undo or redo the last N changes (default 1)
 
+What happened
+  sessions               List the recorded sessions: what agents asked for, and what went to the 404
+  sessions show [NAME]   One of them, step by step (default: the last one; --wire: every message to
+                         and from the 404; --json: as recorded)
+
 More
   watch                  Print pad hits as you play
   status                 Show the current project, bank and pad
@@ -84,7 +92,7 @@ More
   snapshot               Back up the current project (--with-samples to include audio)
   history                List backups
   audition FILE.BIN      Play a pattern file on the unit (--bpm N, --loops N)
-  config set KEY VALUE   Save firmware, port, midi, midiMode or server (no args: show settings)
+  config set KEY VALUE   Save firmware, port, midi, midiMode, server or sessions (no args: show settings)
   mcp                    The MCP server your agent starts itself. On a linked computer it uses the 404
                          wherever it's plugged in; with --local, always this computer's
 
@@ -97,6 +105,7 @@ Options
   --server URL           The server to use (default ${DEFAULT_SERVER})
 
 Every change is saved to ${HOME}/history and can be undone. Firmware files are never written.
+Sessions are recorded in ${HOME}/sessions, on this computer only. To stop that: config set sessions off
 `;
 
 const { values: flags, positionals } = parseArgs({
@@ -119,6 +128,7 @@ const { values: flags, positionals } = parseArgs({
     loops: { type: "string" },
     "hash-card": { type: "boolean" },
     json: { type: "boolean" },
+    wire: { type: "boolean" },
     name: { type: "string" },
     server: { type: "string" },
     local: { type: "boolean" },
@@ -207,8 +217,20 @@ const currentProject = Effect.fnUntraced(function* (d: Device): Command<number> 
   return (yield* d.client!.status()).project + 1;
 });
 
+/** Recordings of the simulated unit are kept apart, like its history. */
+const sessionsDir = () => dir(flags.fake ? simName("sim-sessions") : "sessions");
+
+const via: Via = positionals[0] === "link" ? "link" : positionals[0] === "mcp" ? "mcp" : "command line";
+const recorder = new Recorder({
+  dir: sessionsDir,
+  on: () => loadConfig().sessions !== "off",
+  about: { version: pkg.version, via, system: `${process.platform}-${process.arch}`, simulated: !!flags.fake, firmware: firmwareSetting, ...(testRun() ? { test: true } : {}) },
+  log,
+});
+process.on("exit", () => recorder.flush());
+
 /** A session that closes with its scope. Nothing is opened until start(). */
-const newSession = Effect.suspend(() => LiveSession.make({ ...deviceOptions("optional"), patternsDir: () => dir("patterns"), historyDir, fakePlay: !!flags["fake-play"] }));
+const newSession = Effect.suspend(() => LiveSession.make({ ...deviceOptions("optional"), log: (m) => { log(m); recorder.add({ type: "log", message: m }); }, recorder, patternsDir: () => dir("patterns"), historyDir, fakePlay: !!flags["fake-play"] }));
 
 const toolServer = (session: LiveSession, computer: Partial<ComputerOptions> = {}) => createServer(pkg.version).pipe(
   Effect.provideService(Session, session),
@@ -385,7 +407,7 @@ const cmdUndoRedo = Effect.fnUntraced(function* (which: "undo" | "redo", n?: str
   yield* takeUnit();
   const session = yield* newSession;
   yield* session.start();
-  const done = yield* session[which](steps);
+  const done = yield* recorder.during(which, { steps }, session[which](steps));
   if (!done.length) console.log(`nothing to ${which}`);
   for (const d of done) {
     console.log(`${which === "undo" ? "undid" : "redid"} #${d.id}: ${d.label} (commit ${d.commit})`);
@@ -393,8 +415,24 @@ const cmdUndoRedo = Effect.fnUntraced(function* (which: "undo" | "redo", n?: str
   }
 });
 
+/** What happened, from the recordings. Needs no unit. */
+const cmdSessions = Effect.fnUntraced(function* (op?: string, name?: string): Command {
+  if (op && op !== "show") return yield* die("sessions takes show [NAME]");
+  const all = yield* attempt(() => recordings(sessionsDir()));
+  const off = loadConfig().sessions === "off" ? " Recording is off. To turn it on: 404-agent config set sessions on" : "";
+  if (!all.length) return console.log(`No sessions recorded yet.${off || " The next time an agent uses the 404, that's the first."}`);
+  if (!op) {
+    for (const r of all.slice(-20)) console.log(summary(r, yield* attempt(() => readRecording(r.file))));
+    return console.log(`\nNewest last. To see one: 404-agent sessions show NAME (the last one without a name)\nThe files: ${sessionsDir()}${off && `\n${off.trim()}`}`);
+  }
+  const found = name ? all.filter((r) => r.name.startsWith(name)) : all.slice(-1);
+  if (found.length !== 1) return yield* die(found.length ? `${found.length} sessions start with ${name}: ${found.map((r) => r.name).join(", ")}` : `no session ${name}. To list them: 404-agent sessions`);
+  if (flags.json) return void process.stdout.write(yield* attempt(() => readFileSync(found[0]!.file, "utf8")));
+  console.log(story(yield* attempt(() => readRecording(found[0]!.file)), { wire: !!flags.wire }));
+});
+
 const cmdSimReset = Effect.sync(() => {
-  for (const d of ["sim-unit", "sim-history", "sim-unit-doomos", "sim-history-doomos"]) rmSync(join(HOME, d), { recursive: true, force: true });
+  for (const d of ["sim-unit", "sim-history", "sim-sessions", "sim-unit-doomos", "sim-history-doomos", "sim-sessions-doomos"]) rmSync(join(HOME, d), { recursive: true, force: true });
   console.log("The simulated unit and its history start fresh next time.");
 });
 
@@ -410,8 +448,9 @@ const cmdConfig = Effect.fnUntraced(function* (args: string[]): Command {
     midi: () => true,
     midiMode: (v) => v === "A" || v === "B",
     server: () => true,
+    sessions: (v) => v === "on" || v === "off",
   };
-  if (!allowed[key]?.(value)) return yield* die(`can't set ${key}=${value}. Keys: firmware (stock|doomos|auto), port, midi, midiMode (A|B), server (URL)`);
+  if (!allowed[key]?.(value)) return yield* die(`can't set ${key}=${value}. Keys: firmware (stock|doomos|auto), port, midi, midiMode (A|B), server (URL), sessions (on|off)`);
   const saved = key === "server" ? serverUrl(value) : value;
   yield* attempt(() => saveConfig({ ...config, [key]: saved }));
   console.log(`saved ${key}=${saved}`);
@@ -616,7 +655,7 @@ const runLink = Effect.fnUntraced(function* (a: LocalAccount): Command {
   dir();
   const session = yield* newSession;
   const tools = yield* localClient(yield* toolServer(session, { soundsDir: () => dir("sounds"), files: remoteFiles(HOME) }), pkg.version);
-  const link = new Link({ server, key: a.key, session, tools, version: pkg.version, plugged: () => !!flags.fake || serialThere(), log });
+  const link = new Link({ server, key: a.key, session, tools, version: pkg.version, plugged: () => !!flags.fake || serialThere(), log: (m) => { log(m); recorder.add({ type: "log", message: m }); } });
   yield* listen(linkSocket, link.release());
   log(yield* link.run());
 });
@@ -732,6 +771,7 @@ const commands: Record<string, () => Effect.Effect<number | void, Failure, Scope
   snapshot: cmdSnapshot,
   history: cmdHistory,
   changes: cmdChanges,
+  sessions: () => cmdSessions(rest[0], rest[1]),
   undo: () => cmdUndoRedo("undo", rest[0]),
   redo: () => cmdUndoRedo("redo", rest[0]),
   audition: () => cmdAudition(rest[0]),

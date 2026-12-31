@@ -5,13 +5,23 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { z } from "zod";
 import { attempt } from "../../errors";
-import { compose } from "../../formats/compose";
-import { info, notes as notesIn } from "../../formats/pattern";
+import { compose, padsIn } from "../../formats/compose";
+import { padLabel } from "../../formats/pads";
+import { info, notes as notesIn, type Pattern } from "../../formats/pattern";
 import { snapshotProject } from "../../projects/snapshot";
 import { parsePattern } from "../../formats/pattern";
 import { drawPattern, namesIn, readPattern, rootsFor } from "../playing";
 import { Bars, CHANGES, Grid, padIndex, PadLabel, PLAYS, Project, READS, StepNote } from "../schemas";
 import { fail, ok, type Kit } from "../tool";
+
+/**
+ * Slots and pads have the same labels, so an agent that put a kit on bank C and its patterns in B1-B8 told the person it
+ * was all "on bank C". When the two banks differ, the answer says which is which.
+ */
+function otherBank(slot: string, p: Pattern): { banks?: string } {
+  const at = slot.trim()[0]!.toUpperCase(), sounds = [...new Set([...padsIn(p)].sort((a, b) => a - b).map((pad) => padLabel(pad)[0]!))];
+  return !sounds.length || sounds.includes(at) ? {} : { banks: `The pattern is in pattern bank ${at}, its sounds are on pad bank ${sounds.join(" and ")}. Tell the person both` };
+}
 
 export function patternTools(kit: Kit) {
   const { session, computer, tool } = kit;
@@ -59,7 +69,7 @@ export function patternTools(kit: Kit) {
       "To change a pattern, set startFrom and give only the rows to replace: the other pads keep their exact timing and velocity. A row of rests clears a pad. " +
       "Basslines, melodies and chords: give a pad a row per pitch, like B1 @Eb2 |x--. .... x--. ....| (instruments) or B1 @+3 |...| (any pad). Undoable.",
     inputSchema: z.object({
-      slot: PadLabel.describe("Pattern slot A1..J16"),
+      slot: PadLabel.describe("Pattern slot A1..J16. Not a pad: slot C1 is in pattern bank C, wherever its sounds are"),
       grid: Grid,
       notes: z.array(StepNote).optional().describe("Or: a list of notes"),
       bars: Bars.optional().describe("Length in bars. Required with notes; otherwise the grid's length, or startFrom's"),
@@ -84,6 +94,7 @@ export function patternTools(kit: Kit) {
     return ok({
       wrote: r.path, project: proj, slot: slot.toUpperCase(), bars: info(pattern).bars, noteCount: notesIn(pattern).length, ...(dropped ? { droppedNotes: dropped } : {}), ...changed(r.change),
       ...(asGiven ? { pads: yield* namesIn(session, pattern, proj) } : {}),
+      ...otherBank(slot, pattern),
       next: `Offer to play it: play_pattern with slot ${slot.toUpperCase()}${project ? ` and project ${proj}` : ""}`,
       ...(r.notes.length ? { notes: r.notes } : {}),
     }, ...(asGiven ? [] : [yield* drawPattern(session, pattern, proj)]));

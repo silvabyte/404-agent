@@ -13,6 +13,8 @@ export interface Config {
   midiMode?: MidiMode;
   /** The MCP server this computer links to. Default: https://mcp.404agent.dev */
   server?: string;
+  /** Whether sessions are recorded, on this computer. Default: on */
+  sessions?: "on" | "off";
 }
 
 const file = () => join(HOME, "config.json");

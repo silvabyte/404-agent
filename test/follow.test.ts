@@ -98,6 +98,39 @@ test("an agent left open at home plays the 404 on the road, and again once it's 
   expect((await (await home.agent()).call("read_pad", { pad: "A1" })).text).not.toContain("offline");
 });
 
+test("a session through the server is recorded on the computer with the 404: what was asked, how it was taken, and what went to the unit", async () => {
+  const net = await network(), pc = computer(net.url);
+  await pc.cli("link", "--fake");
+  const linked = pc.link();
+  await linked.says("linked to");
+  const agent = await pc.agent();
+  // The agent means bank C, but says it where write_pattern doesn't look. That used to leave no trace.
+  const grid = "C1 |x... x... x... x...|\nC2 |.... x... .... x...|";
+  const wrote = await agent.call("write_pattern", { slot: "B1", bank: "C", grid });
+  expect(wrote.isError).toBe(false);
+  // Refused before any tool sees it.
+  expect((await agent.call("write_pattern", { slot: 17, grid })).isError).toBe(true);
+  // A script on the same 404, while the link runs.
+  expect((await pc.cli("undo", "--fake")).out).toContain("undid #1");
+
+  const { out } = await pc.cli("sessions", "show", "--fake");
+  const inOrder = ['"slot":"B1","bank":"C"', "C2 |.... x... .... x...|", "ignored  bank", "change   write pattern B1 in project 1", "PTN00017.BIN (pattern B1) to write", wrote.first, '"slot":17', "error", "undo", "delete ROLAND/SP-404MKII/PROJECT_01/PTN/PTN00017.BIN (pattern B1)"];
+  let at = 0;
+  for (const text of inOrder) { const found = out.indexOf(text, at); expect({ text, found: found >= 0, out: found >= 0 || out }).toEqual({ text, found: true, out: true }); at = found; }
+  // One session, whichever program took part.
+  const list = (await pc.cli("sessions", "--fake")).out;
+  expect(list).toContain("3 calls, 2 changes, 1 error");
+  // With --wire, also what the unit answered.
+  expect((await pc.cli("sessions", "show", "--wire", "--fake")).out).toMatch(/from 404 .*project 1, bank A, pad 1/);
+
+  // Turned off, and the link that's running listens.
+  await pc.cli("config", "set", "sessions", "off");
+  expect((await agent.call("read_pad", { pad: "A3" })).isError).toBe(false);
+  const off = await pc.cli("sessions", "--fake");
+  expect(off.out).toContain("3 calls");
+  expect(off.out).toContain("Recording is off");
+});
+
 test("a script that says it's a test isn't counted, though it shares the person's computer, account and key", async () => {
   const net = await network(), pc = computer(net.url);
   await pc.cli("link", "--fake");

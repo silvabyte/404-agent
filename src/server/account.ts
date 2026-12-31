@@ -257,7 +257,7 @@ export class Account {
   }
 
   /** Run a tool on the linked computer. Interrupting it cancels the tool there. */
-  call(name: string, args: Record<string, unknown>, onProgress?: (p: Progress) => void): Effect.Effect<ToolResult, CallFailure> {
+  call(name: string, args: Record<string, unknown>, onProgress?: (p: Progress) => void, from?: string): Effect.Effect<ToolResult, CallFailure> {
     return Effect.suspend((): Effect.Effect<ToolResult, CallFailure> => {
       const socket = this.computer();
       if (!socket) {
@@ -279,7 +279,7 @@ export class Account {
       );
       return Effect.suspend(() => {
         this.pending.set(id, p);
-        return this.post(socket, { type: "call", id, name, args }) ? Effect.raceFirst(Deferred.await(p.answer), silence) : Effect.fail(offline);
+        return this.post(socket, { type: "call", id, name, args, from }) ? Effect.raceFirst(Deferred.await(p.answer), silence) : Effect.fail(offline);
       }).pipe(
         Effect.timeoutOrElse({ duration: this.timing.callMs, orElse: () => Effect.andThen(cancel, Effect.fail(new Dropped({ message: "The 404 took too long to answer. Try again." }))) }),
         Effect.onInterrupt(() => cancel),

@@ -5,6 +5,7 @@
 import { InMemoryTransport, LATEST_PROTOCOL_VERSION, type McpServer } from "@modelcontextprotocol/server";
 import { Effect, type Scope } from "effect";
 import { messageOf, Problem } from "../errors";
+import { FROM } from "../sessions/mcp";
 
 export interface ToolInfo { name: string; title?: string; description?: string; inputSchema: Record<string, unknown> }
 export interface ToolResult { content: Array<{ type: string; text?: string }>; isError?: boolean }
@@ -13,8 +14,8 @@ export interface Progress { progress: number; total?: number; message?: string }
 
 export interface LocalClient {
   listTools: Effect.Effect<ToolInfo[], Problem>;
-  /** `onProgress` hears progress messages during long calls (e.g. listenSeconds). Interrupting it cancels the call. */
-  callTool(name: string, args: Record<string, unknown>, onProgress?: (message: string, p: Progress) => void): Effect.Effect<ToolResult, Problem>;
+  /** `onProgress` hears progress messages during long calls (e.g. listenSeconds). `from` is the agent it's for. Interrupting it cancels the call. */
+  callTool(name: string, args: Record<string, unknown>, onProgress?: (message: string, p: Progress) => void, from?: string): Effect.Effect<ToolResult, Problem>;
 }
 
 interface Pending { answer: (r: Effect.Effect<any, Problem>) => void; onProgress?: (message: string, p: Progress) => void }
@@ -38,7 +39,7 @@ export const localClient = Effect.fnUntraced(function* (server: McpServer, versi
   const request = <A>(method: string, params: Record<string, unknown>, onProgress?: Pending["onProgress"]) => Effect.callback<A, Problem>((answer) => {
     const id = ++nextId;
     pending.set(id, { answer, onProgress });
-    Effect.runFork(Effect.catch(send({ id, method, params: onProgress ? { ...params, _meta: { progressToken: id } } : params }), (e) => Effect.sync(() => {
+    Effect.runFork(Effect.catch(send({ id, method, params: { ...params, _meta: { ...(params._meta as object), ...(onProgress ? { progressToken: id } : {}) } } }), (e) => Effect.sync(() => {
       pending.delete(id);
       answer(Effect.fail(e));
     })));
@@ -53,6 +54,6 @@ export const localClient = Effect.fnUntraced(function* (server: McpServer, versi
   }));
   return {
     listTools: Effect.map(request<{ tools: ToolInfo[] }>("tools/list", {}), (r) => r.tools),
-    callTool: (name, args, onProgress) => request("tools/call", { name, arguments: args }, onProgress),
+    callTool: (name, args, onProgress, from) => request("tools/call", { name, arguments: args, _meta: { [FROM]: from ?? "" } }, onProgress),
   };
 });

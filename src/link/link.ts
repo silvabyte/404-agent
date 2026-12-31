@@ -166,13 +166,13 @@ export class Link {
     try { m = JSON.parse(text) as ToComputer; } catch { return; }
     if (m?.type === "wake") this.hold();
     if (m?.type === "cancel") this.calls.get(m.id)?.interruptUnsafe();
-    if (m?.type === "call") this.call(m.id, m.name, m.args);
+    if (m?.type === "call") this.call(m.id, m.name, m.args, m.from);
   }
 
-  private call(id: string, name: string, args: Record<string, unknown>) {
+  private call(id: string, name: string, args: Record<string, unknown>, from?: string) {
     this.send({ type: "ack", id });
     this.hold();
-    const run = this.o.tools.callTool(name, args, (_t, p) => this.send({ type: "progress", id, progress: p.progress, total: p.total, message: p.message })).pipe(
+    const run = this.o.tools.callTool(name, args, (_t, p) => this.send({ type: "progress", id, progress: p.progress, total: p.total, message: p.message }), from).pipe(
       Effect.onExit((exit) => Effect.sync(() => { this.lastUse = Date.now(); if (Exit.isSuccess(exit)) this.send({ type: "result", id, result: exit.value as never }); })),
       Effect.catch((e) => Effect.sync(() => this.send({ type: "error", id, message: e.message }))),
       Effect.asVoid,

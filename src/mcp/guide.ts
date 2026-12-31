@@ -37,7 +37,7 @@ export const INSTRUCTIONS = `You're connected live to a Roland SP-404MKII over U
 - Beats: write patterns as grids, like A1 |x... x... x... x...| x4, and basslines and chords with a row per pitch, like B1 @Eb2 |x--. .... x--. ....|. After writing one, offer to play it with play_pattern, and play it if they say yes. Don't send them to the unit's buttons for that.
 - Undo: every change is saved first, so try things freely. undo, redo and changes work across restarts.
 
-Firmware and bootloader files are refused. Pads and pattern slots are A1..J16. Steps are 16th notes. sp404://guide has the limits and what else to read. With DOOM OS, read sp404://guide/doom-os before you look for answers about it anywhere else.`;
+Firmware and bootloader files are refused. Pads and pattern slots are both A1..J16, but pattern bank C isn't pad bank C: say which you mean. Steps are 16th notes. sp404://guide has the limits and what else to read. With DOOM OS, read sp404://guide/doom-os before you look for answers about it anywhere else.`;
 
 /** Added for agents that come in through a server (hosted or your own). */
 export const REMOTE_INSTRUCTIONS = `${INSTRUCTIONS}
@@ -83,7 +83,7 @@ More, when you need it:
 
 ## Pads and patterns
 - 16 projects. Each has 10 banks (A-J) of 16 pads, labelled A1..J16. Pads 1-4 are the top row, 13-16 the bottom row.
-- Pattern slots use the same labels. Tools use 16th-note steps (16 per 4/4 bar).
+- Pattern slots use the same labels, but they're not pads: pattern bank C and pad bank C are two places. Put a kit's patterns in the bank with the same letter if those slots are free, and tell the person both, like "patterns C1-C8, sounds on pads C1-C14". Tools use 16th-note steps (16 per 4/4 bar).
 - Samples are 48 kHz, 16-bit. Start, end, loop and chop points are in frames (48000 per second).
 
 ## Writing beats
