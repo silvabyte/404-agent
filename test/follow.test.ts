@@ -138,9 +138,9 @@ test("a computer that was taken off its account stops, and doesn't make itself a
   const net = await network(), a = computer(net.url), b = computer(net.url);
   await a.cli("link", "--fake");
   await b.cli("link", (await a.cli("account", "code")).out.split("\n")[0]!, "--fake");
-  const id = /computer .* (\S+) +offline \(this one\)/;
-  expect((await b.cli("account")).out).toMatch(id);
-  await b.cli("account", "remove", /computer +(\S+)/.exec((await b.cli("account")).out)![1]!);
+  // Both have this computer's name, so it goes by the ID.
+  const id = /computer .* offline \(this one\) +(\w+)/.exec((await b.cli("account")).out)![1]!;
+  expect((await b.cli("account", "remove", id)).code).toBe(0);
   const link = b.link();
   await link.says("no longer on the account");
   await until(() => !link.running());

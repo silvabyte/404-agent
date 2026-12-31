@@ -89,7 +89,7 @@ describe("cli --fake", () => {
   });
 
   test("setup --local prints the config for Claude Code, OpenCode or any MCP client", () => {
-    const claude = run(["setup", "claude", "--local", "--firmware", "doomos"], home).out;
+    const claude = run(["setup", "claude", "--local", "--print", "--firmware", "doomos"], home).out;
     expect(claude).toMatch(/claude mcp add -s user sp404 -- .*cli\.ts'? mcp --local --firmware doomos/);
     const oc = run(["setup", "opencode", "--local", "--fake", "--fake-play"], home).out;
     const cfg = JSON.parse(oc.slice(oc.indexOf("{"), oc.lastIndexOf("}") + 1));
