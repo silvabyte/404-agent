@@ -9,6 +9,13 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.7.8 (2026-12-31)
+
+### Changes
+- Setup finds an npm Claude Code on Windows when its path has a space (#28) ([e83f061](https://github.com/silvabyte/404-agent/commit/e83f061cfaca3213b5228f86334b6a67dbfd6644))
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.7.7...v0.7.8
+
 ## 0.7.7 (2026-12-31)
 
 - **`404-agent setup claude` connects Claude Code by itself.** There's no second command to copy, and your private key isn't shown. Run it again to replace the connection. `--print` prints the line instead, for another computer.
