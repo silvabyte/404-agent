@@ -23,6 +23,9 @@ A busy CI runner fires timers late, so a test that measures timing in real time 
 - To wait for another process, a worker or a port, use `until` in `test/wait.ts`. Don't measure how long it took.
 - `test/clock.test.ts` fails on real sleeps, timers and clock reads in `test/`, and `test/setup.ts` fails any test that measures a take in real time.
 
+- `bun run test` goes through `scripts/test.ts`. If a run says nothing for two minutes, it names the test that's stuck and the programs it's waiting for, and ends the run. Look into what it names. Running it again only hides it.
+- Use Bun 1.4.3 or newer. Before that, `spawnSync` could wait forever for a program that had finished (oven-sh/bun#34069), and it's how the history runs git. CI and the programs people install use the version in `packageManager` (`package.json`).
+
 ## Where CI runs
 
 Linux jobs run on Mat's Beelink (`[self-hosted, Linux, X64]`, two runners for all of silvabyte), macOS and Windows jobs on GitHub's.

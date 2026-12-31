@@ -57,10 +57,17 @@ test("Linux jobs run on the Beelink, and a stranger's code never does", () => {
       expect(where(pull(null))).toEqual([file, name, "ubuntu-latest"]); // the fork is gone
       expect(where({ repository: "someone/404-agent", repository_owner: "someone", event_name: "push", event: {} })).toEqual([file, name, "ubuntu-latest"]);
       expect(where({ ...ours, event_name: "push", event: {} }, { LINUX_RUNNERS: "github" })).toEqual([file, name, "ubuntu-latest"]);
-      // It would write over Mat's own bun, and a job that hangs would hold one of two runners for six hours.
+      // It would write over Mat's own bun.
       expect([file, name, job.steps!.some((s) => s.uses?.startsWith("oven-sh/setup-bun"))]).toEqual([file, name, false]);
-      expect([file, name, job["timeout-minutes"]]).toEqual([file, name, expect.any(Number)]);
     }
   }
   expect(linux).toBeGreaterThan(0);
+});
+
+test("a job that hangs is over in minutes, not GitHub's six hours", () => {
+  for (const file of readdirSync(dir)) for (const [name, job] of Object.entries(read(file).flow.jobs)) {
+    if (!job["runs-on"]) continue; // another workflow's jobs
+    expect([file, name, job["timeout-minutes"]]).toEqual([file, name, expect.any(Number)]);
+    expect([file, name, job["timeout-minutes"]! <= 20]).toEqual([file, name, true]);
+  }
 });
