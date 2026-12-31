@@ -648,7 +648,7 @@ export class LiveSession {
     return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
       this.opts.recorder?.add({ type: "change", call: currentCall(), label, keys });
       const r = yield* this.changingUnit(keys, this.history.change(label, keys, apply));
-      this.events.push({ type: "agent", action: "change", detail: { id: r.change.id, label, commit: r.change.commit } });
+      if (r.change.id !== null) this.events.push({ type: "agent", action: "change", detail: { id: r.change.id, label, commit: r.change.commit } });
       return r;
     }));
   }

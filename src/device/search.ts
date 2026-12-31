@@ -13,7 +13,8 @@ export interface Found {
   left: number;
 }
 
-const flat = (s: string) => s.toLowerCase().replace(/[\s_\-.]+/g, " ");
+/** Lower case, with anything that isn't a letter or a digit as a space: "kick (909)" is kick 909. */
+const flat = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ");
 
 /** Files and folders under `root` with every word of `query` in their path. A folder that has them all is one result, not one per file in it. */
 export const findFiles = Effect.fnUntraced(function* (client: Pick<Sp404Client, "listDir">, root: string, query: string, o: { limit: number; budgetMs: number }): Effect.fn.Return<Found, DeviceError> {

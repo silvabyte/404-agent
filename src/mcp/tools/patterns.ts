@@ -67,7 +67,7 @@ export function patternTools(kit: Kit) {
     description:
       "Write a pattern slot, replacing it, from a grid (the easiest way), step notes, or a .BIN file from capture_playing. " +
       "To change a pattern, set startFrom and give only the rows to replace: the other pads keep their exact timing and velocity. A row of rests clears a pad. " +
-      "Basslines, melodies and chords: give a pad a row per pitch, like B1 @Eb2 |x--. ....| (instruments) or B1 @+3 |...| (any pad). Undoable.",
+      "Basslines, melodies and chords: give a pad a row per pitch, like B1 @Eb2 |x--. .... x--. ....| (instruments) or B1 @+3 |...| (any pad). Undoable.",
     inputSchema: z.object({
       slot: PadLabel.describe("Pattern slot A1..J16. Not a pad: slot C1 is in pattern bank C, wherever its sounds are"),
       grid: Grid,

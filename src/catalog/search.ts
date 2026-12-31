@@ -142,10 +142,11 @@ export const searchCard = Effect.fnUntraced(function* (client: Pick<Sp404Client,
   const all = w.machines.length + w.words.length > 0;
   const started = Date.now();
   /** Whether a folder that fits by its own name was found. */
-  let named = false, searched = 0;
+  let named = false, searched = 0, tried = -1;
   const enough = (next: number) => {
     if (o.everywhere) return false;
-    if (!found.size) return Date.now() - started >= NOTHING_MS;
+    // Not before a folder that says more for itself than any that was opened: the top folder alone can take this long to list.
+    if (!found.size) return next <= tried && Date.now() - started >= NOTHING_MS;
     const scores = [...found.values()].sort(byScore).map((f) => f.score);
     // No other folder has any of it in its name.
     if (named && next === 0) return true;
@@ -158,6 +159,7 @@ export const searchCard = Effect.fnUntraced(function* (client: Pick<Sp404Client,
     const [dir] = todo.splice(at, 1) as [Folder];
     const entries = yield* client.listDir(dir.path);
     searched++;
+    tried = Math.max(tried, dir.points);
     entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     for (const e of entries) if (e.isDir && !e.name.startsWith(".")) todo.push(about(`${dir.path}${dir.path.endsWith(":") ? "" : "/"}${e.name}`, dir.about));
     const hit = fitting(dir, entries.filter((e) => !e.isDir && AUDIO.test(e.name) && !e.name.startsWith(".")).map((e) => e.name), w);
@@ -177,7 +179,8 @@ function fitting(dir: Folder, names: string[], w: Wanted): (CardFolder & { score
   const byRole = new Map<string, string[]>();
   let score = -1, count = 0, most = understands(w) ? 0 : w.words.length;
   for (const name of names) {
-    const stem = name.replace(/\.[^.]+$/, ""), role = roleOf(stem) ?? folderRole;
+    // Without the machine's name, which can read as a sound: the SDS5's toms aren't snare drums (SD).
+    const stem = name.replace(/\.[^.]+$/, ""), role = roleOf(machinesIn(words(stem)).rest.join(" ")) ?? folderRole;
     const has = hasWords(`${dir.path}/${stem}`, w);
     if (!rightRole(role, w) || has < most) continue;
     let r = whole;

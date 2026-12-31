@@ -34,7 +34,7 @@ export const INSTRUCTIONS = `You're connected live to a Roland SP-404MKII over U
 - Sounds: start with find_sounds. It takes an idea ("80s new wave", "warm bass", "909 kick") and finds DOOM OS instruments, SD card samples and loaded pads, with the style's tempo and feel. Load your picks with load_kit (many pads, one undo) or load_sample. make_sound synthesises new ones.
 - DOOM OS instruments (FM, wave, poly, bass, 808, 909 and more): load_instrument and set_instrument. You can load them yourself. Don't send the person to the unit's menus for it.
 - Change: set_pad, chop_pad, pad_action, move_pad, write_pattern, write_chain, set_project, set_effect (by name), write_file, and more.
-- Beats: write patterns as grids, like A1 |x... x... x... x...| x4, and basslines and chords with a row per pitch, like B1 @Eb2 |x--. ....|. After writing one, offer to play it with play_pattern, and play it if they say yes. Don't send them to the unit's buttons for that.
+- Beats: write patterns as grids, like A1 |x... x... x... x...| x4, and basslines and chords with a row per pitch, like B1 @Eb2 |x--. .... x--. ....|. After writing one, offer to play it with play_pattern, and play it if they say yes. Don't send them to the unit's buttons for that.
 - Undo: every change is saved first, so try things freely. undo, redo and changes work across restarts.
 
 Firmware and bootloader files are refused. Pads and pattern slots are both A1..J16, but pattern bank C isn't pad bank C: say which you mean. Steps are 16th notes. sp404://guide has the limits and what else to read. With DOOM OS, read sp404://guide/doom-os before you look for answers about it anywhere else.`;

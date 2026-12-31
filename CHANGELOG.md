@@ -12,6 +12,31 @@ line to a commit message to choose the bump; the default is a patch.
 - **Sessions are recorded**, so you can find out later why something went wrong: what your agent asked for, what 404-agent made of it, what went to the 404 and what came back. `404-agent sessions` lists them, and `404-agent sessions show` goes through the last one. They stay on your computer. To turn it off: `404-agent config set sessions off`.
 - When a pattern's slot is in another bank than its sounds, `write_pattern` says so. An agent had put sounds on bank C and patterns in bank B, and said it was all on bank C.
 
+## 0.7.7 (2026-12-31)
+
+- **`404-agent setup claude` connects Claude Code by itself.** There's no second command to copy, and your private key isn't shown. Run it again to replace the connection. `--print` prints the line instead, for another computer.
+- On Linux, `404-agent doctor` lets your user open the 404 if they can't yet. You don't have to run `404-agent access` first.
+- **`404-agent account remove` disconnects one agent.** It used to take out every one with that name, and every Claude Code has the same name. `404-agent account` now shows an ID for each. If a name fits several, it lists them and removes nothing.
+- `setup` warns you when what it prints has a private key in it.
+- The README and the website say what to do after installing: open a new terminal on a Mac, and restart an agent that was open. PAD Note Out is optional, and the README says which buttons to press.
+
+- Safer: a firmware file's name with a dot or space at the end is refused too, because the card stores it without. Agents that come in through a server can't read or change 404-agent's own key and settings, wherever `SP404_AGENT_HOME` puts them.
+- Undo: a change that changed nothing isn't an undo step. Changes made by hand to files with accents in their names are noticed.
+- Pads: a start at or after the end is refused. Accents in names become plain letters the unit can show ("Café" is "Cafe").
+- Sound: surround files, like a film's, keep their centre channel. Levels are right for sounds on one side or out of phase.
+- Search: `find_sounds` opens likely folders on a slow card and doesn't read a machine's name as a sound. `find_files` finds names with brackets in them.
+- Connection: a call ends when its computer connects again, not ten minutes later. `events` works after a restart. `sudo 404-agent access` gives access to the person who ran it.
+
+<details><summary>Commits</summary>
+
+### Changes
+- Fixes from a review of 0.7: file safety, honest undo, sound levels and search (#25) ([e2050a5](https://github.com/silvabyte/404-agent/commit/e2050a568e03f33e301350a986c4c3d7d1be68bb))
+- Setup connects Claude Code by itself, and the quick start says every step (#27) ([b6ae4b1](https://github.com/silvabyte/404-agent/commit/b6ae4b13efe0d92967d8156067b7af3664ea6423))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.7.6...v0.7.7
+
 ## 0.7.6 (2026-12-31)
 
 - **404-agent runs on macOS and Windows.** Everything that worked on Linux does there too: serial, MIDI, hearing the unit, and the background link. It's a program of its own, so you only need git.

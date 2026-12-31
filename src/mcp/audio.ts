@@ -2,7 +2,7 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { Effect } from "effect";
-import { decodeAudio, encodeWav, ffmpegToWav, frames as pcmFrames, parseWav, peakDb, smpToPcm, type Pcm } from "../audio/pcm";
+import { decodeAudio, encodeWav, ffmpegToPcm, frames as pcmFrames, peakDb, smpToPcm, type Pcm } from "../audio/pcm";
 import { renderSynth, type SynthSpec } from "../audio/synth";
 import { attempt, problem, type UnitError } from "../errors";
 import type { ChangeInfo } from "../history/history";
@@ -14,8 +14,6 @@ import type { Computer } from "./tool";
 export const safeName = (n: string) => basename(n).replace(/[^\w.-]+/g, "_").replace(/\.wav$/i, "") || "sound";
 export const describePcm = (p: Pcm) => ({ seconds: Math.round((pcmFrames(p) / p.rate) * 1000) / 1000, channels: p.channels, rate: p.rate, peakDb: peakDb(p) });
 
-const filtered = (file: string, filters: string) => Effect.flatMap(ffmpegToWav(file, ["-af", filters, "-ar", "48000"]), (wav) => attempt(() => parseWav(wav)));
-
 let made = 0;
 /** Run a synthesised sound through ffmpeg filters, by way of a file that's gone afterwards. */
 const filteredSynth = (computer: Computer["Service"], pcm: Pcm, filters: string) => Effect.acquireUseRelease(
@@ -24,7 +22,7 @@ const filteredSynth = (computer: Computer["Service"], pcm: Pcm, filters: string)
     writeFileSync(tmp, encodeWav(pcm));
     return tmp;
   }),
-  (tmp) => filtered(tmp, filters),
+  (tmp) => ffmpegToPcm(tmp, filters),
   (tmp) => Effect.promise(() => Bun.file(tmp).delete().catch(() => {})),
 );
 
@@ -47,10 +45,7 @@ const fromCard = <A, E>({ session, computer }: Sources, path: string, use: (file
   );
 });
 
-const decode = (file: string, filters?: string) => Effect.gen(function* () {
-  const pcm = filters ? yield* filtered(file, filters) : yield* decodeAudio(file);
-  return pcm.channels > 2 ? yield* decodeAudio(file) : pcm;
-});
+const decode = (file: string, filters?: string) => (filters ? ffmpegToPcm(file, filters) : decodeAudio(file));
 
 type Sources = { computer: Computer["Service"]; session: LiveSession };
 
@@ -87,7 +82,7 @@ export class PadAudio {
   changed = (c: ChangeInfo) => {
     if ([...c.changed, ...c.drift].some((k) => k.startsWith("files/"))) this.forget();
     return {
-      change: `#${c.id} (commit ${c.commit}; undo with undo)`,
+      change: c.id === null ? "none: nothing changed, so there's nothing to undo" : `#${c.id} (commit ${c.commit}; undo with undo)`,
       ...(c.drift.length ? { changedOnUnitBefore: c.drift } : {}),
     };
   };

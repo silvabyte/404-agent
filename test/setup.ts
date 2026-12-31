@@ -8,6 +8,8 @@ import { onOwnClock } from "./clock";
 process.env.SP404_AGENT_TEST = "1";
 // The background link belongs to the person, not to a 404-agent folder, so a test that unlinked its own once took out theirs.
 process.env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), "404-agent-config-"));
+// `404-agent setup claude` changes Claude Code's settings. Not the person's.
+process.env.CLAUDE_CONFIG_DIR = mkdtempSync(join(tmpdir(), "404-agent-claude-"));
 
 const take = LiveSession.prototype.take;
 LiveSession.prototype.take = function (...args) {

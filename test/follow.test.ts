@@ -13,7 +13,7 @@ import type { FromComputer } from "../src/server/protocol";
 import type { LinkSocket } from "../src/server/store";
 import { onClock } from "./clock";
 import { PluggedUnit } from "./plugged";
-import { open } from "./run";
+import { open, run } from "./run";
 import { until } from "./wait";
 
 setDefaultTimeout(60_000);
@@ -171,9 +171,9 @@ test("a computer that was taken off its account stops, and doesn't make itself a
   const net = await network(), a = computer(net.url), b = computer(net.url);
   await a.cli("link", "--fake");
   await b.cli("link", (await a.cli("account", "code")).out.split("\n")[0]!, "--fake");
-  const id = /computer .* (\S+) +offline \(this one\)/;
-  expect((await b.cli("account")).out).toMatch(id);
-  await b.cli("account", "remove", /computer +(\S+)/.exec((await b.cli("account")).out)![1]!);
+  // Both have this computer's name, so it goes by the ID.
+  const id = /computer .* offline \(this one\) +(\w+)/.exec((await b.cli("account")).out)![1]!;
+  expect((await b.cli("account", "remove", id)).code).toBe(0);
   const link = b.link();
   await link.says("no longer on the account");
   await until(() => !link.running());
@@ -193,8 +193,24 @@ describe("which computer has the 404", () => {
       say("hello", false);
       return { plug: () => say("unit", true), unplug: () => say("unit", false), again: () => say("unit", true) };
     };
-    return { link, has: () => account.computer()?.state.name };
+    return { link, has: () => account.computer()?.state.name, account, sockets };
   }
+
+  test("a call to a connection that went dead ends when the computer connects again, not ten minutes later", () => onClock(async (clock) => {
+    const { link, account: acct, sockets } = account(clock.now);
+    link("home").plug();
+    const old = sockets[0]!, sent: string[] = [];
+    old.send = (m) => { sent.push(m); };
+    const call = run(acct.call("status", {})).then(() => "answered", (e) => String(e.message ?? e));
+    await clock.pass(1);
+    acct.message(old, JSON.stringify({ type: "ack", id: JSON.parse(sent[0]!).id }));
+    // The same computer, back on a new connection. The old one never says it closed.
+    await clock.pass(1000);
+    const again: LinkSocket = { ...old, state: { ...old.state, since: clock.now() }, send() {}, close() {} };
+    sockets.push(again);
+    acct.opened(again);
+    expect(await call).toContain("disconnected before it answered");
+  }));
 
   test("the last one it was plugged into, even if another went to sleep with it still in", () => onClock(async (clock) => {
     const { link, has } = account(clock.now);

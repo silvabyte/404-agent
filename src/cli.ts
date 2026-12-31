@@ -33,6 +33,7 @@ import { computerLayer, createServer, type ComputerOptions } from "./mcp/server"
 import { localClient, type LocalClient, type ToolResult } from "./mcp/local";
 import { remoteFiles } from "./mcp/files";
 import { LocalAccount, unreachable, type AccountError } from "./link/account";
+import { addToClaude, claudeCode } from "./link/claude";
 import { follow } from "./link/follow";
 import { Link } from "./link/link";
 import { askRelease, linkSocket as socketFor, listen } from "./link/release";
@@ -41,6 +42,7 @@ import { testRun } from "./link/mark";
 import { Recorder, recordings, type Via } from "./sessions/recorder";
 import { readRecording, story, summary } from "./sessions/show";
 import { SELF } from "./self";
+import type { KeyInfo } from "./server/account";
 import { DEFAULT_SERVER } from "./server/protocol";
 
 const HELP = `404-agent ${pkg.version}: connect Claude Code (or any MCP client) to a Roland SP-404MKII
@@ -50,13 +52,14 @@ Usage: 404-agent <command> [options]
 Start here
   doctor                 Find the unit and check access
   setup [claude|opencode|app|json]   Connect an agent (app: Claude Desktop, claude.ai and others)
-  access                 Linux: let your user open the 404 (asks for your password once; no logout)
+  setup claude --print   Print the line for Claude Code instead of running it (it has a private key in it)
+  access                 Linux: let your user open the 404 (doctor and setup do this too)
   link [CODE]            Link this computer, and keep it linked in the background
   unlink                 Stop that
   restart                Start the background link again
   account                Show your account: its agents and computers
   account code           Get a code for another computer or app
-  account remove NAME    Disconnect an agent or computer
+  account remove ID      Disconnect one agent or computer (its ID or name, from account)
   account delete         Delete the account
 
 Your own server
@@ -302,7 +305,8 @@ const cmdDoctor = Effect.fnUntraced(function* (): Command {
   const sp = flags.fake ? undefined : yield* attempt(() => findSp404Midi());
   if (!flags.fake) console.log(midis.length ? `midi: ${midis.map((m) => `${m.path}${m.name === m.path ? "" : ` [${m.name}]`}${m.path === sp?.path ? "  <- using" : ""}`).join("\n      ")}` : `midi: none found. Check that ${midiCheck()}.`);
   if (!ports.length && !flags.fake) return;
-  if (!flags.fake && process.platform === "linux" && !hasAccess(process.getuid!(), [...ports, ...(sp ? [sp] : [])].map((p) => p.path))) console.log(`access: your user can't open the 404 yet. Run: ${me} access`);
+  // A port of your own choice isn't one that access can open.
+  if (!given) yield* getAccess();
   yield* withDevice((d) => Effect.gen(function* () {
     const st = yield* d.client!.status();
     console.log(`unit: project ${st.project + 1}, bank ${"ABCDEFGHIJ"[st.bank]}, pad ${st.pad + 1}${st.workingMode ? " (menu screen)" : ""}; firmware mode: ${d.firmware}`);
@@ -531,14 +535,23 @@ const APPS: Record<string, string> = { claude: "Claude Code", opencode: "OpenCod
 const cmdSetup = Effect.fnUntraced(function* (client = "claude"): Command {
   if (!(client in APPS) && client !== "app") return yield* die("setup takes claude, opencode, app or json");
   const name = flags.name ?? (flags.fake ? "sp404-sim" : "sp404");
-  const print = (o: { claude: string; opencode: unknown; json: unknown }) => {
-    if (client === "claude") console.log(`Run this once:\n\n  ${o.claude}\n\nThen start claude. Starter prompts: /mcp__${name}__produce, jam, teach, practice, coach.`);
+  const print = (o: { claude: string[]; opencode: unknown; json: unknown }) => {
+    if (client === "claude") {
+      const claude = claudeCode(), failed = claude && !flags.print ? addToClaude(claude, name, o.claude) : null;
+      const next = `Start a new Claude Code session and ask for something. One that's already open sees the 404 after a restart (claude --continue keeps the conversation).\nStarter prompts: /mcp__${name}__produce, jam, teach, practice, coach.`;
+      if (claude && !flags.print && !failed) return console.log(`Connected Claude Code to the 404, as "${name}".\n\n${next}`);
+      if (failed) log(`Claude Code didn't take it: ${failed}`);
+      else if (!claude) log("Can't find the claude command here.");
+      // Double quotes around the key work in sh, PowerShell and cmd.
+      console.log(`Run this once, where you use Claude Code:\n\n  claude mcp add ${o.claude.map((x) => (/^Authorization: [\w -]+$/.test(x) ? `"${x}"` : quoted([x]))).join(" ")}\n\n${next}`);
+    }
     if (client === "opencode") {
       console.log(`Add this to ~/.config/opencode/opencode.json (or opencode.json in a project):\n`);
       console.log(JSON.stringify({ $schema: "https://opencode.ai/config.json", mcp: { [name]: o.opencode } }, null, 2));
       console.log(`\nThen start opencode. Starter prompts: /${name}:produce, jam, teach, practice, coach.`);
     }
     if (client === "json") console.log(JSON.stringify({ mcpServers: { [name]: o.json } }, null, 2));
+    if (!flags.local) log(`\nThere's a private key in that. Don't show it in a screenshot or video. If it gets out, find it with ${me} account and take it out with ${me} account remove ID.`);
   };
 
   if (flags.local) {
@@ -546,7 +559,7 @@ const cmdSetup = Effect.fnUntraced(function* (client = "claude"): Command {
     yield* getAccess();
     const command = [...SELF, "mcp", "--local", ...unitArgs()];
     return print({
-      claude: `claude mcp add -s user ${name} -- ${quoted(command)}`,
+      claude: ["-s", "user", name, "--", ...command],
       opencode: { type: "local", command, enabled: true },
       json: { command: command[0], args: command.slice(1) },
     });
@@ -564,7 +577,7 @@ const cmdSetup = Effect.fnUntraced(function* (client = "claude"): Command {
   }
   const authorization = `Bearer ${yield* a.agentKey(APPS[client]!)}`;
   print({
-    claude: `claude mcp add --transport http -s user ${name} ${url} --header "Authorization: ${authorization}"`,
+    claude: ["--transport", "http", "-s", "user", name, url, "--header", `Authorization: ${authorization}`],
     opencode: { type: "remote", url, headers: { Authorization: authorization }, oauth: false, enabled: true },
     json: { type: "http", url, headers: { Authorization: authorization } },
   });
@@ -624,7 +637,7 @@ const cmdLink = Effect.fnUntraced(function* (code?: string): Command {
     const agents = yield* a.join(code);
     console.log(agents.length ? `Linked. ${[...new Set(agents)].join(", ")} can use this 404 now.` : "Linked.");
     const i = yield* a.info(), others = i.keys.filter((k) => k.kind === "computer" && k.id !== i.me).map((k) => k.name);
-    if (others.length) console.log(`Also on this account: ${others.join(", ")}. Not yours? 404-agent account remove NAME`);
+    if (others.length) console.log(`Also on this account: ${others.join(", ")}. Not yours? Take it out with 404-agent account remove NAME`);
   } else if ((yield* a.ensure()).created) console.log(`Made your account on ${server}. Next: 404-agent setup claude`);
   yield* a.follow();
   console.log("Agents on this computer use the 404 wherever it's plugged in, also the ones that start 404-agent mcp themselves. Restart those, or reconnect them with /mcp in Claude Code.");
@@ -655,13 +668,23 @@ const cmdUnlink = Effect.map(Effect.andThen(account().unfollow(), flags.fake ? E
 /** After an update, so the background link runs the new version. */
 const cmdRestart = Effect.map(restartService, (was) => { console.log(was ? "Started the background link again." : "This computer isn't linked in the background."); });
 
+/** Enough of a key's id to tell it from the others. `account remove` takes it. */
+const shortId = (k: KeyInfo) => k.id.slice(0, 6);
+const day = (t: number) => new Date(t).toISOString().slice(0, 10);
+const keyLine = (k: KeyInfo) => `  ${k.kind.padEnd(8)}  ${k.name.padEnd(24)} added ${day(k.createdAt)}, last used ${k.lastUsedAt ? day(k.lastUsedAt) : "never"}  ${shortId(k)}`;
+
 const cmdAccount = Effect.fnUntraced(function* (op?: string, name?: string): Command {
   const a = account();
   if (!(yield* a.key)) return yield* die(`this computer has no account on ${server} yet. Run: 404-agent setup claude`);
   if (op === "code") return console.log(`${yield* a.code()}\n\nWorks once, for 15 minutes. Type it when an app asks. Or run 404-agent link CODE on another computer, and the 404 works from both, whichever it's plugged into.`);
   if (op === "remove") {
-    if (!name) return yield* die("remove needs a name from 404-agent account");
-    for (const k of yield* a.remove(name)) console.log(`Removed ${k.name}. It can't use this account any more.`);
+    if (!name) return yield* die("remove needs an ID or a name from 404-agent account");
+    // Several can have the same name (every Claude Code does), so only one is taken out at a time.
+    const { keys } = yield* a.info(), named = keys.filter((k) => k.name.toLowerCase() === name.toLowerCase());
+    const found = named.length ? named : keys.filter((k) => k.id.startsWith(name.toLowerCase()));
+    if (!found.length) return yield* die(`nothing on this account is called "${name}". See the names and IDs with 404-agent account`);
+    if (found.length > 1) return yield* die(`${found.length} on this account match "${name}". Remove the one you mean by its ID, e.g. 404-agent account remove ${shortId(found[0]!)}\n\n${found.map(keyLine).join("\n")}`);
+    for (const k of yield* a.remove(found[0]!.id)) console.log(`Removed ${k.name}. It can't use this account any more.`);
     return;
   }
   if (op === "delete") {
@@ -669,15 +692,16 @@ const cmdAccount = Effect.fnUntraced(function* (op?: string, name?: string): Com
     if (!flags.fake && serviceInstalled()) yield* stopService;
     return console.log("Deleted your account and its usage counts. Your undo history is still on this computer.");
   }
-  if (op) return yield* die("account takes code, remove NAME or delete");
+  if (op) return yield* die("account takes code, remove ID or delete");
   const i = yield* a.info();
   console.log(`Account ${i.id} on ${server}\n`);
   const on = new Map(i.computers.map((c) => [c.keyId, c]));
   for (const k of i.keys.filter((x) => x.kind === "computer")) {
     const c = on.get(k.id);
-    console.log(`  computer  ${k.name.padEnd(24)} ${c ? (c.unit.connected ? "linked, 404 plugged in" : "linked, no 404 plugged in") : "offline"}${k.id === i.me ? " (this one)" : ""}`);
+    console.log(`  computer  ${k.name.padEnd(24)} ${c ? (c.unit.connected ? "linked, 404 plugged in" : "linked, no 404 plugged in") : "offline"}${k.id === i.me ? " (this one)" : ""}  ${shortId(k)}`);
   }
-  for (const k of i.keys.filter((x) => x.kind !== "computer")) console.log(`  ${k.kind.padEnd(8)}  ${k.name.padEnd(24)} last used ${k.lastUsedAt ? new Date(k.lastUsedAt).toISOString().slice(0, 10) : "never"}  ${k.id.slice(0, 6)}`);
+  for (const k of i.keys.filter((x) => x.kind !== "computer")) console.log(keyLine(k));
+  console.log("\nTo disconnect one: 404-agent account remove ID (the last thing on its line)");
 });
 
 const cmdServe = Effect.fnUntraced(function* (): Command {

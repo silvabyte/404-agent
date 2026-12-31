@@ -137,7 +137,7 @@ export class Account {
     for (const k of rows) {
       this.sql.all("DELETE FROM keys WHERE id = ?", k.id);
       this.sql.all("DELETE FROM meta WHERE key IN (?, ?)", `app:${k.id}`, `at:${k.id}`);
-      for (const s of this.sockets()) if (s.state.keyId === k.id) s.close(CLOSED.revoked, "removed from the account");
+      for (const s of this.sockets()) if (s.state.keyId === k.id) this.drop(s, CLOSED.revoked, "removed from the account");
     }
     return rows.map(info);
   }
@@ -162,7 +162,7 @@ export class Account {
     this.sql.all("INSERT OR REPLACE INTO meta (key, value) VALUES ('moved', ?)", to);
     this.sql.all("DELETE FROM keys");
     // Its computers reconnect and land on the new account.
-    for (const s of this.sockets()) s.close(CLOSED.silent, "account joined another");
+    for (const s of this.sockets()) this.drop(s, CLOSED.silent, "account joined another");
   }
 
   // ---------------------------------------------------------------- OAuth codes
@@ -189,7 +189,13 @@ export class Account {
 
   /** A computer dialled in. The same computer's older socket (a dropped connection) is closed. */
   opened(socket: LinkSocket): void {
-    for (const s of this.sockets()) if (s !== socket && s.state.keyId === socket.state.keyId && s.state.since < socket.state.since) s.close(CLOSED.replaced, "connected again");
+    for (const s of this.sockets()) if (s !== socket && s.state.keyId === socket.state.keyId && s.state.since < socket.state.since) this.drop(s, CLOSED.replaced, "connected again");
+  }
+
+  /** Close a computer's socket from this end. Its calls end now: the close only comes back when the other end answers it, and a dropped connection never does. */
+  private drop(socket: LinkSocket, code: number, why: string): void {
+    this.closed(socket);
+    socket.close(code, why);
   }
 
   closed(socket: LinkSocket): void {

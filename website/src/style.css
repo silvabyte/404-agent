@@ -199,6 +199,7 @@ mark.ok::before { background: var(--ok); }
 
 .say { margin: 0 0 22px; color: var(--dim); }
 .say::before { content: "\25B8"; color: var(--acc); margin-right: 10px; }
+.say.step { margin: 16px 0; }
 .say q { color: var(--fg); quotes: none; }
 
 /* ---------------------------------------------------------------- conversation log */

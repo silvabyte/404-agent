@@ -14,6 +14,8 @@ Website: [404agent.dev](https://404agent.dev)
 
 > Set up 404-agent from https://github.com/silvabyte/404-agent for my SP-404MKII. Follow its README.
 
+When it's done, restart your agent. A session that's already open doesn't see the 404 until then. In Claude Code, `claude --continue` brings the conversation back.
+
 **Or do it yourself:**
 
 1. **Install it.**
@@ -30,23 +32,28 @@ Website: [404agent.dev](https://404agent.dev)
    ```sh
    curl -fsSL https://404agent.dev/install.sh | sh
    ```
-2. **Linux only: let your user open the 404's USB port.** It asks for your password, once. You don't have to log out or restart. macOS and Windows need no driver and no permission for this.
-   ```sh
-   404-agent access
-   ```
-3. **Plug the 404 straight into the computer** with USB-C. Don't use a hub. Then power it on.
-4. **On the 404, turn on pad notes:** `UTILITY > SYSTEM > MIDI > PAD Note Out: ON`.
-5. **Check it:**
+   **On a Mac, open a new terminal when it's done.** The one you installed from can't find `404-agent` yet.
+2. **Plug the 404 straight into the computer** with USB-C. Don't use a hub. Then power it on.
+3. **Check it:**
    ```sh
    404-agent doctor
    ```
-   You should see a serial port and a MIDI port marked `<- using`. If not, see [Troubleshooting](#troubleshooting).
-6. **Connect your agent:**
+   Look for a line like `unit: project 1, bank A, pad 1`. That's what's selected on your 404, so it's connected. If it's not there, see [Troubleshooting](#troubleshooting).
+
+   On Linux, it asks for your password the first time, to let your user open the 404's USB port. You don't have to log out or restart. macOS and Windows don't need this.
+4. **Connect your agent.** For Claude Code:
    ```sh
-   404-agent setup claude     # or: setup opencode, setup app
+   404-agent setup claude
    ```
-   Run what it prints. With DOOM OS, add `--firmware doomos`.
-7. Start your agent and ask for something.
+   With DOOM OS: `404-agent setup claude --firmware doomos`. For another agent, see [Connect more agents](#connect-more-agents).
+5. **Start your agent and ask for something.** If it was already open, restart it first.
+
+**Optional: let it feel how hard you hit.** Your agent hears your pad hits either way. With pad notes on, it also gets velocity and exact timing, which it needs to tell you if you're rushing. On the 404:
+
+1. Hold `SHIFT` and press pad 13 to open UTILITY.
+2. Turn `VALUE` to SYSTEM and press it.
+3. Turn `CTRL 3` to the MIDI tab.
+4. Set PAD Note Out to ON.
 
 Your agent talks to `https://mcp.404agent.dev`, and the server passes each request to the computer your 404 is plugged into. Want it all on your own machine? See [Run it yourself](#run-it-yourself).
 
@@ -54,10 +61,16 @@ Your agent talks to `https://mcp.404agent.dev`, and the server passes each reque
 
 | Agent | How |
 |---|---|
-| Claude Code | `404-agent setup claude`, then run what it prints |
+| Claude Code | `404-agent setup claude` |
 | OpenCode | `404-agent setup opencode`, then paste what it prints |
 | Claude Desktop, claude.ai, ChatGPT | `404-agent setup app`, then follow what it prints |
 | Other apps | `404-agent setup json` for a config, or give the app `https://mcp.404agent.dev/mcp` |
+
+Restart an agent that was already open. For Claude Code on another computer, `404-agent setup claude --print` gives you a line to run there.
+
+**What `setup` prints has a private key in it**, for OpenCode, `json` and `--print`. Anyone with the key can use your 404 through the server, so keep it out of screenshots and videos. If it gets out, [disconnect that one](#your-account) and run `setup` again. `setup claude` doesn't show the key.
+
+With DOOM OS, add `--firmware doomos` to the `setup` command, whichever agent it's for.
 
 You can also start from the agent, on any computer:
 
@@ -88,12 +101,12 @@ There's no sign-up. Your account is made the first time you connect. It has no n
 ```sh
 404-agent account                 # your agents and computers
 404-agent account code            # a code for another computer or app (works once, 15 minutes)
-404-agent account remove NAME     # disconnect an agent or computer
+404-agent account remove ID       # disconnect one agent or computer
 404-agent account delete          # delete the account
 404-agent unlink                  # stop linking this computer
 ```
 
-- **Each agent has its own key.** Remove one and the others keep working.
+- **Each agent has its own key.** Remove one and the others keep working. `404-agent account` shows each one's ID, and when it was added and last used. The name works too, if only one has it.
 - **Your computer's key never leaves it.** It signs every request, and each signature works once.
 - **Your computer dials out.** No open ports.
 - **Agents that come in through a server can't touch hidden files** (like `~/.ssh`, `~/Library` or `AppData`), and can't overwrite files on your computer.
@@ -187,7 +200,7 @@ Or let your agent look: "Run `404-agent sessions show` and find out why that pat
 
 ## DOOM OS
 
-Use `--firmware doomos`. Pad hits, playback, reading and snapshots work the same as on stock, and snapshots keep DOOM OS's own project data. The first time it writes a pattern, the agent asks you to check that DOOM OS shows it right, and remembers your answer. If something looks wrong, undo.
+Connect your agent with `404-agent setup claude --firmware doomos` (or `setup opencode`, `setup app`). Already connected? Run it again with that added. Pad hits, playback, reading and snapshots work the same as on stock, and snapshots keep DOOM OS's own project data. The first time it writes a pattern, the agent asks you to check that DOOM OS shows it right, and remembers your answer. If something looks wrong, undo.
 
 The agent loads DOOM OS's instruments onto pads for you: FM, wave, poly, bass, mallets, and the 808 and 909 drums, one at a time or as a kit. It can change their settings and write basslines and melodies for them, and you can edit them in DOOM OS as usual. The kits that come with DOOM OS you load on the unit once; the agent can then copy them to other projects. [How it works](docs/doom-os-bindings.md)
 
@@ -195,6 +208,8 @@ The agent loads DOOM OS's instruments onto pads for you: FM, wave, poly, bass, m
 
 | Problem | Fix |
 |---|---|
+| `404-agent`: command not found | Open a new terminal. On Linux, if that doesn't help, add `~/.local/bin` to your PATH. |
+| Your agent doesn't see the 404 | Restart the agent. Still nothing? Run `404-agent setup claude` again (or `setup opencode`). |
 | `doctor` finds no serial port | Plug in without a hub and power the unit on. |
 | You unplugged the 404 or turned it off | Plug it back in and turn it on. 404-agent reconnects within a few seconds. If a change was cut short, undo takes it back. |
 | "Another program has the port open" | Close it. Roland's SP-404MKII app and 404-agent can't both use the 404. |
@@ -204,7 +219,7 @@ The agent loads DOOM OS's instruments onto pads for you: FM, wave, poly, bass, m
 | macOS: the agent can't hear the 404 | macOS asks once whether 404-agent may use the microphone, because the 404 is a sound input. To change it: System Settings > Privacy & Security > Microphone. An update can make it ask again. |
 | Windows: the agent can't hear the 404 | Turn on Settings > Privacy & security > Microphone > Let desktop apps access your microphone. |
 | MIDI port `EBUSY` | Close the other program using it (a DAW in raw MIDI mode, `amidi --dump`, `a2jmidid`). |
-| No velocity on pad hits | Turn on PAD Note Out (step 4). |
+| No velocity on pad hits | Turn on PAD Note Out: hold `SHIFT` and press pad 13, then SYSTEM, the MIDI tab. See the end of [Get started](#get-started). |
 | Your 404 uses MIDI Mode B | Add `--midi-mode B`. |
 | Loading mp3/flac fails | Install `ffmpeg`: `sudo pacman -S ffmpeg`, `brew install ffmpeg` or `winget install Gyan.FFmpeg`. Then run `404-agent link` again from a new terminal. |
 | Your agent says no linked computer has the 404 | Plug it into a linked one, or [link the computer it's in](#more-than-one-computer). |
@@ -219,7 +234,7 @@ The background link is a systemd user service on Linux, a launchd agent on macOS
 
 ```sh
 404-agent doctor              # find the unit and check access
-404-agent access              # Linux: let your user open the unit
+404-agent access              # Linux: let your user open the unit (doctor and setup do this too)
 404-agent setup opencode      # connect an agent (claude, opencode, app, json)
 404-agent link                # link this computer's 404 again
 404-agent account             # your agents and computers

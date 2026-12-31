@@ -70,19 +70,32 @@
         <pre>Set up 404-agent from <a href="https://github.com/silvabyte/404-agent">https://github.com/silvabyte/404-agent</a> for my SP-404MKII. Follow its README.</pre>
         <button class="copy">copy</button>
       </div>
-      <div class="copybox" data-panel="terminal" hidden>
-        <pre><span class="p">$ </span>curl -fsSL https://404agent.dev/install.sh | sh
-<span class="p">$ </span>404-agent doctor
-<span class="p">$ </span>404-agent setup claude   <span class="c"># or: setup opencode, setup app</span></pre>
-        <button class="copy">copy</button>
+      <div data-panel="terminal" hidden>
+        <div class="copybox">
+          <pre><span class="p">$ </span>curl -fsSL https://404agent.dev/install.sh | sh</pre>
+          <button class="copy">copy</button>
+        </div>
+        <p class="say step">plug in the 404 and turn it on. on a mac, open a new terminal. then:</p>
+        <div class="copybox">
+          <pre><span class="p">$ </span>404-agent doctor         <span class="c"># finds your 404. linux asks for your password once</span>
+<span class="p">$ </span>404-agent setup claude   <span class="c"># connects claude code</span></pre>
+          <button class="copy">copy</button>
+        </div>
       </div>
-      <div class="copybox" data-panel="windows" hidden>
-        <pre><span class="p">&gt; </span>irm https://404agent.dev/install.ps1 | iex
-<span class="p">&gt; </span>404-agent doctor
-<span class="p">&gt; </span>404-agent setup claude   <span class="c"># or: setup opencode, setup app</span></pre>
-        <button class="copy">copy</button>
+      <div data-panel="windows" hidden>
+        <div class="copybox">
+          <pre><span class="p">&gt; </span>irm https://404agent.dev/install.ps1 | iex</pre>
+          <button class="copy">copy</button>
+        </div>
+        <p class="say step">in PowerShell. plug in the 404 and turn it on, then:</p>
+        <div class="copybox">
+          <pre><span class="p">&gt; </span>404-agent doctor         <span class="c"># finds your 404</span>
+<span class="p">&gt; </span>404-agent setup claude   <span class="c"># connects claude code</span></pre>
+          <button class="copy">copy</button>
+        </div>
       </div>
     </div>
+    <p class="say step">then restart your agent if it was open, and ask for something. <a href="#agents">using another agent?</a></p>
 
     <div class="actions">
       <a class="gh" href="https://github.com/silvabyte/404-agent">
@@ -168,7 +181,7 @@
   <section class="sec" id="agents">
     <div class="side">
       <h2>use the AI<br>you already use.</h2>
-      <p>works with any AI app that supports MCP. one command sets it up.</p>
+      <p>works with any AI app that supports MCP. one command connects claude code. for the others, it gives you what to paste.</p>
       <p>no sign-up. your account is made the first time you connect.</p>
     </div>
     <div>
@@ -178,7 +191,7 @@
         <tr><td>claude desktop, claude.ai, chatgpt</td><td><code>404-agent setup app</code></td></tr>
         <tr><td>other apps</td><td>use the address <code>https://mcp.404agent.dev/mcp</code></td></tr>
         <tr><td>your own server</td><td>on your computer or anywhere you like. <a href="https://github.com/silvabyte/404-agent#run-it-yourself">here's how</a></td></tr>
-        <tr><td>firmware</td><td>stock 5.52, or DOOM OS with <code>--firmware doomos</code></td></tr>
+        <tr><td>firmware</td><td>stock 5.52, or DOOM OS with <code>404-agent setup claude --firmware doomos</code></td></tr>
         <tr><td>computer</td><td>mac, windows or linux, with the 404 plugged straight in over USB-C</td></tr>
       </table>
       <p class="say">or start from a ready-made first message:</p>
