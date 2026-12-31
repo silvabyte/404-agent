@@ -3,6 +3,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodeAudio, encodeWav, frames, hasFfmpeg, parseWav, pcmToSmp, smpToPcm } from "../src/audio/pcm";
+import { heard } from "../src/analysis/hearing";
+import { analyzeSample } from "../src/analysis/sample";
 import { renderSynth } from "../src/audio/synth";
 import { parseSmpHeader } from "../src/formats/smp";
 import { blockFromPadconf, describeBlock, diffBlocks, newSampleBlock, planEdit } from "../src/formats/padblock";
@@ -39,6 +41,28 @@ describe("audio", () => {
     const p = await run(decodeAudio(path));
     expect(p.rate).toBe(48000);
     expect(Math.abs(frames(p) - 48000)).toBeLessThan(64);
+  });
+
+  test("surround files come out as stereo with their sound, not silent or refused", async () => {
+    if (!hasFfmpeg()) return;
+    const path = join(tmp, "surround.wav"), n = 4800;
+    // 5.1 at the unit's rate, with the sound in the centre channel only.
+    writeFileSync(path, encodeWav({ rate: 48000, channels: 6, samples: Int16Array.from({ length: n * 6 }, (_, i) => (i % 6 === 2 ? Math.round(Math.sin(i / 6 / 20) * 20000) : 0)) }));
+    const p = await run(decodeAudio(path));
+    expect(p).toMatchObject({ rate: 48000, channels: 2 });
+    expect(frames(p)).toBe(n);
+    expect(analyzeSample(p).peakDb).toBeGreaterThan(-20);
+  });
+
+  test("how loud it is doesn't depend on where it sits between the speakers", () => {
+    const tone = (i: number) => Math.round(Math.sin(i / 20) * 16384);
+    const stereo = (left: number, right: number) => ({ rate: 48000, channels: 2, samples: Int16Array.from({ length: 9600 }, (_, i) => tone(i >> 1) * (i % 2 ? right : left)) });
+    const centre = analyzeSample(stereo(1, 1));
+    // Hard left, and out of phase: a mono mix reads these 6 dB low and silent.
+    for (const p of [stereo(1, 0), stereo(1, -1)]) {
+      expect(analyzeSample(p)).toMatchObject({ peakDb: centre.peakDb, rmsDb: centre.rmsDb, silence: centre.silence });
+      expect(heard(p)).toMatchObject({ silent: false, peakDb: heard(stereo(1, 1)).peakDb });
+    }
   });
 
   test("the synth is deterministic and normalised", () => {

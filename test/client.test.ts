@@ -147,6 +147,10 @@ describe("write guard: only firmware and bootloader files are off limits", () =>
   test("firmware is never writable", async () => {
     for (const p of ["SD:SP404MKII_APP1.bin", "SD:SP404MKII_APP1W.bin", "SD:SP404MKII_APP0.bin", "SD:sp404mkii_app1u.bin", "SD:MIRXRT1060-EVK.bin", "QSPI.bin", "FCTRY/FACTORY.SVD", "SD:x.bin", "SD:sub/update.upd", "/SP404REMOTE//SD:SP404MKII_APP1.bin", "ROLAND/../SD:SP404MKII_APP1.bin"]) await refuse(p);
   });
+  test("a name FAT stores as a firmware file's is refused too: it drops dots and spaces from the end", async () => {
+    for (const p of ["SD:QSPI.bin.", "SD:_rec.bin ", "SD:x.bin..", "SD:update.upd. ", "SD:sub/update.upd.", "SD:FCTRY./x.dat", "QSPI.bin .", "SD:IMPORT/_norm.bin."]) await refuse(p);
+    for (const p of ["SD:IMPORT/take 1 .wav", "SD:IMPORT/a.b.wav", "SD:IMPORT/bin./loop.wav"]) await run(assertWritable(p));
+  });
   test("everything else is the agent's to change", async () => {
     for (const p of [
       "ROLAND/SP-404MKII/PROJECT_16/PTN/PTN00160.BIN", "ROLAND/SP-404MKII/PROJECT_01/PTN/PATTERNCHAIN_03.CHN", "SD:IMPORT/loop.wav",

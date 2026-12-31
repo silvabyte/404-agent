@@ -219,7 +219,7 @@
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "properties": {
     "grid": {
-     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop. A pad can have a row for each pitch, written after it: \"B1 @+3 |x--. ....|\" is 3 semitones up (-12 to 12), and \"B1 @Eb2 |...|\" is a note, for a pad with an instrument that plays notes",
+     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop. A pad can have a row for each pitch, written after it: \"B1 @+3 |x--. .... x--. ....|\" is 3 semitones up (-12 to 12), and \"B1 @Eb2 |...|\" is a note, for a pad with an instrument that plays notes",
      "type": "string",
      "maxLength": 20000
     },
@@ -549,7 +549,7 @@
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "properties": {
     "grid": {
-     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop. A pad can have a row for each pitch, written after it: \"B1 @+3 |x--. ....|\" is 3 semitones up (-12 to 12), and \"B1 @Eb2 |...|\" is a note, for a pad with an instrument that plays notes",
+     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop. A pad can have a row for each pitch, written after it: \"B1 @+3 |x--. .... x--. ....|\" is 3 semitones up (-12 to 12), and \"B1 @Eb2 |...|\" is a note, for a pad with an instrument that plays notes",
      "type": "string",
      "maxLength": 20000
     },
@@ -781,7 +781,7 @@
    "$schema": "https://json-schema.org/draft/2020-12/schema",
    "properties": {
     "grid": {
-     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop. A pad can have a row for each pitch, written after it: \"B1 @+3 |x--. ....|\" is 3 semitones up (-12 to 12), and \"B1 @Eb2 |...|\" is a note, for a pad with an instrument that plays notes",
+     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop. A pad can have a row for each pitch, written after it: \"B1 @+3 |x--. .... x--. ....|\" is 3 semitones up (-12 to 12), and \"B1 @Eb2 |...|\" is a note, for a pad with an instrument that plays notes",
      "type": "string",
      "maxLength": 20000
     },
@@ -905,7 +905,7 @@
  {
   "name": "write_pattern",
   "title": "Write a pattern to the unit",
-  "description": "Write a pattern slot, replacing it, from a grid (the easiest way), step notes, or a .BIN file from capture_playing. To change a pattern, set startFrom and give only the rows to replace: the other pads keep their exact timing and velocity. A row of rests clears a pad. Basslines, melodies and chords: give a pad a row per pitch, like B1 @Eb2 |x--. ....| (instruments) or B1 @+3 |...| (any pad). Undoable.",
+  "description": "Write a pattern slot, replacing it, from a grid (the easiest way), step notes, or a .BIN file from capture_playing. To change a pattern, set startFrom and give only the rows to replace: the other pads keep their exact timing and velocity. A row of rests clears a pad. Basslines, melodies and chords: give a pad a row per pitch, like B1 @Eb2 |x--. .... x--. ....| (instruments) or B1 @+3 |...| (any pad). Undoable.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -915,7 +915,7 @@
      "description": "Pattern slot A1..J16"
     },
     "grid": {
-     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop. A pad can have a row for each pitch, written after it: \"B1 @+3 |x--. ....|\" is 3 semitones up (-12 to 12), and \"B1 @Eb2 |...|\" is a note, for a pad with an instrument that plays notes",
+     "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop. A pad can have a row for each pitch, written after it: \"B1 @+3 |x--. .... x--. ....|\" is 3 semitones up (-12 to 12), and \"B1 @Eb2 |...|\" is a note, for a pad with an instrument that plays notes",
      "type": "string",
      "maxLength": 20000
     },
