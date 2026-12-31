@@ -15,6 +15,12 @@ export function parsePadLabel(label: string): number {
   return bank * 16 + pad - 1;
 }
 
+/**
+ * A name in the letters the unit has: plain ASCII. Accents come off (CAFÉ is CAFE) and anything else is a _. Sent as it
+ * was, a name's é would be two bytes that read back as two other letters.
+ */
+export const unitName = (name: string) => name.normalize("NFKD").replace(/\p{M}+/gu, "").replace(/[^\x20-\x7e]/gu, "_");
+
 /** Pattern slots use the same A1..J16 addressing. PTN file number = slot + 1. */
 export const patternFileName = (slot: number) => `PTN${String(slot + 1).padStart(5, "0")}.BIN`;
 

@@ -20,6 +20,22 @@ export function mono(p: Pcm): Float32Array {
   return out;
 }
 
+/**
+ * How loud it is where it's loudest: each frame's highest level in any channel, and the mean power of the loudest channel.
+ * A mono mix reads a sound panned to one side 6 dB low, and two channels that cancel as silence.
+ */
+export function levels(p: Pcm): { peaks: Float32Array; peak: number; power: number } {
+  const n = pcmFrames(p), peaks = new Float32Array(n), sums = new Float64Array(p.channels);
+  let peak = 0;
+  for (let i = 0; i < n; i++) for (let c = 0; c < p.channels; c++) {
+    const v = p.samples[i * p.channels + c]! / 32768, a = Math.abs(v);
+    sums[c]! += v * v;
+    if (a > peaks[i]!) peaks[i] = a;
+    if (a > peak) peak = a;
+  }
+  return { peaks, peak, power: n ? Math.max(...sums) / n : 0 };
+}
+
 /** Power to dB, rounded, with silence at -120 (JSON has no -Infinity). */
 const db = (x: number) => Math.max(-120, x > 0 ? Math.round(10 * Math.log10(x) * 10) / 10 : -120);
 
@@ -172,22 +188,20 @@ export interface SampleReport {
 }
 
 export function analyzeSample(p: Pcm): SampleReport {
-  const x = mono(p);
-  const n = x.length;
-  let peak = 0, sum = 0;
-  for (let i = 0; i < n; i++) { const a = Math.abs(x[i]!); if (a > peak) peak = a; sum += x[i]! * x[i]!; }
+  const { peaks, peak, power } = levels(p);
+  const n = peaks.length;
   const gate = 10 ** (-50 / 20);
   let lead = 0;
-  while (lead < n && Math.abs(x[lead]!) < gate) lead++;
+  while (lead < n && peaks[lead]! < gate) lead++;
   let trail = 0;
-  while (trail < n - lead && Math.abs(x[n - 1 - trail]!) < gate) trail++;
+  while (trail < n - lead && peaks[n - 1 - trail]! < gate) trail++;
   const onsets = detectOnsets(p);
   return {
     seconds: Math.round((n / p.rate) * 1000) / 1000,
     frames: n,
     channels: p.channels,
     peakDb: db(peak * peak),
-    rmsDb: n ? db(sum / n) : -120,
+    rmsDb: db(power),
     silence: { leadingFrames: lead, trailingFrames: trail },
     transients: onsets.length,
     onsets: onsets.slice(0, 32).map((o) => ({ frame: o.frame, ms: Math.round((o.frame / p.rate) * 10000) / 10, peakDb: o.peakDb })),

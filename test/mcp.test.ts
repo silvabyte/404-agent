@@ -572,6 +572,75 @@ describe("mcp server", () => {
     expect((await call("delete_pattern", { slot: "J16" })).isError).toBe(true);
   });
 
+  test("a change that changes nothing isn't one to undo: undo still takes back the last real change", async () => {
+    const { call } = await connect();
+    expect((await call("set_pad", { pad: "A1", settings: { level: 50 } })).data.change).toContain("#1");
+    // The unit already has all of these.
+    for (const [tool, args] of [
+      ["set_pad", { pad: "A1", settings: { level: 50 } }],
+      ["set_project", {}],
+      ["pad_action", { pad: "B5", action: "delete" }],
+      ["move_pad", { from: "A1", to: "A1" }],
+    ] as const) {
+      const r = await call(tool, args);
+      expect(r.isError).toBe(false);
+      expect(r.data.change).toContain("nothing to undo");
+    }
+    expect((await call("changes")).data).toMatchObject({ undoDepth: 1, undo: [{ id: 1 }] });
+    expect((await call("undo")).data.undone).toMatchObject([{ id: 1 }]);
+    expect((await call("read_pad", { pad: "A1" })).data.level).toBe(127);
+    // Nor does it take away what can be redone.
+    await call("set_pad", { pad: "A1", settings: { level: 127 } });
+    expect((await call("redo")).data.redone).toMatchObject([{ id: 1 }]);
+    expect((await call("read_pad", { pad: "A1" })).data.level).toBe(50);
+  });
+
+  test("a pad's start has to come before its end, whichever is moved", async () => {
+    const { call } = await connect();
+    const { end } = (await call("read_pad", { pad: "A1" })).data;
+    for (const settings of [{ start: 20, end: 10 }, { start: end }, { end: 0 }]) {
+      const r = await call("set_pad", { pad: "A1", settings });
+      expect(r.isError).toBe(true);
+      expect(r.text).toContain("has to come before end");
+    }
+    expect((await call("set_pad", { pad: "A1", settings: { start: 100, end: 2000 } })).data.settings).toMatchObject({ start: 100, end: 2000 });
+    expect((await call("changes")).data.undoDepth).toBe(1);
+  });
+
+  test("names are written as the unit can show them, and files are found whatever is between their words", async () => {
+    const { call, session } = await connect();
+    // The unit's names are ASCII: an accent is dropped, not written as a byte it shows as something else.
+    expect((await call("set_pad", { pad: "A1", settings: { name: "Café Señor" } })).isError).toBeFalsy();
+    expect((await call("read_pad", { pad: "A1" })).text).toContain("Cafe Senor");
+    for (const f of ["Kick (909) [dry].wav", "Kick+808.wav"]) session.fake!.putFile(`sd:IMPORT/odd/${f}`, new Uint8Array(4));
+    expect((await call("find_files", { query: "kick 909 dry" })).data.found).toEqual(["SD:IMPORT/odd/Kick (909) [dry].wav"]);
+    expect((await call("find_files", { query: "kick (808)" })).data.found).toEqual(["SD:IMPORT/odd/Kick+808.wav"]);
+  });
+
+  test("a file changed by hand is noticed whatever its name: git escapes names that aren't ASCII", async () => {
+    const { call, session } = await connect();
+    for (const name of ["loop.txt", "café señor.txt"]) {
+      const path = `SD:IMPORT/${name}`;
+      await call("write_file", { path, text: "one" });
+      session.fake!.putFile(`sd:IMPORT/${name}`, new TextEncoder().encode("by hand"));
+      expect((await call("write_file", { path, text: "two" })).data.changedOnUnitBefore).toEqual([`files/sd/IMPORT/${name}`]);
+    }
+    expect((await call("undo")).data.undone[0].warnings).toBeUndefined();
+    expect(new TextDecoder().decode(session.fake!.files.get("sd:IMPORT/café señor.txt")!)).toBe("by hand");
+  });
+
+  test("a cursor from before the server restarted gets what has happened since, not silence", async () => {
+    const { call, session } = await connect();
+    session.fake!.hit(0);
+    await until(() => session.events.since(0, { types: ["pad"] }).length > 0);
+    const { cursor } = session.events;
+    // Left over from a server that had seen far more.
+    const stale = await call("events", { since: cursor + 5000, types: ["pad"] });
+    expect(stale.text).toContain(`cursor: ${cursor}`);
+    expect(stale.text).toMatch(/events: 1\n.*\n.*A1/);
+    expect((await call("events", { since: cursor, types: ["pad"] })).text).toContain("events: 0");
+  });
+
   test("snapshot and history go to the local git store", async () => {
     const { call } = await connect({ firmware: "doomos" });
     const s = (await call("snapshot")).data;

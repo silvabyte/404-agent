@@ -105,7 +105,8 @@ test("every tool's answer fits its budget on a full unit after a busy minute", (
   expect(size(all.text)).toBeLessThan(MOST + 300);
   expect(size(more.text)).toBeLessThan(MOST + 300);
   expect(more.text).toContain("Ask for less at a time");
-}), 60_000);
+  // Only there to stop a hang: it runs git hundreds of times, which takes a Windows runner 35 s on a good day.
+}), 180_000);
 
 test("what every conversation starts with fits its budget: tools, instructions, and each page of the guide", async () => {
   const { client } = await connect({ firmware: "doomos" });

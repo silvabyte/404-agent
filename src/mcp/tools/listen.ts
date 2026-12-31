@@ -64,7 +64,9 @@ export function listenTools(kit: Kit) {
     yield* Effect.forkDetach(session.ensure(), { startImmediately: true });
     const t: LiveEventType[] = types?.length ? types : NEWS;
     // No cursor: when waiting or listening, return what happens next; otherwise, the recent past.
-    const base = since ?? (waitMs || listenMs ? session.events.cursor : Math.max(0, session.events.cursor - (limit ?? 200)));
+    // A cursor from before this server started is ahead of it, and nothing would ever come after it.
+    const from = since !== undefined && since > session.events.cursor ? 0 : since;
+    const base = from ?? (waitMs || listenMs ? session.events.cursor : Math.max(0, session.events.cursor - (limit ?? 200)));
     if (listenMs) yield* waitAWhile(listenMs, ctx);
     if (waitMs && !listenMs) yield* session.events.wait(base, waitMs, t, pauseMs ?? PAUSE_MS);
     // Together, so that nothing falls between them while the names are checked.

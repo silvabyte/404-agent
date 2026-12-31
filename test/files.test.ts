@@ -44,6 +44,15 @@ describe("files over a server", () => {
     expect(await run(files.read(`${home.toUpperCase()}\\KITS\\kick.wav`))).toEndWith("kits\\kick.wav");
   });
 
+  test("404-agent's own folder gives up its sounds and nothing else, also when it isn't hidden", async () => {
+    const seen = join(home, "404"), there = remoteFiles(seen, home, [home]);
+    mkdirSync(join(seen, "sounds"), { recursive: true });
+    for (const f of ["account.json", "sounds/a.wav"]) writeFileSync(join(seen, f), "x");
+    expect(await run(there.read("~/404/sounds/a.wav"))).toEndWith("a.wav");
+    for (const p of ["~/404/account.json", "~/404/sounds/../account.json"]) await expect(run(there.read(p))).rejects.toThrow("404-agent's own");
+    await expect(run(there.write("~/404/config.json"))).rejects.toThrow("404-agent's own");
+  });
+
   test("saves only new, visible files", async () => {
     expect(slashes(await run(files.write("~/Music/new.wav")))).toEndWith("/Music/new.wav");
     await expect(run(files.write("~/kits/kick.wav"))).rejects.toThrow("already exists");

@@ -3,7 +3,7 @@
  * words + a 32-byte name; PADCONF.BIN keeps the same words big-endian at 0x10), and the
  * global set-parameters that change them. Source: SparkyMK2 docs/re/03-parameters.md.
  */
-import { BANKS } from "./pads";
+import { BANKS, unitName } from "./pads";
 import type { SetParam } from "./padblock";
 
 export const SETTINGS_WORDS = 28;
@@ -125,7 +125,7 @@ export function planSettings(cur: ProjectSettings, e: SettingsEdit): { next: Pro
     if (b.protect !== undefined) { params.push({ id: ID_BANK_PROTECT + k, value: b.protect ? 1 : 0 }); next.banks[k]!.protect = b.protect; }
   }
   let name: string | undefined;
-  if (e.name !== undefined) { name = e.name.slice(0, 32); next.name = name.trimEnd(); }
+  if (e.name !== undefined) { name = unitName(e.name).slice(0, 32); next.name = name.trimEnd(); }
   return { next, params, name };
 }
 

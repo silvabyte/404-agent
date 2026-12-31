@@ -10,6 +10,8 @@
  *   49..64 chop points 1-16 (frames, -1 = unused)
  *   65..80 more params (66 Groove, 67 Rate, 68 Humanize, 69 id 8D)
  */
+import { unitName } from "./pads";
+
 export const BLOCK_LEN = 327;
 export const BODY_LEN = 324;
 /** The part of the block the host sends back after an import (prefix, fields and name). */
@@ -121,7 +123,7 @@ export const rawName = (b: PadBlock): Uint8Array => b.body.slice(NAME_AT, NAME_A
 
 export function setName(b: PadBlock, name: string): void {
   const n = new Uint8Array(NAME_LEN).fill(0x20);
-  n.set(new TextEncoder().encode(name.slice(0, NAME_LEN - 1)).slice(0, NAME_LEN - 1));
+  n.set(new TextEncoder().encode(unitName(name).slice(0, NAME_LEN - 1)));
   n[NAME_LEN - 1] = 0;
   b.body.set(n, NAME_AT);
 }
@@ -268,6 +270,9 @@ export function planEdit(cur: PadBlock, e: PadEdit, channels: number): { next: P
   marker(e.start, ID_START, 1, "start");
   marker(e.end, ID_END, 2, "end");
   marker(e.loopTop, ID_LOOP_TOP, WORD_LOOP_TOP, "loopTop");
+  // The unit plays from start to end, so one given past the other leaves nothing to play.
+  const start = bytesToFrames(word(next, 1), channels), end = bytesToFrames(word(next, 2), channels);
+  if ((e.start !== undefined || e.end !== undefined) && (e.end !== undefined || end > 0) && start >= end) throw new RangeError(`start (${start}) has to come before end (${end}). Give both to move them together`);
   if (e.chops) {
     if (e.chops.length > 16) throw new RangeError("at most 16 chop points");
     const list = [...e.chops].sort((a, b) => a - b);
@@ -278,7 +283,7 @@ export function planEdit(cur: PadBlock, e: PadEdit, channels: number): { next: P
     }
   }
   let name: string | undefined;
-  if (e.name !== undefined) { name = e.name.slice(0, NAME_LEN - 1); setName(next, name); }
+  if (e.name !== undefined) { name = unitName(e.name).slice(0, NAME_LEN - 1); setName(next, name); }
   return { next, params, name };
 }
 

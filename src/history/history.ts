@@ -8,7 +8,7 @@
  *      by hand since we last looked), so nothing is ever lost,
  *   2. applies the change,
  *   3. reads the keys back and commits the result.
- * The before/after commits go on an undo stack (persisted, so it survives restarts).
+ * The before/after commits go on an undo stack (persisted, so it survives restarts), unless nothing changed.
  * Undo writes the "before" contents back to the unit; redo writes the "after" contents.
  * Undo and redo are themselves committed, so `git log` is the complete record.
  */
@@ -36,7 +36,8 @@ export interface Entry {
   after: string;
 }
 
-export interface ChangeInfo { id: number; label: string; commit: string; changed: string[]; drift: string[] }
+/** `id` is null if nothing changed, so there's nothing to undo. */
+export interface ChangeInfo { id: number | null; label: string; commit: string; changed: string[]; drift: string[] }
 
 interface Stacks { nextId: number; undo: Entry[]; redo: Entry[] }
 
@@ -190,7 +191,9 @@ export class History {
       }
       return yield* attempt(() => {
         const id = this.loadStacks().nextId;
-        const { commit, changed } = this.commit(`${label}\n\n404-agent change #${id}`, true);
+        const { commit, changed } = this.commit(`${label}\n\n404-agent change #${id}`);
+        // An undo that puts nothing back would look like it did, and pushing one would clear what can be redone.
+        if (!changed.length) return { result: applied.value, change: { id: null, label, commit, changed, drift } };
         this.push({ label, keys: uniq, before, after: commit });
         return { result: applied.value, change: { id, label, commit, changed, drift } };
       });

@@ -71,6 +71,8 @@ export function remoteFiles(own: string, home = homedir(), places = roots(home))
     // Both ways round: a visible link to a hidden file, and a hidden link to a visible one (dotfiles repos).
     const hidden = (x: string, base: string) => isPrivate(x.slice(base.length).split(sep).filter(Boolean).map((s) => (windows ? s.replace(/[. ]+$/, "") || s : s)), fold(base) === fold(home) || fold(base) === fold(trueHome));
     if (hidden(p, root) || hidden(asked, allowed.find((r) => inside(asked, r)) ?? "")) throw refuse(`${path} is hidden. Agents that connect through a server can't use hidden files.`);
+    // Its key and settings: hidden by default, but SP404_AGENT_HOME can put them anywhere.
+    if (inside(p, real(own))) throw refuse(`${path} is 404-agent's own. Agents that connect through a server can use its sounds, patterns, downloads and projects.`);
     return p;
   };
   return {

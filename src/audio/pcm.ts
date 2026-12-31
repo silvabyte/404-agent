@@ -69,15 +69,6 @@ export function encodeWav(p: Pcm): Uint8Array {
   return b;
 }
 
-/** Keep at most two channels (the unit is mono or stereo). */
-function fitChannels(p: Pcm): Pcm {
-  if (p.channels <= 2) return p;
-  const n = frames(p);
-  const out = new Int16Array(n * 2);
-  for (let f = 0; f < n; f++) { out[f * 2] = p.samples[f * p.channels]!; out[f * 2 + 1] = p.samples[f * p.channels + 1]!; }
-  return { rate: p.rate, channels: 2, samples: out };
-}
-
 export function hasFfmpeg(): boolean {
   return spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status === 0;
 }
@@ -107,13 +98,18 @@ export const ffmpegToWav = Effect.fnUntraced(function* (input: string, args: str
   return new Uint8Array(out);
 });
 
+/**
+ * A local file through ffmpeg, as 48 kHz mono or stereo. Surround is mixed down: its first two channels alone would leave
+ * out the centre, where a film's voices are.
+ */
+export const ffmpegToPcm = (path: string, filters?: string): Effect.Effect<Pcm, Problem | WriteRefused> =>
+  Effect.flatMap(ffmpegToWav(path, ["-af", `${filters ? `${filters},` : ""}aformat=channel_layouts=mono|stereo`, "-ar", String(RATE)]), (wav) => attempt(() => parseWav(wav)));
+
 /** Decode any local audio file to 48 kHz 16-bit mono/stereo PCM. */
 export const decodeAudio = Effect.fnUntraced(function* (path: string): Effect.fn.Return<Pcm, Problem | WriteRefused> {
   const bytes = yield* attempt(() => readFileSync(path));
   const direct = yield* Effect.orElseSucceed(attempt(() => parseWav(bytes)), () => null);
-  if (direct?.rate === RATE) return fitChannels(direct);
-  const wav = yield* ffmpegToWav(path, ["-ar", String(RATE)]);
-  return fitChannels(yield* attempt(() => parseWav(wav)));
+  return direct?.rate === RATE && direct.channels <= 2 ? direct : yield* ffmpegToPcm(path);
 });
 
 /** PCM -> `.SMP` bytes (RFWV header + big-endian PCM). */

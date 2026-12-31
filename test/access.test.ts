@@ -30,6 +30,14 @@ test("root's script puts the rule in place and applies it to a 404 that's alread
   expect(hasAccess(1000, [join(dir, "no-such-port")], file)).toBe(false);
 });
 
+test("run with sudo, it answers for the person and not for root, who can open anything", () => {
+  const port = join(dir, "ttyACM9"), file = join(dir, "70-none.rules"), me = process.getuid!();
+  writeFileSync(port, "");
+  // The port is this user's: fine for them, and no help to anyone else, whoever asks.
+  expect(hasAccess(me, [port], file, 0)).toBe(true);
+  expect(hasAccess(me + 1, [port], file, 0)).toBe(false);
+});
+
 const canVerify = Bun.which("udevadm") && Bun.spawnSync(["udevadm", "verify", "--help"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
 anywhere.skipIf(process.platform !== "linux" || !canVerify)("udev accepts the rules without a warning", () => {
   const file = join(dir, "70-check.rules");

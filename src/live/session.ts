@@ -643,7 +643,7 @@ export class LiveSession {
   private change<R, E>(label: string, keys: string[], apply: Effect.Effect<R, E>): Effect.Effect<{ result: R; change: ChangeInfo }, E | UnitError> {
     return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
       const r = yield* this.changingUnit(keys, this.history.change(label, keys, apply));
-      this.events.push({ type: "agent", action: "change", detail: { id: r.change.id, label, commit: r.change.commit } });
+      if (r.change.id !== null) this.events.push({ type: "agent", action: "change", detail: { id: r.change.id, label, commit: r.change.commit } });
       return r;
     }));
   }
