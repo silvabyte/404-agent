@@ -36,13 +36,13 @@ async function pass(from: ReadableStream<Uint8Array>, to: NodeJS.WriteStream) {
 }
 const output = Promise.all([pass(run.stdout, process.stdout), pass(run.stderr, process.stderr)]);
 
-/** What was running, as test/running.ts last wrote it down. */
+/** What was running, as test/running.ts last wrote it down. A test that's over isn't taken out until the next one starts. */
 function running(): string {
   try {
-    const { file, tests } = JSON.parse(readFileSync(note, "utf8")) as Running;
-    return tests.length ? tests.map((t) => `"${t}"`).join(", ") + ` in ${file}` : `${file}, between its tests`;
+    const tests = JSON.parse(readFileSync(note, "utf8")) as Running;
+    return [...new Set(tests.map((t) => t.file))].map((file) => `${tests.filter((t) => t.file === file).map((t) => `"${t.title}"`).join(", ")} in ${file}`).join(", ");
   } catch {
-    return "the first file, before any test";
+    return "the start, before any test";
   }
 }
 

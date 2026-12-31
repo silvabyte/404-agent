@@ -7,20 +7,25 @@ import { mock } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { relative } from "node:path";
 
-export interface Running { file: string; tests: string[] }
+/** What's written down: the tests that are running, the last one to start at the end. */
+export type Running = Array<{ title: string; file: string }>;
 
 type Fn = (...args: unknown[]) => unknown;
 
 export function writeDown(to: string) {
-  const tests: string[] = [];
-  let file = "";
-  const write = () => writeFileSync(to, JSON.stringify({ file, tests } satisfies Running));
+  const tests: Running = [];
+  /** The test file that's being read. Its tests are made then, and run later. */
+  const reading = () => {
+    const path = new Error().stack?.match(/(?:at |\()([^()\n]+\.test\.tsx?):\d/)?.[1];
+    return path ? relative(process.cwd(), path).replaceAll("\\", "/") : "";
+  };
   /** A test's function, writing down when it starts and ends. */
   const noted = (title: string, body: Fn): Fn => {
+    const me = { title, file: reading() };
     const f: Fn = function (this: unknown, ...args) {
-      tests.push(title);
-      write();
-      const over = () => { tests.splice(tests.indexOf(title), 1); };
+      tests.push(me);
+      writeFileSync(to, JSON.stringify(tests));
+      const over = () => { tests.splice(tests.indexOf(me), 1); };
       let r: unknown;
       try { r = Reflect.apply(body, this, args); } catch (e) { over(); throw e; }
       if (r instanceof Promise) void r.then(over, over);
@@ -50,6 +55,4 @@ export function writeDown(to: string) {
   };
   const test = wrap(bun.test as unknown as Fn);
   mock.module("bun:test", () => ({ ...bun, test, it: test }));
-  /** At the start of each file. */
-  return () => { file = relative(process.cwd(), Bun.main).replaceAll("\\", "/"); tests.length = 0; write(); };
 }

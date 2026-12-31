@@ -1,5 +1,4 @@
 /** Loaded before every test file (bunfig.toml). Whatever a test starts says so to the server (src/link/mark.ts). A take can only be measured on a test's own clock. */
-import { beforeAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,4 +19,4 @@ LiveSession.prototype.take = function (...args) {
 };
 
 // Which test is running, for when it never ends (scripts/test.ts).
-if (process.env.TESTS_RUNNING) beforeAll(writeDown(process.env.TESTS_RUNNING));
+if (process.env.TESTS_RUNNING) writeDown(process.env.TESTS_RUNNING);
