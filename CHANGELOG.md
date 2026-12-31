@@ -13,6 +13,13 @@ line to a commit message to choose the bump; the default is a patch.
 - When a pattern's slot is in another bank than its sounds, `write_pattern` says so. An agent had put sounds on bank C and patterns in bank B, and said it was all on bank C.
 - 404-agent could freeze while saving a change, because of a bug in Bun, which it's built with. It's built with a newer Bun now. If you run it with your own Bun (on Linux), update that to 1.4.3 or newer.
 
+## 0.7.8 (2026-12-31)
+
+### Changes
+- Setup finds an npm Claude Code on Windows when its path has a space (#28) ([e83f061](https://github.com/silvabyte/404-agent/commit/e83f061cfaca3213b5228f86334b6a67dbfd6644))
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.7.7...v0.7.8
+
 ## 0.7.7 (2026-12-31)
 
 - **`404-agent setup claude` connects Claude Code by itself.** There's no second command to copy, and your private key isn't shown. Run it again to replace the connection. `--print` prints the line instead, for another computer.
