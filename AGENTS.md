@@ -47,6 +47,10 @@ People change pads, kits and the tempo by hand, and the unit doesn't say so. A c
 - To show or use something that's on the unit, ask for it when it's needed: `session.view` (`src/live/view.ts`) or the client. Don't keep it in a field.
 - A new tool that only reads goes in the list in `test/live.test.ts`, which checks that a long session says the same as a fresh one after changes by hand.
 
+## Something went wrong on a real unit
+
+`404-agent sessions show --wire` on the computer with the 404 has what the agent asked for, how it was taken and every message to and from the unit. Look there before you guess. It doesn't have the agent's own words to the person: for a mix-up like bank C or B, compare what the recording says with what the agent said.
+
 ## DOOM OS
 
 - Nothing of DOOM OS's own goes in this repo: no code, presets, kits or sounds. Its license doesn't allow it. The sounds in `src/doomos/sounds.ts` are ours. Describe what it does in your own words.

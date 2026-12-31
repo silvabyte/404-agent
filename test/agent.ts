@@ -8,13 +8,14 @@ import type { FakeSp404 } from "../src/device/fake";
 import type { FirmwareMode } from "../src/device/safety";
 import { LiveSession, Session } from "../src/live/session";
 import { computerLayer, createServer } from "../src/mcp/server";
+import type { Recorder } from "../src/sessions/recorder";
 import { run } from "./run";
 
 export const tmp = mkdtempSync(join(tmpdir(), "404-agent-mcp-"));
 const sessions: LiveSession[] = [];
 
 /** `unit` and `home` carry on from another connection: the same 404, or the same computer. */
-export async function connect(o: { firmware?: FirmwareMode | "auto"; fake?: boolean; unit?: FakeSp404; home?: string } = {}) {
+export async function connect(o: { firmware?: FirmwareMode | "auto"; fake?: boolean; unit?: FakeSp404; home?: string; recorder?: Recorder } = {}) {
   const home = o.home ?? mkdtempSync(join(tmp, "h-"));
   const session = new LiveSession({
     fake: o.fake ?? true,
@@ -24,6 +25,7 @@ export async function connect(o: { firmware?: FirmwareMode | "auto"; fake?: bool
     port: "/nonexistent/sp404-test",
     midi: "/nonexistent/sp404-test-midi",
     log: () => {},
+    recorder: o.recorder,
     patternsDir: () => { const d = join(home, "patterns"); mkdirSync(d, { recursive: true }); return d; },
     historyDir: () => join(home, "history"),
   });

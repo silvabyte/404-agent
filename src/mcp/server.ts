@@ -11,6 +11,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { Effect, Layer } from "effect";
 import { z } from "zod";
 import { Session } from "../live/session";
+import { recordCalls } from "../sessions/mcp";
 import { PadAudio } from "./audio";
 import { anyFiles, type LocalFiles } from "./files";
 import { guide, GUIDES, INSTRUCTIONS } from "./guide";
@@ -52,11 +53,14 @@ export const createServer = (version: string): Effect.Effect<McpServer, never, S
   const computer = yield* Computer;
   const server = new McpServer({ name: "sp404", title: "SP-404MKII live", version }, { instructions: INSTRUCTIONS });
 
+  const { recorder } = session.opts;
+  const calls = recorder && recordCalls(server, recorder);
+
   const kit: Kit = {
     session, computer,
     audio: new PadAudio(session),
     project: (given) => given ? Effect.succeed(given) : session.currentProject(),
-    tool: registrar(server, session),
+    tool: registrar(server, session, calls),
   };
   // The order agents see them in.
   for (const add of [listenTools, readTools, catalogTools, playTools, patternTools, instrumentTools, soundTools, padTools, settingsTools, fileTools, undoTools]) add(kit);

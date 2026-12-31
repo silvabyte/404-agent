@@ -38,6 +38,8 @@ import type { Binding } from "../formats/bindings";
 import { describeInstrumentOn } from "../doomos/instruments";
 import { nonStockData, openDevice, openMidiPort, pluggedIn, type Device, type DeviceOptions } from "./device";
 import { UnitView } from "./view";
+import { currentCall, forNobody } from "../sessions/recorder";
+import { recordMidi } from "../sessions/wire";
 
 export interface SessionOptions extends DeviceOptions {
   /** Where local files (captures, exported patterns) go. */
@@ -139,6 +141,7 @@ export class LiveSession {
 
   /** Opens nothing: reading the change history needs no unit. */
   constructor(readonly opts: SessionOptions) {
+    this.events.onEvent = (e) => opts.recorder?.event(e);
     this.store = new UnitStore({ client: this.requireClient(), fx: this.fx, sendCc: (ch, cc, v) => this.sendCc(ch, cc, v) });
     this.history = new History(opts.historyDir(), this.store);
     // Remember effect values from earlier sessions, so undo can still put them back.
@@ -212,12 +215,13 @@ export class LiveSession {
     this.log(m);
   };
 
+  /** Whichever call notices that the unit isn't open, opening it is for all that follow. */
   private doConnect(): Effect.Effect<void> {
-    return this.ports.withPermit(Effect.gen({ self: this }, function* () {
+    return forNobody(this.ports.withPermit(Effect.gen({ self: this }, function* () {
       this.lastAttempt = Date.now();
       if (!this.client) yield* this.connectSerial();
       if (!this.midi) yield* this.connectMidi();
-    }));
+    })));
   }
 
   /** Open something in a scope of its own, which is closed again if that fails. */
@@ -272,8 +276,8 @@ export class LiveSession {
       // Never a real unit's port for a simulated one.
       if (this.opts.fake && !this.fakeUnit) return;
       const opened = yield* this.open(openMidiPort({ midi: this.opts.midi, log: this.logOnce }, this.fakeUnit));
-      const port = opened.value;
-      if (!port) return;
+      if (!opened.value) return;
+      const { recorder, midiMap } = this.opts, port = recorder ? recordMidi(opened.value, recorder, midiMap) : opened.value;
       const mine = (this.midiPort = { value: port, scope: opened.scope });
       this.said.clear();
       this.events.push({ type: "connection", state: "midi-connected", detail: port.name });
@@ -642,6 +646,7 @@ export class LiveSession {
   /** Run a change under version control and log it on the timeline. */
   private change<R, E>(label: string, keys: string[], apply: Effect.Effect<R, E>): Effect.Effect<{ result: R; change: ChangeInfo }, E | UnitError> {
     return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
+      this.opts.recorder?.add({ type: "change", call: currentCall(), label, keys });
       const r = yield* this.changingUnit(keys, this.history.change(label, keys, apply));
       this.events.push({ type: "agent", action: "change", detail: { id: r.change.id, label, commit: r.change.commit } });
       return r;
@@ -894,6 +899,7 @@ export class LiveSession {
   private walk(which: "undo" | "redo", steps: number) {
     return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
       const keys = this.history.stacks(steps)[which].flatMap((e) => e.keys);
+      this.opts.recorder?.add({ type: "change", call: currentCall(), label: `${which} ${this.history.stacks(steps)[which].map((e) => e.label).join(", ") || "nothing"}`, keys });
       const r = yield* this.changingUnit(keys, this.history[which](steps));
       if (r.length) this.events.push({ type: "agent", action: which, detail: r.map((x) => ({ id: x.id, label: x.label })) });
       return r;

@@ -162,6 +162,25 @@ Every change is saved to a local git repo before and after, so you can undo it, 
 - Changes you make on the unit by hand are saved the next time 404-agent touches that state.
 - Effects: undo restores the settings the agent made. The unit can't report its own effect settings.
 
+## What happened? Sessions
+
+404-agent records what your agents do with the 404, so you can find out later why something went wrong: what the agent asked for, what 404-agent made of it, which files and pads it wrote, what the 404 answered, and what the agent was told. It's on from the start, and works the same through a server or without one.
+
+```sh
+404-agent sessions                       # list them
+404-agent sessions show                  # the last one, step by step
+404-agent sessions show 2026-12-30       # another one, by name
+404-agent sessions show --wire           # with every message to and from the 404
+404-agent config set sessions off        # stop recording (on: start again)
+```
+
+Or let your agent look: "Run `404-agent sessions show` and find out why that pattern ended up in bank B."
+
+- A session starts with the first thing an agent asks, and ends after half an hour without anything.
+- They're on the computer the 404 is plugged into, in `~/.404-agent/sessions`, as JSON lines. They're never sent anywhere, and agents that come in through a server can't read the files. To delete them, delete the folder.
+- The oldest are deleted once there's more than 200 MB.
+- 404-agent can't see your chat, so what you and the agent said to each other isn't in there.
+
 ## Safety
 
 404-agent never writes or deletes firmware or bootloader files (`SP404MKII_APP*`, `QSPI.bin`, factory images and similar).
@@ -209,6 +228,7 @@ The background link is a systemd user service on Linux, a launchd agent on macOS
 404-agent changes             # list changes you can undo
 404-agent undo [N]            # undo the last N changes
 404-agent redo [N]            # redo them
+404-agent sessions show       # what agents did, step by step
 404-agent snapshot            # back up the current project to ~/.404-agent/projects
 404-agent show --pattern A1   # print a pattern as a step grid
 404-agent ls                  # browse the unit's files (SD: for the card)
@@ -258,6 +278,7 @@ native/         the USB helper for macOS and Windows: serial, MIDI and sound ove
 src/device/     unit client, serial transport, the USB helper's other end (usb.ts), access to the port (udev), firmware write guard, fake unit for the tests
 src/doomos/     DOOM OS instruments: settings, our own sounds and kits, and putting them on pads
 src/history/    git-backed undo and redo
+src/sessions/   session recordings: what was asked, what went to the unit, and what came back
 src/audio/      WAV/SMP conversion, ffmpeg, built-in synth
 src/formats/    patterns, pads, project settings and other file formats
 src/midi/       MIDI I/O and pad-to-note maps

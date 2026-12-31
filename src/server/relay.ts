@@ -70,7 +70,7 @@ export const serveMcp = Effect.fnUntraced(function* (account: Account, request: 
     if (signal.aborted) hungUp();
     signal.addEventListener("abort", hungUp, { once: true });
     if (key) c.running.set(key, stop);
-    return Effect.raceFirst(account.call(tool, args, onProgress), Deferred.await(stop)).pipe(
+    return Effect.raceFirst(account.call(tool, args, onProgress, client), Deferred.await(stop)).pipe(
       Effect.ensuring(Effect.sync(() => {
         signal.removeEventListener("abort", hungUp);
         if (key && c.running.get(key) === stop) c.running.delete(key);

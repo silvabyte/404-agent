@@ -17,7 +17,8 @@ export type FromComputer =
   | { type: "error"; id: string; message: string };
 
 export type ToComputer =
-  | { type: "call"; id: string; name: string; args: Record<string, unknown> }
+  /** `from`: the app it comes from ("claude-code"), for the recording on that computer. */
+  | { type: "call"; id: string; name: string; args: Record<string, unknown>; from?: string }
   | { type: "cancel"; id: string }
   /** An agent just connected: start listening to the unit, so it can say what happened from here on. */
   | { type: "wake" };

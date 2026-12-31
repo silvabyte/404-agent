@@ -912,7 +912,7 @@
    "properties": {
     "slot": {
      "type": "string",
-     "description": "Pattern slot A1..J16"
+     "description": "Pattern slot A1..J16. Not a pad: slot C1 is in pattern bank C, wherever its sounds are"
     },
     "grid": {
      "description": "One row per pad, 16 steps per bar, as read_pattern draws them: \"A1 |x... X... x..5 x---| x4\". X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest. x4 repeats a row; shorter rows loop. A pad can have a row for each pitch, written after it: \"B1 @+3 |x--. ....|\" is 3 semitones up (-12 to 12), and \"B1 @Eb2 |...|\" is a note, for a pad with an instrument that plays notes",
