@@ -7,6 +7,10 @@ line to a commit message to choose the bump; the default is a patch.
 
 ## Unreleased
 
+<!-- Notes for the next release go here. Leave empty to use the commit list. -->
+
+## 0.7.7 (2026-12-31)
+
 - **`404-agent setup claude` connects Claude Code by itself.** There's no second command to copy, and your private key isn't shown. Run it again to replace the connection. `--print` prints the line instead, for another computer.
 - On Linux, `404-agent doctor` lets your user open the 404 if they can't yet. You don't have to run `404-agent access` first.
 - **`404-agent account remove` disconnects one agent.** It used to take out every one with that name, and every Claude Code has the same name. `404-agent account` now shows an ID for each. If a name fits several, it lists them and removes nothing.
@@ -19,6 +23,16 @@ line to a commit message to choose the bump; the default is a patch.
 - Sound: surround files, like a film's, keep their centre channel. Levels are right for sounds on one side or out of phase.
 - Search: `find_sounds` opens likely folders on a slow card and doesn't read a machine's name as a sound. `find_files` finds names with brackets in them.
 - Connection: a call ends when its computer connects again, not ten minutes later. `events` works after a restart. `sudo 404-agent access` gives access to the person who ran it.
+
+<details><summary>Commits</summary>
+
+### Changes
+- Fixes from a review of 0.7: file safety, honest undo, sound levels and search (#25) ([e2050a5](https://github.com/silvabyte/404-agent/commit/e2050a568e03f33e301350a986c4c3d7d1be68bb))
+- Setup connects Claude Code by itself, and the quick start says every step (#27) ([b6ae4b1](https://github.com/silvabyte/404-agent/commit/b6ae4b13efe0d92967d8156067b7af3664ea6423))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.7.6...v0.7.7
 
 ## 0.7.6 (2026-12-31)
 
