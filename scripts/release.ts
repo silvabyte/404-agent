@@ -128,7 +128,12 @@ if (import.meta.main) {
   }
   const version = tagExists(`v${pkg.version}`) ? bump(pkg.version, level) : pkg.version;
   const tag = `v${version}`;
-  if (tagExists(tag)) throw new Error(`${tag} already exists`);
+  if (tagExists(tag)) {
+    if (write) throw new Error(`${tag} already exists`);
+    // Main released while this branch was open. That's no fault of the branch.
+    console.log(`${tag} is out already. Merge main into this branch to see its release.`);
+    process.exit(0);
+  }
   const notes = releaseNotes({ changelog, commits, repo, from: lastTag, to: tag });
   const date = new Date().toISOString().slice(0, 10);
 

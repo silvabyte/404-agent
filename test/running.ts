@@ -26,10 +26,10 @@ export function writeDown(to: string) {
       tests.push(me);
       writeFileSync(to, JSON.stringify(tests));
       const over = () => { tests.splice(tests.indexOf(me), 1); };
-      let r: unknown;
-      try { r = Reflect.apply(body, this, args); } catch (e) { over(); throw e; }
+      let r: unknown, threw = true;
+      // Not caught and thrown again: bun would show this line as the one that failed.
+      try { r = Reflect.apply(body, this, args); threw = false; } finally { if (threw || !(r instanceof Promise)) over(); }
       if (r instanceof Promise) void r.then(over, over);
-      else over();
       return r;
     };
     // bun looks at how many arguments it takes.
