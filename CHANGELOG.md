@@ -7,7 +7,11 @@ line to a commit message to choose the bump; the default is a patch.
 
 ## Unreleased
 
-<!-- Notes for the next release go here. Leave empty to use the commit list. -->
+- **`404-agent setup claude` connects Claude Code by itself.** There's no second command to copy, and your private key isn't shown. Run it again to replace the connection. `--print` prints the line instead, for another computer.
+- On Linux, `404-agent doctor` lets your user open the 404 if they can't yet. You don't have to run `404-agent access` first.
+- **`404-agent account remove` disconnects one agent.** It used to take out every one with that name, and every Claude Code has the same name. `404-agent account` now shows an ID for each. If a name fits several, it lists them and removes nothing.
+- `setup` warns you when what it prints has a private key in it.
+- The README and the website say what to do after installing: open a new terminal on a Mac, and restart an agent that was open. PAD Note Out is optional, and the README says which buttons to press.
 
 - Safer: a firmware file's name with a dot or space at the end is refused too, because the card stores it without. Agents that come in through a server can't read or change 404-agent's own key and settings, wherever `SP404_AGENT_HOME` puts them.
 - Undo: a change that changed nothing isn't an undo step. Changes made by hand to files with accents in their names are noticed.
