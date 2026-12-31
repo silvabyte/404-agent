@@ -23,10 +23,10 @@ import { padsIn } from "./formats/compose";
 import { parsePattern } from "./formats/pattern";
 import { tempoHeard } from "./formats/project";
 import { snapshotProject } from "./projects/snapshot";
-import { findSp404Midi, listRawMidi } from "./midi/io";
+import { findSp404Midi, listMidi, midiCheck } from "./midi/io";
 import type { MidiMapOptions, MidiMode } from "./midi/map";
 import { audition } from "./midi/audition";
-import { loadProject, openDevice, openMidiPort, type Device, type DeviceOptions } from "./live/device";
+import { loadProject, openDevice, openMidiPort, serialThere, type Device, type DeviceOptions } from "./live/device";
 import { LiveSession, Session } from "./live/session";
 import { readPadNames } from "./live/view";
 import { computerLayer, createServer, type ComputerOptions } from "./mcp/server";
@@ -35,8 +35,9 @@ import { remoteFiles } from "./mcp/files";
 import { LocalAccount, unreachable, type AccountError } from "./link/account";
 import { follow } from "./link/follow";
 import { Link } from "./link/link";
-import { askRelease, listen } from "./link/release";
-import { canService, serviceInstalled, startService, stopService } from "./link/service";
+import { askRelease, linkSocket as socketFor, listen } from "./link/release";
+import { canService, restartService, serviceInstalled, startService, stopService } from "./link/service";
+import { SELF } from "./self";
 import { DEFAULT_SERVER } from "./server/protocol";
 
 const HELP = `404-agent ${pkg.version}: connect Claude Code (or any MCP client) to a Roland SP-404MKII
@@ -46,9 +47,10 @@ Usage: 404-agent <command> [options]
 Start here
   doctor                 Find the unit and check access
   setup [claude|opencode|app|json]   Connect an agent (app: Claude Desktop, claude.ai and others)
-  access                 Let your user open the 404 (asks for your password once; no logout)
+  access                 Linux: let your user open the 404 (asks for your password once; no logout)
   link [CODE]            Link this computer, and keep it linked in the background
   unlink                 Stop that
+  restart                Start the background link again
   account                Show your account: its agents and computers
   account code           Get a code for another computer or app
   account remove NAME    Disconnect an agent or computer
@@ -87,7 +89,7 @@ Options
   --firmware stock|doomos|auto   What the unit runs (default auto)
   --project N            Project 1-16 (default: the current one)
   --port PATH            Serial port (default: auto-detect)
-  --midi PATH            ALSA raw MIDI device (default: auto-detect)
+  --midi NAME            MIDI port, as doctor shows it (default: auto-detect)
   --midi-mode A|B        The unit's MIDI Mode setting (default A)
   --server URL           The server to use (default ${DEFAULT_SERVER})
 
@@ -167,7 +169,7 @@ function serverUrl(text: string): string {
 const account = () => new LocalAccount(server, join(HOME, "account.json"));
 
 /** The link holds the 404 while agents use it. Commands that need it take over; the next agent call takes it back. */
-const linkSocket = join(HOME, "link.sock");
+const linkSocket = socketFor(HOME);
 const takeUnit = Effect.fnUntraced(function* (): Command {
   if (!flags.fake && (yield* askRelease(linkSocket)) === "busy") return yield* die("an agent is using the 404 right now. Try again when it's done.");
 });
@@ -271,12 +273,12 @@ const cmdDoctor = Effect.fnUntraced(function* (): Command {
   console.log(`404-agent ${pkg.version}, home: ${HOME}`);
   console.log(`firmware setting: ${firmwareSetting}${firmwareSetting === "auto" ? " (to set it: 404-agent config set firmware stock|doomos)" : ""}`);
   const given = flags.port ?? config.port;
-  const ports = given ? [{ path: given, product: "as set" }] : findSerialPorts();
+  const ports = given ? [{ path: given, product: "as set" }] : flags.fake ? [] : yield* attempt(() => findSerialPorts());
   if (flags.fake) console.log("serial and midi: simulated unit");
   else console.log(ports.length ? `serial: ${ports.map((p) => `${p.path} (${p.product || "Roland 0582:02E7"})`).join(", ")}` : "serial: none found. Plug the unit in without a hub and power it on.");
-  const midis = listRawMidi();
-  const sp = findSp404Midi();
-  if (!flags.fake) console.log(midis.length ? `midi: ${midis.map((m) => `${m.path} [${m.name}]${m.path === sp?.path ? "  <- using" : ""}`).join("\n      ")}` : "midi: none found. Check `amidi -l`.");
+  const midis = flags.fake ? [] : yield* attempt(() => listMidi());
+  const sp = flags.fake ? undefined : yield* attempt(() => findSp404Midi());
+  if (!flags.fake) console.log(midis.length ? `midi: ${midis.map((m) => `${m.path}${m.name === m.path ? "" : ` [${m.name}]`}${m.path === sp?.path ? "  <- using" : ""}`).join("\n      ")}` : `midi: none found. Check that ${midiCheck()}.`);
   if (!ports.length && !flags.fake) return;
   if (!flags.fake && process.platform === "linux" && !hasAccess(process.getuid!(), [...ports, ...(sp ? [sp] : [])].map((p) => p.path))) console.log(`access: your user can't open the 404 yet. Run: ${me} access`);
   yield* withDevice((d) => Effect.gen(function* () {
@@ -476,11 +478,14 @@ function unitArgs(): string[] {
   for (const k of ["port", "midi"] as const) if (flags[k]) args.push(`--${k}`, flags[k]!);
   return args;
 }
-const cli = join(import.meta.dir, "cli.ts");
-const quoted = (args: string[]) => args.map((s) => (/^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`)).join(" ");
+const windows = process.platform === "win32";
+/** For the shell people have here: sh, or PowerShell. */
+const quoted = (args: string[]) => args.map((s) => ((windows ? /^[\w+=:,./\\~-]+$/ : /^[\w@%+=:,./-]+$/).test(s) ? s : `'${s.replace(/'/g, windows ? "''" : "'\\''")}'`)).join(" ");
+/** PowerShell only runs a program with a quoted path if you say so. */
+const runnable = (args: string[]) => { const line = quoted(args); return windows && line.startsWith("'") ? `& ${line}` : line; };
 
 /** How to run this command here: by name if it's installed. */
-const me = Bun.which("404-agent") ? "404-agent" : quoted([process.execPath, cli]);
+const me = Bun.which("404-agent") ? "404-agent" : runnable(SELF);
 
 const APPS: Record<string, string> = { claude: "Claude Code", opencode: "OpenCode", json: "MCP app" };
 
@@ -500,7 +505,7 @@ const cmdSetup = Effect.fnUntraced(function* (client = "claude"): Command {
   if (flags.local) {
     if (client === "app") return yield* die("for apps on this computer: 404-agent setup json --local");
     yield* getAccess();
-    const command = [process.execPath, cli, "mcp", "--local", ...unitArgs()];
+    const command = [...SELF, "mcp", "--local", ...unitArgs()];
     return print({
       claude: `claude mcp add -s user ${name} -- ${quoted(command)}`,
       opencode: { type: "local", command, enabled: true },
@@ -554,7 +559,7 @@ const giveAccess = Effect.fnUntraced(function* (uid: number): Command {
 });
 
 const cmdAccess = Effect.fnUntraced(function* (): Command {
-  if (process.platform !== "linux") return yield* die("404-agent needs Linux to reach the 404");
+  if (process.platform !== "linux") return console.log("Nothing to do here: only Linux keeps the 404's USB port from its users. Next: 404-agent doctor");
   // With `sudo 404-agent access`, it's for whoever ran sudo.
   const uid = Number((process.getuid!() === 0 && process.env.SUDO_UID) || process.getuid!());
   if (flags.print) return void process.stdout.write(accessScript(uid, unitPorts()));
@@ -564,12 +569,12 @@ const cmdAccess = Effect.fnUntraced(function* (): Command {
 
 /** Start (or restart) the background link, or say how to run it by hand. */
 const keepLinked = Effect.fnUntraced(function* (): Command {
-  const command = [process.execPath, cli, "link", "--foreground", ...unitArgs(), "--server", server];
+  const command = [...SELF, "link", "--foreground", ...unitArgs(), "--server", server];
   yield* getAccess();
-  const byHand = `Keep this running so your agents can reach the 404:\n\n  ${quoted(command)}\n`;
+  const byHand = `Keep this running so your agents can reach the 404:\n\n  ${runnable(command)}\n`;
   if (flags.fake || !canService()) return log(byHand);
-  // systemd starts with a bare environment. The link runs git, ffmpeg and stty, so it needs this PATH.
-  yield* startService(command, { PATH: process.env.PATH ?? "/usr/bin", ...(process.env.SP404_AGENT_HOME ? { SP404_AGENT_HOME: HOME } : {}) });
+  // systemd and launchd start with a bare environment. The link runs git, ffmpeg and stty, so it needs this PATH.
+  yield* startService(command, { ...(windows ? {} : { PATH: process.env.PATH ?? "/usr/bin" }), ...(process.env.SP404_AGENT_HOME ? { SP404_AGENT_HOME: HOME } : {}) });
   log("This computer is linked. It stays linked in the background.");
 });
 
@@ -598,14 +603,18 @@ const runLink = Effect.fnUntraced(function* (a: LocalAccount): Command {
   dir();
   const session = yield* newSession;
   const tools = yield* localClient(yield* toolServer(session, { soundsDir: () => dir("sounds"), files: remoteFiles(HOME) }), pkg.version);
-  const link = new Link({ server, key: a.key, session, tools, version: pkg.version, plugged: () => !!flags.fake || findSerialPorts().length > 0, log });
+  const link = new Link({ server, key: a.key, session, tools, version: pkg.version, plugged: () => !!flags.fake || serialThere(), log });
   yield* listen(linkSocket, link.release());
   log(yield* link.run());
 });
 
-const cmdUnlink = Effect.map(Effect.andThen(account().unfollow(), stopService), (was) => {
+/** A simulated 404 never had the background link (keepLinked), so unlinking one leaves the real one alone. */
+const cmdUnlink = Effect.map(Effect.andThen(account().unfollow(), flags.fake ? Effect.succeed(true) : stopService), (was) => {
   console.log(was ? "Unlinked. Your agents can't reach this 404 until you run 404-agent link." : "This computer wasn't linked in the background.");
 });
+
+/** After an update, so the background link runs the new version. */
+const cmdRestart = Effect.map(restartService, (was) => { console.log(was ? "Started the background link again." : "This computer isn't linked in the background."); });
 
 const cmdAccount = Effect.fnUntraced(function* (op?: string, name?: string): Command {
   const a = account();
@@ -708,6 +717,7 @@ const commands: Record<string, () => Effect.Effect<number | void, Failure, Scope
   setup: () => cmdSetup(rest[0]),
   link: () => cmdLink(rest[0]),
   unlink: () => cmdUnlink,
+  restart: () => cmdRestart,
   account: () => cmdAccount(rest[0], rest[1]),
   serve: cmdServe,
   stats: () => cmdStats(...rest),

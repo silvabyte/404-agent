@@ -1,6 +1,6 @@
 /**
- * A simulated 404 at the end of a cable the operating system knows about: a pseudo-terminal each for serial and MIDI, so
- * the real port code runs, and pulling the cable gives it the errors a real one does. The unit lives in a worker, because
+ * A simulated 404 at the end of a cable the operating system knows about: a pseudo-terminal each for serial and MIDI (on
+ * Windows, a named pipe), so the real port code runs, on macOS and Windows with the USB helper, and pulling the cable gives it the errors a real one does. The unit lives in a worker, because
  * a write to a serial port waits for the other end to read.
  */
 import { join } from "node:path";
@@ -14,8 +14,9 @@ export class PluggedUnit {
 
   /** The ports show up in `dir`, once it's plugged in. */
   constructor(dir: string) {
-    this.serial = join(dir, "serial");
-    this.midi = join(dir, "midi");
+    const at = (name: string) => (process.platform === "win32" ? `\\\\.\\pipe\\404-test-${crypto.randomUUID()}-${name}` : join(dir, name));
+    this.serial = at("serial");
+    this.midi = at("midi");
     this.worker.onmessage = () => this.answers.shift()?.();
   }
 

@@ -23,6 +23,15 @@ A busy CI runner fires timers late, so a test that measures timing in real time 
 - To wait for another process, a worker or a port, use `until` in `test/wait.ts`. Don't measure how long it took.
 - `test/clock.test.ts` fails on real sleeps, timers and clock reads in `test/`, and `test/setup.ts` fails any test that measures a take in real time.
 
+## Where CI runs
+
+Linux jobs run on Mat's Beelink (`[self-hosted, Linux, X64]`, two runners for all of silvabyte), macOS and Windows jobs on GitHub's.
+
+- The Beelink is a person's computer: jobs run there as Mat, without a container or sudo, and next to each other. Start a Linux job with the checkout and `./.github/actions/setup`, which gives it a home of its own, use free ports, and give it a `timeout-minutes`.
+- Copy `runs-on` from another Linux job. It sends pull requests from forks, and copies of this repo, to GitHub's runners. `test/deploy.test.ts` checks it.
+- That can't stop a fork that changes the workflow itself. The repo's setting does: every run from outside contributors waits for approval. Before approving one, read what it changes in `.github/`.
+- If Linux jobs stay queued, the Beelink or its `gh-runners` service is down. `gh variable set LINUX_RUNNERS --body github` moves them to GitHub's runners, for runs started after that. `gh variable delete LINUX_RUNNERS` moves them back.
+
 ## Tests aren't usage
 
 The hosted server counts how many people use 404-agent. Overnight research runs once made up nearly all of it.

@@ -1,8 +1,13 @@
 /** Loaded before every test file (bunfig.toml). Whatever a test starts says so to the server (src/link/mark.ts). A take can only be measured on a test's own clock. */
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { LiveSession } from "../src/live/session";
 import { onOwnClock } from "./clock";
 
 process.env.SP404_AGENT_TEST = "1";
+// The background link belongs to the person, not to a 404-agent folder, so a test that unlinked its own once took out theirs.
+process.env.XDG_CONFIG_HOME = mkdtempSync(join(tmpdir(), "404-agent-config-"));
 
 const take = LiveSession.prototype.take;
 LiveSession.prototype.take = function (...args) {

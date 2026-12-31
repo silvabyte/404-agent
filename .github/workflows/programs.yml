@@ -1,0 +1,56 @@
+# Builds 404-agent as a program for each system, and uses it like a person would: installs it, links it, breaks it, updates
+# it and takes it out (test/installed.ts). ci.yml runs this for every change, and release.yml for every release.
+name: Programs
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: What to build. By default what the workflow runs on.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Program for ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ${{ (vars.LINUX_RUNNERS == 'github' || github.repository_owner != 'silvabyte' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || fromJSON('["self-hosted","Linux","X64"]') }}
+            targets: linux-x64 linux-arm64
+            program: build/404-agent-linux-x64/404-agent
+          - { name: macOS, os: macos-latest, targets: darwin-arm64 darwin-x64 }
+          - { name: Windows, os: windows-latest, targets: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      SP404_AGENT_TEST: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/setup
+      - run: bun install --frozen-lockfile
+      - run: bun scripts/build.ts ${{ matrix.targets }}
+      - name: Install, link, break, update and remove it
+        if: runner.os != 'Linux'
+        run: bun test/installed.ts
+      - name: Run it
+        if: runner.os == 'Linux'
+        run: ${{ matrix.program }} call read_pad '{"pad":"A1"}' --fake | grep "KICK DUSTY"
+      - name: Run the one for Intel Macs, with Rosetta
+        if: runner.os == 'macOS'
+        run: build/404-agent-darwin-x64/404-agent call read_pad '{"pad":"A1"}' --fake | grep "KICK DUSTY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: programs-${{ matrix.name }}
+          path: |
+            build/*.tar.gz
+            build/*.zip
+            build/*.sha256
+          if-no-files-found: error

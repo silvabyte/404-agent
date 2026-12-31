@@ -94,7 +94,7 @@ test("an agent left open at home plays the 404 on the road, and again once it's 
 
   // Unlinked, an agent started here is back to this computer's own USB.
   await atHome.stop();
-  await home.cli("unlink");
+  await home.cli("unlink", "--fake");
   expect((await (await home.agent()).call("read_pad", { pad: "A1" })).text).not.toContain("offline");
 });
 

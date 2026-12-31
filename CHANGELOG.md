@@ -9,6 +9,12 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+- **404-agent runs on macOS and Windows.** Everything that worked on Linux does there too: serial, MIDI, hearing the unit, and the background link. It's a program of its own, so you only need git.
+  - macOS: `curl -fsSL https://404agent.dev/install.sh | sh`
+  - Windows, in PowerShell: `irm https://404agent.dev/install.ps1 | iex`
+- Releases come with programs for Linux, macOS and Windows.
+- `404-agent restart` starts the background link again.
+
 ## 0.7.5 (2026-12-30)
 
 - Tests and automated runs aren't counted in the server's usage any more. Set `SP404_AGENT_TEST=1` for a script, or send the header `x-404-agent-test: 1`. `--fake` does it too.

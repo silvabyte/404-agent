@@ -1,11 +1,12 @@
-/** Letting the user open the 404, with one password and no new login. */
-import { expect, test } from "bun:test";
+/** Only Linux needs this. Letting the user open the 404, with one password and no new login. */
+import { expect, test as anywhere } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { accessScript, hasAccess, udevRules } from "../src/device/access";
 
 const dir = mkdtempSync(join(tmpdir(), "404-agent-access-"));
+const test = anywhere.skipIf(process.platform !== "linux");
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
 /** A program on the PATH that writes down how it was called. */
 function stub(name: string): { path: string; calls: () => string[] } {
@@ -30,7 +31,7 @@ test("root's script puts the rule in place and applies it to a 404 that's alread
 });
 
 const canVerify = Bun.which("udevadm") && Bun.spawnSync(["udevadm", "verify", "--help"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
-test.skipIf(!canVerify)("udev accepts the rules without a warning", () => {
+anywhere.skipIf(process.platform !== "linux" || !canVerify)("udev accepts the rules without a warning", () => {
   const file = join(dir, "70-check.rules");
   writeFileSync(file, udevRules(1000));
   const r = Bun.spawnSync(["udevadm", "verify", file], { stdout: "pipe", stderr: "pipe" });

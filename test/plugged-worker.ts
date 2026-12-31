@@ -1,6 +1,7 @@
 /** The far end of the cable in plugged.ts. */
 import { dlopen, FFIType } from "bun:ffi";
 import { closeSync, constants, openSync, readSync, rmSync, symlinkSync, writeSync } from "node:fs";
+import { createServer, type Server, type Socket } from "node:net";
 import type { Transport } from "../src/device/transport";
 import { FakeSp404 } from "../src/device/fake";
 import type { MidiPort } from "../src/midi/io";
@@ -14,29 +15,31 @@ export interface Asked { command: Command; serial: string; midi: string }
 
 declare const self: Worker;
 
-const { symbols: c } = dlopen("libc.so.6", {
-  posix_openpt: { args: [FFIType.i32], returns: FFIType.i32 },
+interface Wire { send(b: Uint8Array): void; cut(): void }
+
+const mac = process.platform === "darwin";
+const libc = process.platform === "win32" ? null : dlopen(mac ? "libSystem.B.dylib" : "libc.so.6", {
   grantpt: { args: [FFIType.i32], returns: FFIType.i32 },
   unlockpt: { args: [FFIType.i32], returns: FFIType.i32 },
   // Not ptsname: its answer is shared by the whole process, so two units plugged in at once could get one terminal.
   ptsname_r: { args: [FFIType.i32, FFIType.ptr, FFIType.u64], returns: FFIType.i32 },
-});
+}).symbols;
 
 /** One pseudo-terminal: `path` is the computer's end. */
-class Wire {
+class Terminal implements Wire {
   private fd: number;
   private held: number;
   private out: Uint8Array[] = [];
   private timer: ReturnType<typeof setInterval>;
 
   constructor(private path: string, private onData: (b: Uint8Array) => void) {
-    this.fd = c.posix_openpt(constants.O_RDWR | constants.O_NONBLOCK | constants.O_NOCTTY);
-    const name = new Uint8Array(64);
-    if (this.fd < 0 || c.grantpt(this.fd) || c.unlockpt(this.fd) || c.ptsname_r(this.fd, name, name.length)) throw new Error("no pseudo-terminal");
+    this.fd = openSync("/dev/ptmx", constants.O_RDWR | constants.O_NONBLOCK | constants.O_NOCTTY);
+    const name = new Uint8Array(128);
+    if (libc!.grantpt(this.fd) || libc!.unlockpt(this.fd) || libc!.ptsname_r(this.fd, name, name.length)) throw new Error("no pseudo-terminal");
     const end = new TextDecoder().decode(name.subarray(0, name.indexOf(0)));
     // Held open: with nobody at the other end, reading here fails.
     this.held = openSync(end, constants.O_RDWR | constants.O_NOCTTY);
-    Bun.spawnSync(["stty", "-F", end, "raw", "-echo"]);
+    Bun.spawnSync(["stty", mac ? "-f" : "-F", end, "raw", "-echo"]);
     rmSync(path, { force: true });
     symlinkSync(end, path);
     this.timer = setInterval(() => this.turn(), 1);
@@ -67,6 +70,32 @@ class Wire {
   }
 }
 
+/** Windows has no pseudo-terminals for this, but a named pipe is opened, read, written and cut off the same way. */
+class Pipe implements Wire {
+  private ends = new Set<Socket>();
+  private server: Server;
+
+  constructor(path: string, onData: (b: Uint8Array) => void) {
+    // Looking whether it's there also counts as opening it, so there can be a few.
+    this.server = createServer((s) => {
+      this.ends.add(s);
+      s.on("data", (b: Buffer) => onData(new Uint8Array(b)));
+      s.on("error", () => {});
+      s.on("close", () => this.ends.delete(s));
+    });
+    this.server.listen(path);
+  }
+
+  send(b: Uint8Array) { for (const s of this.ends) s.write(b); }
+
+  cut() {
+    this.server.close();
+    for (const s of this.ends) s.destroy();
+  }
+}
+
+const wireTo = (path: string, onData: (b: Uint8Array) => void): Wire => (process.platform === "win32" ? new Pipe(path, onData) : new Terminal(path, onData));
+
 const unit = new FakeSp404();
 let muted = false;
 let wires: Wire[] = [];
@@ -75,11 +104,11 @@ let pull: { left: number; done: () => void } | null = null;
 function plug(serialPath: string, midiPath: string) {
   unit.plug();
   const serial: Transport = unit.connect(), midi: MidiPort = unit.midiPort();
-  const wire = new Wire(serialPath, (b) => {
+  const wire = wireTo(serialPath, (b) => {
     if (pull && (pull.left -= b.length) <= 0) { const { done } = pull; pull = null; unplug(); return done(); }
     if (!muted) serial.write(b);
   });
-  const midiWire = new Wire(midiPath, (b) => midi.send(b));
+  const midiWire = wireTo(midiPath, (b) => midi.send(b));
   serial.onData((b) => wire.send(b));
   midi.onMessage((b) => midiWire.send(b));
   wires = [wire, midiWire];

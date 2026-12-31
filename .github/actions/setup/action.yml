@@ -1,0 +1,13 @@
+# What every Linux job starts with, after the checkout: a home of its own and bun.
+name: Setup
+description: Keep the job away from the computer it runs on, and install bun
+runs:
+  using: composite
+  steps:
+    # First: setup-bun installs into ~/.bun, which on the Beelink is Mat's own bun.
+    - if: runner.environment == 'self-hosted'
+      shell: bash
+      run: .github/scripts/own-home.sh "$RUNNER_TEMP" >> "$GITHUB_ENV"
+    - uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: 1.3.3

@@ -10,6 +10,9 @@ grep -q '<link rel="canonical" href="https://404agent.dev/">' dist/index.html ||
 grep -q '<meta property="og:image" content="https://404agent.dev/og.jpg">' dist/index.html || fail "og:image isn't https://404agent.dev/og.jpg"
 
 sh -n dist/install.sh || fail "install.sh is missing or broken"
+grep -q "404-agent-windows-x64.zip" dist/install.ps1 || fail "install.ps1 is missing"
+# PowerShell 5 reads a script without a byte order mark in the computer's own code page.
+! LC_ALL=C grep -q "[^ -~[:space:]]" dist/install.ps1 || fail "install.ps1 has more than plain ASCII in it"
 
 # Workers static assets: 25 MiB per file.
 big=$(find dist -type f -size +25M)

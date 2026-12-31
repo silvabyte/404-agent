@@ -1,7 +1,7 @@
 /**
  * Audio on the host: decode local files to 48 kHz 16-bit PCM (the only thing the unit takes),
  * convert to and from the unit's `.SMP` format, and write WAVs. WAV is parsed natively;
- * everything else (and resampling) goes through ffmpeg (`pacman -S ffmpeg` on Arch).
+ * everything else (and resampling) goes through ffmpeg.
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -86,12 +86,14 @@ export function hasFfmpeg(): boolean {
 const FORMATS = "wav,w64,aiff,flac,mp3,ogg,mov,mp4,m4a,aac,matroska,webm,caf,au,ape,wv,asf,tta,ac3,avi,mpegts";
 const FFMPEG_MS = 60_000;
 
+const getFfmpeg = () => ({ darwin: "brew install ffmpeg", win32: "winget install Gyan.FFmpeg, then open a new terminal" } as Record<string, string>)[process.platform] ?? "Arch: sudo pacman -S ffmpeg";
+
 /** Run ffmpeg on a local file, returning WAV bytes. Stopped after a minute, or 20 minutes of sound. */
 export const ffmpegToWav = Effect.fnUntraced(function* (input: string, args: string[] = [], timeoutMs = FFMPEG_MS): Effect.fn.Return<Uint8Array, Problem> {
   const start = Effect.try({
     try: () => Bun.spawn(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-protocol_whitelist", "file,pipe", "-format_whitelist", FORMATS, "-i", `file:${input}`, ...args, "-t", "1200", "-c:a", "pcm_s16le", "-f", "wav", "-"],
       { stdin: "ignore", stdout: "pipe", stderr: "pipe" }),
-    catch: (e) => new Problem({ message: `ffmpeg is needed for this (Arch: sudo pacman -S ffmpeg): ${messageOf(e)}` }),
+    catch: (e) => new Problem({ message: `ffmpeg is needed for this (${getFfmpeg()}): ${messageOf(e)}` }),
   });
   const [out, err, code] = yield* Effect.acquireUseRelease(
     start,
