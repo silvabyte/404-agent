@@ -1,4 +1,5 @@
 /** Channel 5: control and parameters. Source: SparkyMK2 docs/re/01-transport.md, 03-parameters.md. */
+import { unitName } from "../formats/pads";
 
 /** Status poll. The app sends it every 500 ms; it also keeps the host session alive. */
 export const STATUS_POLL = [0xfe, 0x66, 0x00];
@@ -51,9 +52,9 @@ export const GLOBAL_TARGET = 0xffff;
 /** `01 id 00 target:u16 value:i32`, echoed back by the unit. target = pad index or FFFF. */
 export const setParam = (id: number, target: number, value: number) => [0x01, id & 0xff, 0x00, ...u16(target), ...i32(value)];
 export const readPadBlock = (pad: number) => [0x9e, ...u16(pad)];
-export const setPadName = (pad: number, name: string) => [0x02, ...u16(pad), ...new TextEncoder().encode(name.slice(0, 23))];
+export const setPadName = (pad: number, name: string) => [0x02, ...u16(pad), ...new TextEncoder().encode(unitName(name).slice(0, 23))];
 /** Renames the *current* project, whatever `proj0` says. */
-export const setProjectName = (proj0: number, name: string) => [0x35, proj0 & 0xff, ...new TextEncoder().encode(name.slice(0, 32))];
+export const setProjectName = (proj0: number, name: string) => [0x35, proj0 & 0xff, ...new TextEncoder().encode(unitName(name).slice(0, 32))];
 export const deletePad = (pad: number) => [0x91, ...u16(pad), 0x00, 0x00];
 export const prepareImport = (pad: number) => [0x91, ...u16(pad), 0x01, 0x00];
 export const BEFORE_SAMPLE_WRITE = [0x9d];

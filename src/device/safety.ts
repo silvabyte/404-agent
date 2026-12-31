@@ -14,10 +14,10 @@ export type FirmwareMode = "stock" | "doomos" | "unknown";
 const FORBIDDEN = [
   /SP404MKII_APP/i, // APP0/APP1 and their W/U variants: firmware updates
   /MIRXRT1060/i, // factory/eval image name
-  /(^|\/)QSPI\.bin$/i,
-  /(^|\/)_rec\.bin$/i,
-  /(^|\/)_norm\.bin$/i,
-  /(^|\/)FCTRY(\/|$)/i,
+  /(^|[/:])QSPI\.bin$/i,
+  /(^|[/:])_rec\.bin$/i,
+  /(^|[/:])_norm\.bin$/i,
+  /(^|[/:])FCTRY(\/|$)/i,
   /^SD:[^/]*\.(bin|upd|hex|elf|srec|svd)$/i, // nothing firmware-shaped in the card's root, where the loader looks
   /^SD:.*\.(upd|hex|elf|srec|svd)$/i,
 ];
@@ -33,14 +33,17 @@ export function normalizeToolPath(path: string): string {
   return p;
 }
 
+/** The name FAT gives a file: it drops dots and spaces from the end of each part, so "QSPI.bin." is QSPI.bin. */
+const asStored = (p: string) => p.split("/").map((s) => s.replace(/[. ]+$/, "")).join("/");
+
 export function isFirmwarePath(path: string): boolean {
   const p = normalizeToolPath(path);
-  return FORBIDDEN.some((re) => re.test(p));
+  return FORBIDDEN.some((re) => re.test(p) || re.test(asStored(p)));
 }
 
 /** Fails with WriteRefused for firmware/bootloader paths. Run before every write, delete and rename. */
 export const assertWritable = (path: string): Effect.Effect<void, Problem | WriteRefused> =>
   attempt(() => {
     const p = normalizeToolPath(path);
-    if (FORBIDDEN.some((re) => re.test(p))) throw new WriteRefused({ message: `"${p}" is a firmware or bootloader file. 404-agent never writes or deletes those.` });
+    if (isFirmwarePath(p)) throw new WriteRefused({ message: `"${p}" is a firmware or bootloader file. 404-agent never writes or deletes those.` });
   });

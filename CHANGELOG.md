@@ -9,6 +9,13 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+- Safer: a firmware file's name with a dot or space at the end is refused too, because the card stores it without. Agents that come in through a server can't read or change 404-agent's own key and settings, wherever `SP404_AGENT_HOME` puts them.
+- Undo: a change that changed nothing isn't an undo step. Changes made by hand to files with accents in their names are noticed.
+- Pads: a start at or after the end is refused. Accents in names become plain letters the unit can show ("Café" is "Cafe").
+- Sound: surround files, like a film's, keep their centre channel. Levels are right for sounds on one side or out of phase.
+- Search: `find_sounds` opens likely folders on a slow card and doesn't read a machine's name as a sound. `find_files` finds names with brackets in them.
+- Connection: a call ends when its computer connects again, not ten minutes later. `events` works after a restart. `sudo 404-agent access` gives access to the person who ran it.
+
 ## 0.7.6 (2026-12-31)
 
 - **404-agent runs on macOS and Windows.** Everything that worked on Linux does there too: serial, MIDI, hearing the unit, and the background link. It's a program of its own, so you only need git.

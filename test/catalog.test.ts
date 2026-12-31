@@ -161,3 +161,26 @@ describe("names", () => {
     expect(readRequest("eighties, 1970s").era).toEqual(["80s", "70s"]);
   });
 });
+
+test("a machine's own name isn't read as a sound", async () => {
+  const { call, session } = await connect({ firmware: "stock" });
+  const unit = session.fake!;
+  for (const f of ["Simmons-SDS5/SDS5 Tom 1.wav", "Simmons-SDS5/SDS5 Snare.wav", "Roland-CR78/CR78 Bass.wav", "Roland-CR78/CR78 Guiro.wav"]) unit.putFile(`sd:IMPORT/${f}`, wav);
+  const card = async (query: string) => (await call("find_sounds", { query, sources: ["card"] })).data.card;
+  // SD is a snare drum and CR a crash, but not in SDS5 and CR78.
+  expect((await card("simmons toms"))[0].sounds).toEqual({ tom: "SDS5 Tom 1.wav" });
+  expect((await card("cr78"))[0].sounds).toMatchObject({ bass: "CR78 Bass.wav" });
+  expect((await card("cr78"))[0].sounds).not.toHaveProperty("crash");
+});
+
+test("a likely folder is opened, however long it took to find out it's there", () => onClock(async (clock) => {
+  // A full top folder takes longer to list than a search with nothing to show goes on for.
+  const tree: Record<string, Array<{ name: string; isDir: boolean }>> = {
+    "SD:IMPORT": [{ name: "Linn-LM-1", isDir: true }, { name: "Nobody-X1", isDir: true }], "SD:IMPORT/Linn-LM-1": [{ name: "Kick.wav", isDir: false }],
+  };
+  const client = { listDir: (path: string) => Effect.promise(() => new Promise<void>((done) => { clock.in(6000, done); })).pipe(Effect.as(tree[path] ?? [])) };
+  const r = await clock.until(run(searchCard(client, "SD:IMPORT", readRequest("80s new wave kick"), { limit: 6, budgetMs: 40_000 })));
+  expect(r.folders).toMatchObject([{ folder: "SD:IMPORT/Linn-LM-1", sounds: { kick: "Kick.wav" } }]);
+  // And the one that says nothing for itself is left alone.
+  expect(r).toMatchObject({ searched: 2, left: 1 });
+}));

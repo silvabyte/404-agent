@@ -5,7 +5,7 @@
  * So nobody joins a group. A udev rule hands the ports to the user themselves. That counts at once, for programs that are
  * already running, over SSH, and each time the 404 is plugged in. Putting the rule there takes root, once.
  */
-import { accessSync, constants, readFileSync } from "node:fs";
+import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { findSp404Midi } from "../midi/io";
 import { AUDIO_MIDI_PID, findSerialPorts, ROLAND_VID, SERIAL_PID } from "./transport";
 
@@ -39,9 +39,12 @@ export const unitPorts = (): string[] => [...findSerialPorts().map((p) => p.path
 
 const opens = (path: string) => { try { accessSync(path, constants.R_OK | constants.W_OK); return true; } catch { return false; } };
 
+/** For someone else (sudo runs this as root, who can open anything): the rule makes the ports theirs. */
+const owns = (uid: number) => (path: string) => { try { const st = statSync(path); return st.uid === uid && (st.mode & 0o600) === 0o600; } catch { return false; } };
+
 /** Can this user open the 404? With none plugged in: will they, once it is? */
-export function hasAccess(uid: number, ports = unitPorts(), file = RULES_FILE): boolean {
+export function hasAccess(uid: number, ports = unitPorts(), file = RULES_FILE, me = process.getuid?.()): boolean {
   if (uid === 0) return true;
-  if (ports.length) return ports.every(opens);
+  if (ports.length) return ports.every(me === uid ? opens : owns(uid));
   try { return readFileSync(file, "utf8") === udevRules(uid); } catch { return false; }
 }

@@ -21,7 +21,7 @@ export const GRID_LETTERS = "x = hit (velocity 110), X = accent (127), o = soft 
 export const GRID_KEY = "X x o = velocity 127 110 70, 1-9 = 14-126, - = held, . = rest";
 
 /** How pitches are written after a pad. */
-export const GRID_PITCHES = 'A pad can have a row for each pitch, written after it: "B1 @+3 |x--. ....|" is 3 semitones up (-12 to 12), and "B1 @Eb2 |...|" is a note, for a pad with an instrument that plays notes';
+export const GRID_PITCHES = 'A pad can have a row for each pitch, written after it: "B1 @+3 |x--. .... x--. ....|" is 3 semitones up (-12 to 12), and "B1 @Eb2 |...|" is a note, for a pad with an instrument that plays notes';
 
 /** The MIDI notes pads play when they aren't pitched, by pad index, for the pads that have one. */
 export type Roots = ReadonlyMap<number, number>;
