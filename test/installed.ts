@@ -5,7 +5,7 @@
  *
  * It installs 404-agent for the user it runs as. Don't run it where 404-agent is in use.
  */
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { until } from "./wait";
@@ -49,6 +49,14 @@ const fresh = windows
   ? await run(["powershell", "-NoProfile", "-Command", "$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User'); (Get-Command 404-agent).Source"])
   : await run(["env", "-i", `HOME=${homedir()}`, "PATH=/usr/bin:/bin", "/bin/zsh", "-lc", "command -v 404-agent"]);
 check(fresh.code === 0 && fresh.text.includes("404-agent"), "a new terminal finds it by name");
+if (!windows) {
+  // Somebody with bash, whose settings are in the file bash reads last.
+  const home = mkdtempSync(join(tmpdir(), "404-home-")), theirs = { HOME: home, SHELL: "/bin/bash" };
+  writeFileSync(join(home, ".profile"), "export MINE=kept\n");
+  await run(["sh", join(site, "install.sh")], { ...env, ...theirs });
+  const bash = await run(["env", "-i", `HOME=${home}`, "PATH=/usr/bin:/bin", "/bin/bash", "-lc", "command -v 404-agent; echo $MINE"]);
+  check(bash.text.includes(join(home, ".local/bin/404-agent")) && bash.text.includes("kept"), "with bash too, and it still reads the person's own settings");
+}
 const doctor = await run([bin, "doctor"]);
 check(doctor.code === 0 && doctor.text.includes("serial: none found") && doctor.text.includes("midi:"), "doctor looks for the 404, with no bun or source around");
 check(JSON.parse((await run([bin, "setup", "json", "--local"])).text).mcpServers.sp404.command.includes("404-agent"), "setup gives agents the program");
@@ -72,6 +80,17 @@ check(before.length === 1, "one link runs");
 process.kill(before[0]!, "SIGKILL");
 await until(async () => { const now = await pids(); return now.length === 1 && now[0] !== before[0]; }, () => "a new one");
 await linked(true);
+
+if (windows) {
+  step("log in again");
+  await run(["taskkill", "/F", "/IM", "404-agent-usb.exe"]);
+  await until(async () => (await pids()).length === 0, () => "the link to end with what keeps it running");
+  await linked(false);
+  // The startup command as Windows has it, run by Windows: not from here, and with nothing of this program's settings.
+  const login = await run(["powershell", "-NoProfile", "-Command", "$run = (Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run').'404-agent'; $run; exit (Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $run }).ReturnValue"]);
+  check(login.code === 0, "Windows can run the startup command");
+  await linked(true);
+}
 
 step("update while it runs");
 const old = await pids();

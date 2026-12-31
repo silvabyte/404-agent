@@ -81,8 +81,12 @@ add_to_path() {
 	case ":$PATH:" in *":$BIN:"*) return ;; esac
 	if [ "$BIN" != "$HOME/.local/bin" ]; then say "Add $BIN to your PATH to run it by name."; return; fi
 	case "${SHELL:-}" in
-	*/zsh) profile="$HOME/.zprofile" ;;
-	*/bash) profile="$HOME/.bash_profile" ;;
+	*/zsh) profile="${ZDOTDIR:-$HOME}/.zprofile" ;;
+	*/bash)
+		# bash only reads the first of these, so a new one would hide the person's own.
+		for profile in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" ""; do [ ! -e "$profile" ] || break; done
+		[ -n "$profile" ] || profile="$HOME/.bash_profile"
+		;;
 	*) say "Add $BIN to your PATH to run it by name."; return ;;
 	esac
 	line='export PATH="$HOME/.local/bin:$PATH"'
