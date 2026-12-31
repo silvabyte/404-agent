@@ -9,6 +9,9 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+- **Sessions are recorded**, so you can find out later why something went wrong: what your agent asked for, what 404-agent made of it, what went to the 404 and what came back. `404-agent sessions` lists them, and `404-agent sessions show` goes through the last one. They stay on your computer. To turn it off: `404-agent config set sessions off`.
+- When a pattern's slot is in another bank than its sounds, `write_pattern` says so. An agent had put sounds on bank C and patterns in bank B, and said it was all on bank C.
+
 ## 0.7.6 (2026-12-31)
 
 - **404-agent runs on macOS and Windows.** Everything that worked on Linux does there too: serial, MIDI, hearing the unit, and the background link. It's a program of its own, so you only need git.
