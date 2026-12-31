@@ -36,9 +36,10 @@ const env = {
   // As on a Mac out of the box. GitHub's already have ~/.local/bin on the PATH, and bash.
   ...(windows ? {} : { SHELL: "/bin/zsh", PATH: process.env.PATH!.split(":").filter((d) => resolve(d) !== resolve(bin, "..")).join(":") }),
 };
-const install = (...args: string[]) => run(windows
-  ? ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `$ErrorActionPreference='Stop'; & ([scriptblock]::Create((Get-Content -Raw '${join(site, "install.ps1")}'))) ${args.join(" ")}`]
-  : ["sh", join(site, "install.sh"), ...args], env);
+/** On Windows in Windows' own PowerShell, or in PowerShell 7 (pwsh), which people install next to it. */
+const install = (shell = "powershell") => run(windows
+  ? [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `$ErrorActionPreference='Stop'; & ([scriptblock]::Create((Get-Content -Raw '${join(site, "install.ps1")}')))`]
+  : ["sh", join(site, "install.sh")], env);
 
 step("install");
 const first = await install();
@@ -74,7 +75,7 @@ await linked(true);
 
 step("update while it runs");
 const old = await pids();
-const again = await install();
+const again = await install(Bun.which("pwsh") ? "pwsh" : "powershell");
 check(again.text.includes("Installed 404-agent") && again.text.includes("Started the background link again"), "the installer starts the link again");
 const now = await pids();
 check(now.length === 1 && now[0] !== old[0], "one link runs, and it's a new one");

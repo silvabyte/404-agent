@@ -33,8 +33,12 @@
 			catch { throw "can't download $from/$f. Is this computer online? If so, a new release may still be on its way: try again in a few minutes." }
 		}
 		$want = ((Get-Content (Join-Path $new "$pack.sha256") -Raw) -split '\s+')[0]
-		if ((Get-FileHash (Join-Path $new $pack) -Algorithm SHA256).Hash -ne $want) { throw 'the download is damaged. Run this again.' }
-		Expand-Archive (Join-Path $new $pack) (Join-Path $new 'app')
+		# Not Get-FileHash and Expand-Archive: Windows PowerShell started from PowerShell 7 doesn't find those.
+		$sha = [Security.Cryptography.SHA256]::Create()
+		$got = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes((Join-Path $new $pack)))) -replace '-'
+		if ($got -ne $want) { throw 'the download is damaged. Run this again.' }
+		Add-Type -AssemblyName System.IO.Compression.FileSystem
+		[IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $new $pack), (Join-Path $new 'app'))
 		$version = & (Join-Path $new 'app\404-agent.exe') --version
 		if ($LASTEXITCODE -ne 0) { throw "this computer can't run 404-agent. It needs 64-bit Windows 10 or newer." }
 

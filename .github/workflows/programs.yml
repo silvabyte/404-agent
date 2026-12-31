@@ -43,6 +43,9 @@ jobs:
       - name: Run it
         if: runner.os == 'Linux'
         run: ${{ matrix.program }} call read_pad '{"pad":"A1"}' --fake | grep "KICK DUSTY"
+      - name: Run the one for Intel Macs, with Rosetta
+        if: runner.os == 'macOS'
+        run: build/404-agent-darwin-x64/404-agent call read_pad '{"pad":"A1"}' --fake | grep "KICK DUSTY"
       - uses: actions/upload-artifact@v4
         with:
           name: programs-${{ matrix.name }}
