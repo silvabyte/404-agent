@@ -31,7 +31,11 @@ async function run(cmd: string[], env: Record<string, string> = {}) {
 }
 
 const downloads = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => new Response(Bun.file(join(root, "build", new URL(r.url).pathname.slice(1)))) });
-const env = { SP404_AGENT_DOWNLOAD: `http://127.0.0.1:${downloads.port}` };
+const env = {
+  SP404_AGENT_DOWNLOAD: `http://127.0.0.1:${downloads.port}`,
+  // As on a Mac out of the box. GitHub's already have ~/.local/bin on the PATH, and bash.
+  ...(windows ? {} : { SHELL: "/bin/zsh", PATH: process.env.PATH!.split(":").filter((d) => resolve(d) !== resolve(bin, "..")).join(":") }),
+};
 const install = (...args: string[]) => run(windows
   ? ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", `$ErrorActionPreference='Stop'; & ([scriptblock]::Create((Get-Content -Raw '${join(site, "install.ps1")}'))) ${args.join(" ")}`]
   : ["sh", join(site, "install.sh"), ...args], env);

@@ -97,6 +97,12 @@ static void *until_stdin_ends(void *unused) {
 }
 static void leave_with_parent(void) { pthread_t t; pthread_create(&t, NULL, until_stdin_ends, NULL); }
 
+static void *give_up(void *unused) {
+  sleep(LIST_SECONDS);
+  die(FAILED, @"macOS doesn't answer. Unplug the 404 and plug it in again");
+  return NULL;
+}
+
 static MIDIClientRef midi_client(void) {
   MIDIClientRef client = 0;
   OSStatus e = MIDIClientCreate(CFSTR("404-agent"), NULL, NULL, &client);
@@ -319,7 +325,7 @@ int main(int argc, char **argv) {
     /* Ctrl-C reaches every program in the terminal. 404-agent decides when this one is done. */
     signal(SIGINT, SIG_IGN);
     const char *what = argc > 1 ? argv[1] : "";
-    if (!strcmp(what, "list")) { NSString *s = list(); put(s.UTF8String, strlen(s.UTF8String)); }
+    if (!strcmp(what, "list")) { pthread_t t; pthread_create(&t, NULL, give_up, NULL); NSString *s = list(); put(s.UTF8String, strlen(s.UTF8String)); }
     else if (!strcmp(what, "watch")) watch();
     else if (!strcmp(what, "serial") && argc > 2) serial(argv[2]);
     else if (!strcmp(what, "midi") && argc > 2) midi(@(argv[2]));

@@ -63,5 +63,11 @@ async function build(target: string) {
 
 const here = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch}`;
 const args = process.argv.slice(2);
+if (process.platform === "win32" && !process.env.BUN_INSTALL_CACHE_DIR) {
+  // Bun before 1.4.2 can't move the runtime it downloads to another drive (oven-sh/bun#43446), and its cache is on the one
+  // with the home folder. Bun reads this setting when it starts.
+  const again = Bun.spawnSync([process.execPath, import.meta.path, ...args], { env: { ...process.env, BUN_INSTALL_CACHE_DIR: join(out, "bun") }, stdout: "inherit", stderr: "inherit" });
+  process.exit(again.exitCode ?? 1);
+}
 if (args.includes("--usb")) usb(here.split("-")[0] as Os, join(native, "build"));
 else for (const t of args.length ? args : [here]) await build(t);

@@ -25,8 +25,11 @@ let watching: { ports: UsbPort[] } | null = null;
 /** What's plugged in now. */
 export function usbPorts(): UsbPort[] {
   if (watching) return watching.ports;
-  const r = spawnSync(helper(), ["list"], { encoding: "utf8", windowsHide: true, timeout: 10_000 });
+  // No `timeout` here: the helper gives up by itself (LIST_SECONDS in usb.h). On Windows, Bun counts it from an earlier
+  // spawnSync, so in a program that has run for a while it would be over at once.
+  const r = spawnSync(helper(), ["list"], { encoding: "utf8", windowsHide: true });
   if (r.error) throw missing(r.error);
+  if (r.status !== 0) throw new Error(`can't see what's plugged in: ${r.stderr.trim() || `404-agent-usb ended (${r.status ?? r.signal})`}`);
   return parseList(r.stdout);
 }
 

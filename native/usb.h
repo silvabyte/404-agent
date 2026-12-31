@@ -2,7 +2,8 @@
  * 404-agent-usb: the 404's USB ports, for macOS and Windows. Linux has them as files (src/device/port.ts). These don't, so
  * this program opens them, and 404-agent talks to it over pipes (src/device/usb.ts):
  *
- *   list                 one line per port:  serial|midi|audio <tab> path or name <tab> vid:pid <tab> product
+ *   list                 one line per port:  serial|midi|audio <tab> path or name <tab> vid:pid <tab> product. Fails after
+ *                        LIST_SECONDS if a driver or the system's MIDI service hangs, because 404-agent waits for it
  *   watch                the same, again each time something is plugged in or out. Each list ends with a line "."
  *   serial PATH          stdin goes to the port, and what comes in to stdout
  *   midi NAME            the same, for MIDI
@@ -18,6 +19,7 @@
 enum { OK = 0, FAILED = 1, BUSY = 2, DENIED = 3, MISSING = 4, UNPLUGGED = 5 };
 
 #define SYSEX_MAX 65536
+#define LIST_SECONDS 10
 
 /* Cuts a stream of MIDI bytes into whole messages. Both systems only take those. */
 typedef struct {

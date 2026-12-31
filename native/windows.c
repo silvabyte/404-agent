@@ -120,6 +120,12 @@ static DWORD WINAPI until_stdin_ends(void *unused) {
   ExitProcess(OK);
 }
 
+static DWORD WINAPI give_up(void *unused) {
+  Sleep(LIST_SECONDS * 1000);
+  die(FAILED, L"Windows doesn't answer. Unplug the 404 and plug it in again");
+  return 0;
+}
+
 static void watch(void) {
   CreateThread(NULL, 0, until_stdin_ends, NULL, 0, NULL);
   Text now = { 0 }, last = { 0 };
@@ -447,7 +453,7 @@ int WINAPI WinMain(HINSTANCE a, HINSTANCE b, LPSTR c, int d) {
   int argc;
   wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   const wchar_t *what = argc > 1 ? argv[1] : L"";
-  if (!wcscmp(what, L"list")) { Text t = { 0 }; list(&t); put(t.s, t.len); }
+  if (!wcscmp(what, L"list")) { Text t = { 0 }; CreateThread(NULL, 0, give_up, NULL, 0, NULL); list(&t); put(t.s, t.len); }
   else if (!wcscmp(what, L"watch")) watch();
   else if (!wcscmp(what, L"serial") && argc > 2) serial(argv[2]);
   else if (!wcscmp(what, L"midi") && argc > 2) midi(argv[2]);
