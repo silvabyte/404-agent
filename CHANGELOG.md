@@ -9,11 +9,22 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+## 0.7.6 (2026-12-31)
+
 - **404-agent runs on macOS and Windows.** Everything that worked on Linux does there too: serial, MIDI, hearing the unit, and the background link. It's a program of its own, so you only need git.
   - macOS: `curl -fsSL https://404agent.dev/install.sh | sh`
   - Windows, in PowerShell: `irm https://404agent.dev/install.ps1 | iex`
 - Releases come with programs for Linux, macOS and Windows.
 - `404-agent restart` starts the background link again.
+
+<details><summary>Commits</summary>
+
+### Changes
+- Run on macOS and Windows (#24) ([55af59e](https://github.com/silvabyte/404-agent/commit/55af59e003a314956a9398edc6a963135724ccd2))
+
+</details>
+
+**Full diff:** https://github.com/silvabyte/404-agent/compare/v0.7.5...v0.7.6
 
 ## 0.7.5 (2026-12-30)
 
