@@ -117,8 +117,11 @@ test("the link watches the port it was given: agents hear when that 404 is there
   const shows = async (text: string) => { let out = ""; await until(async () => (out = (await pc.cli("account")).out).includes(text), () => `"${text}", got: ${out}`); };
   await shows("linked, 404 plugged in");
   expect(JSON.parse((await (await pc.agent()).call("status")).first).project.number).toBe(1);
-  await unit.unplug();
-  await shows("linked, no 404 plugged in");
+  // On Windows the stand-in is a named pipe, and a pipe always counts as there (pathThere). A real 404 is a COM port, which is looked up.
+  if (process.platform !== "win32") {
+    await unit.unplug();
+    await shows("linked, no 404 plugged in");
+  }
   // A link installed by an older version has the firmware in its command only. It's kept from now on.
   expect(JSON.parse((await pc.cli("config")).out).firmware).toBe("stock");
 });
