@@ -32,7 +32,7 @@ import { readPadNames } from "./live/view";
 import { computerLayer, createServer, type ComputerOptions } from "./mcp/server";
 import { localClient, type LocalClient, type ToolResult } from "./mcp/local";
 import { remoteFiles } from "./mcp/files";
-import { LocalAccount, unreachable, type AccountError } from "./link/account";
+import { LocalAccount, unreachable, type AccountError, type AccountInfo } from "./link/account";
 import { addToClaude, claudeCode } from "./link/claude";
 import { follow } from "./link/follow";
 import { Link } from "./link/link";
@@ -454,6 +454,8 @@ const cmdConfig = Effect.fnUntraced(function* (args: string[]): Command {
   const saved = key === "server" ? serverUrl(value) : value;
   yield* attempt(() => saveConfig({ ...config, [key]: saved }));
   console.log(`saved ${key}=${saved}`);
+  // The link reads the others when it starts, and one from an older version has the firmware in its command, which wins.
+  if (key !== "server" && key !== "sessions" && serviceInstalled()) console.log("This computer's link still has the old setting. To give it the new one: 404-agent link");
   if (key === "server") console.log("Now connect your agents to it: 404-agent setup claude");
 });
 
@@ -512,12 +514,12 @@ const cmdCall = Effect.fnUntraced(function* (name?: string, rawArgs?: string): C
   return result.isError ? 1 : 0;
 });
 
-/** The options that say which 404 this is, to pass on to a command that runs later. */
-function unitArgs(): string[] {
+/** The options that say which 404 this is, to pass on to a command that runs later. `saved`: without what's in the settings by then. */
+function unitArgs(saved = false): string[] {
   const args: string[] = [];
   if (flags.fake) args.push("--fake", ...(flags["fake-play"] ? ["--fake-play"] : []));
-  if (flags.firmware) args.push("--firmware", flags.firmware);
-  if (flags["midi-mode"]) args.push("--midi-mode", midiMode);
+  if (flags.firmware && !saved) args.push("--firmware", flags.firmware);
+  if (flags["midi-mode"] && !saved) args.push("--midi-mode", midiMode);
   for (const k of ["port", "midi"] as const) if (flags[k]) args.push(`--${k}`, flags[k]!);
   return args;
 }
@@ -569,6 +571,7 @@ const cmdSetup = Effect.fnUntraced(function* (client = "claude"): Command {
   // The JSON is for pasting or piping, so everything else goes to stderr.
   const { created } = yield* a.ensure().pipe(Effect.catchIf(unreachable, (e) => die(`${e.message}. To work without a server: 404-agent setup ${client === "app" ? "json" : client} --local`)));
   if (created) log(`Made your account on ${server}. Do you use the 404 with another computer too? Run 404-agent account code there, then 404-agent link CODE here, and it works from both.`);
+  if (!(yield* a.key)?.follow) yield* follows(a);
   yield* keepLinked();
   const url = `${server}/mcp`;
   if (client === "app") {
@@ -619,9 +622,40 @@ const cmdAccess = Effect.fnUntraced(function* (): Command {
   yield* giveAccess(uid);
 });
 
+/**
+ * What the person said about the 404 itself goes in the settings. In the link's command only, it would be gone the next time
+ * they run `404-agent link`, and would win from `config set`. A simulated one says nothing about theirs.
+ */
+const keepUnitSettings = (given: Pick<Config, "firmware" | "midiMode">) => attempt(() => {
+  const now = loadConfig(), next = { ...now, ...given };
+  if (!flags.fake && (next.firmware !== now.firmware || next.midiMode !== now.midiMode)) saveConfig(next);
+});
+const givenUnitSettings = (): Pick<Config, "firmware" | "midiMode"> => ({
+  ...(flags.firmware ? { firmware: firmwareSetting } : {}),
+  ...(flags["midi-mode"] ? { midiMode: midiMode as MidiMode } : {}),
+});
+
+/** Agents here that start `404-agent mcp` go where the 404 is, from now on. */
+const follows = Effect.fnUntraced(function* (a: LocalAccount): Command {
+  yield* a.follow();
+  log("Agents on this computer use the 404 wherever it's plugged in, also the ones that start 404-agent mcp themselves. Restart those, or reconnect them with /mcp in Claude Code.");
+});
+
+/** The 404 that comes over from another computer runs there what it runs here. */
+const sameFirmware = Effect.fnUntraced(function* ({ me, computers }: AccountInfo): Command {
+  if (flags.fake || flags.firmware || loadConfig().firmware) return;
+  const known = computers.filter((c) => c.keyId !== me && c.unit.firmware !== "unknown");
+  const from = known.find((c) => c.unit.connected) ?? known[0];
+  if (!from) return;
+  const { firmware } = from.unit;
+  yield* keepUnitSettings({ firmware });
+  log(`Firmware set to ${firmware}, as on ${from.name}. To change it: 404-agent config set firmware stock|doomos|auto`);
+});
+
 /** Start (or restart) the background link, or say how to run it by hand. */
 const keepLinked = Effect.fnUntraced(function* (): Command {
-  const command = [...SELF, "link", "--foreground", ...unitArgs(), "--server", server];
+  yield* keepUnitSettings(givenUnitSettings());
+  const command = [...SELF, "link", "--foreground", ...unitArgs(!flags.fake), "--server", server];
   yield* getAccess();
   const byHand = `Keep this running so your agents can reach the 404:\n\n  ${runnable(command)}\n`;
   if (flags.fake || !canService()) return log(byHand);
@@ -638,13 +672,15 @@ const cmdLink = Effect.fnUntraced(function* (code?: string): Command {
     console.log(agents.length ? `Linked. ${[...new Set(agents)].join(", ")} can use this 404 now.` : "Linked.");
     const i = yield* a.info(), others = i.keys.filter((k) => k.kind === "computer" && k.id !== i.me).map((k) => k.name);
     if (others.length) console.log(`Also on this account: ${others.join(", ")}. Not yours? Take it out with 404-agent account remove NAME`);
+    yield* sameFirmware(i);
   } else if ((yield* a.ensure()).created) console.log(`Made your account on ${server}. Next: 404-agent setup claude`);
-  yield* a.follow();
-  console.log("Agents on this computer use the 404 wherever it's plugged in, also the ones that start 404-agent mcp themselves. Restart those, or reconnect them with /mcp in Claude Code.");
+  yield* follows(a);
   yield* keepLinked();
 });
 
 const runLink = Effect.fnUntraced(function* (a: LocalAccount): Command {
+  // Installed by an older version, the background link has these in its command and nowhere else.
+  yield* keepUnitSettings({ ...givenUnitSettings(), ...loadConfig() });
   // At login the network may not be there yet, so wait for it. A computer that has its account needs nothing more here:
   // the link keeps dialing by itself. And one that was taken off its account shouldn't quietly make itself another.
   if (!(yield* a.key)) yield* a.ensure().pipe(
@@ -655,7 +691,7 @@ const runLink = Effect.fnUntraced(function* (a: LocalAccount): Command {
   dir();
   const session = yield* newSession;
   const tools = yield* localClient(yield* toolServer(session, { soundsDir: () => dir("sounds"), files: remoteFiles(HOME) }), pkg.version);
-  const link = new Link({ server, key: a.key, session, tools, version: pkg.version, plugged: () => !!flags.fake || serialThere(), log: (m) => { log(m); recorder.add({ type: "log", message: m }); } });
+  const link = new Link({ server, key: a.key, session, tools, version: pkg.version, plugged: () => !!flags.fake || serialThere(flags.port ?? config.port), log: (m) => { log(m); recorder.add({ type: "log", message: m }); } });
   yield* listen(linkSocket, link.release());
   log(yield* link.run());
 });

@@ -9,6 +9,11 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+- **After `404-agent setup`, every agent on that computer follows the 404**, also the ones that start `404-agent mcp` themselves. Before, only `404-agent link` did that, and the others stayed on that computer's own USB. To keep one there, set it up with `--local`.
+- **You say once that your 404 runs DOOM OS.** `--firmware` and `--midi-mode` given to `setup` or `link` are saved as settings. Before, running `404-agent link` again lost them, and `config set firmware` didn't change a link that was set up with `--firmware`.
+- `404-agent link CODE` takes over the firmware setting from the account's computer that's linked, so a 404 with DOOM OS is treated as one on the next computer too.
+- A link that was given a `--port` looks at that port to tell whether the 404 is plugged in.
+
 ## 0.7.9 (2026-12-31)
 
 - **Sessions are recorded**, so you can find out later why something went wrong: what your agent asked for, what 404-agent made of it, what went to the 404 and what came back. `404-agent sessions` lists them, and `404-agent sessions show` goes through the last one. They stay on your computer. To turn it off: `404-agent config set sessions off`.

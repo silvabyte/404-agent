@@ -92,6 +92,7 @@ Move the 404 between computers and your agents follow it. Set up each computer o
 From then on, plug the 404 into either one. Agents on both reach it wherever it is, also the ones you left open. If the two computers had an account each, the code makes them one, and agents on both keep working.
 
 - **Agents that start 404-agent themselves** (`404-agent mcp`) follow the 404 too once their computer is linked. Restart them after linking, or reconnect with `/mcp` in Claude Code. To keep one on its own computer's USB, set it up with `--local`.
+- **The firmware setting goes along.** If the 404 runs DOOM OS and a linked computer knows that, `404-agent link CODE` sets it on the new one too. To change it: `404-agent config set firmware stock|doomos|auto`, then `404-agent link`.
 - **Files and undo stay on the computer.** File paths are those of the computer the 404 is plugged into. Each computer can undo the changes made while the 404 was plugged into it. Your agent is told when the 404 has moved.
 
 ## Your account

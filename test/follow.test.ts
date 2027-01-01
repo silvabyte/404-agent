@@ -1,7 +1,7 @@
 /** The 404 moves between computers. Each computer here is a home folder, and runs the real commands as programs of their own. */
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
@@ -37,8 +37,8 @@ async function network() {
   return { up, down, url: `http://127.0.0.1:${port}` };
 }
 
-function computer(server: string) {
-  const env = { ...(process.env as Record<string, string>), SP404_AGENT_HOME: mkdtempSync(join(tmp, "pc-")), SP404_SERVER: server };
+function computer(server: string, more: Record<string, string> = {}) {
+  const env = { ...(process.env as Record<string, string>), SP404_AGENT_HOME: mkdtempSync(join(tmp, "pc-")), SP404_SERVER: server, ...more };
   const cli = async (...args: string[]) => {
     const p = Bun.spawn(["bun", CLI, ...args], { env, stdout: "pipe", stderr: "pipe" });
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
@@ -47,8 +47,8 @@ function computer(server: string) {
   return {
     cli,
     /** The background service, with a 404 plugged in. */
-    link() {
-      const p = Bun.spawn(["bun", CLI, "link", "--foreground", "--fake"], { env, stdout: "ignore", stderr: "pipe" });
+    link(...unit: string[]) {
+      const p = Bun.spawn(["bun", CLI, "link", "--foreground", ...(unit.length ? unit : ["--fake"])], { env, stdout: "ignore", stderr: "pipe" });
       let log = "";
       void (async () => { for await (const b of p.stderr) log += new TextDecoder().decode(b); })();
       const stop = async () => { p.kill(); await p.exited; };
@@ -96,6 +96,60 @@ test("an agent left open at home plays the 404 on the road, and again once it's 
   await atHome.stop();
   await home.cli("unlink", "--fake");
   expect((await (await home.agent()).call("read_pad", { pad: "A1" })).text).not.toContain("offline");
+});
+
+test("setup is enough for agents that start 404-agent themselves, and what it prints is still only the config", async () => {
+  const net = await network(), home = computer(net.url), laptop = computer(net.url);
+  const { out } = await home.cli("setup", "json", "--fake");
+  expect(JSON.parse(out).mcpServers["sp404-sim"].url).toBe(`${net.url}/mcp`);
+  await laptop.cli("link", (await home.cli("account", "code")).out.split("\n")[0]!, "--fake");
+  await laptop.link().says("linked to");
+  expect(JSON.parse((await (await home.agent()).call("status")).first).project.name).toBe("DEMO BEAT");
+});
+
+test("the link watches the port it was given: agents hear when that 404 is there, and when it isn't", async () => {
+  const net = await network(), pc = computer(net.url), unit = new PluggedUnit(mkdtempSync(join(tmp, "dev-")));
+  cleanup.push(() => unit.end());
+  await pc.cli("link", "--fake");
+  await unit.plug();
+  const link = pc.link("--port", unit.serial, "--midi", unit.midi, "--firmware", "stock");
+  await link.says("linked to");
+  const shows = async (text: string) => { let out = ""; await until(async () => (out = (await pc.cli("account")).out).includes(text), () => `"${text}", got: ${out}`); };
+  await shows("linked, 404 plugged in");
+  expect(JSON.parse((await (await pc.agent()).call("status")).first).project.number).toBe(1);
+  await unit.unplug();
+  await shows("linked, no 404 plugged in");
+  // A link installed by an older version has the firmware in its command only. It's kept from now on.
+  expect(JSON.parse((await pc.cli("config")).out).firmware).toBe("stock");
+});
+
+// With a stand-in for systemd, as the real service belongs to whoever runs this.
+test.if(process.platform === "linux")("the 404's firmware is said once: it survives linking again, and goes along to the next computer", async () => {
+  const net = await network(), bin = mkdtempSync(join(tmp, "bin-"));
+  writeFileSync(join(bin, "systemctl"), '#!/bin/sh\n[ "$2" != is-system-running ] || echo running\n', { mode: 0o755 });
+  const linux = () => {
+    const units = mkdtempSync(join(tmp, "units-")), pc = computer(net.url, { XDG_CONFIG_HOME: units, PATH: `${bin}:${process.env.PATH}` });
+    /** What the background link goes by: its command first, then the settings. */
+    const firmware = async () => /"--firmware" "(\w+)"/.exec(readFileSync(join(units, "systemd/user/404-agent.service"), "utf8"))?.[1] ?? JSON.parse((await pc.cli("config")).out).firmware;
+    return { ...pc, firmware };
+  };
+  const laptop = linux(), home = linux();
+  await laptop.cli("setup", "json", "--firmware", "doomos");
+  expect(await laptop.firmware()).toBe("doomos");
+  await laptop.cli("link");
+  expect(await laptop.firmware()).toBe("doomos");
+
+  await laptop.link("--fake", "--firmware", "doomos").says("linked to");
+  const joined = await home.cli("link", (await laptop.cli("account", "code")).out.split("\n")[0]!);
+  expect(joined.err).toContain("Firmware set to doomos");
+  expect(await home.firmware()).toBe("doomos");
+  // The person's own word wins, there and when they join again.
+  await home.cli("config", "set", "firmware", "stock");
+  await home.cli("link", (await laptop.cli("account", "code")).out.split("\n")[0]!);
+  expect(await home.firmware()).toBe("stock");
+  // A simulated 404 says nothing about the real one.
+  await home.cli("link", "--fake", "--firmware", "doomos");
+  expect(await home.firmware()).toBe("stock");
 });
 
 test("a session through the server is recorded on the computer with the 404: what was asked, how it was taken, and what went to the unit", async () => {
