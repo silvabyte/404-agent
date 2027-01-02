@@ -125,7 +125,7 @@ export class LiveSession {
   private lastSel: { project: number; bank: number } | null = null;
   private playback: Playback | null = null;
   /** The pattern being rendered to play it, if there is one. */
-  private rendering: { stopped: boolean } | null = null;
+  private rendering: { stopped: boolean; fiber?: Fiber.Fiber<unknown, unknown> } | null = null;
   /** Starting one playback at a time: two at once could both stop the old one and leave one unstoppable. */
   private starting = Semaphore.makeUnsafe(1);
   /** Notes still to be let go of, a moment after trigger. */
@@ -594,7 +594,7 @@ export class LiveSession {
       const set = tempoHeard(yield* (yield* this.requireClient()).projectSettings(project1), bank).bpm;
       const ms = (bars * beatsPerBar * 60000) / (bpm ?? set);
       if (ms > LONGEST_RENDER_MS) return yield* new Problem({ message: `this pattern has pitches and is ${Math.round(ms / 1000)} s long. The unit has to play it to itself first, which works up to ${LONGEST_RENDER_MS / 1000} s. The person can play it on the unit` });
-      const now = (this.rendering = { stopped: false });
+      const now: NonNullable<LiveSession["rendering"]> = (this.rendering = { stopped: false });
       const wav = (c: Sp404Client) => Effect.suspend((): Effect.Effect<Uint8Array, UnitError> => (now.stopped ? problem("stopped before it played") : c.renderPattern(slot, ms)));
       const atTempo = (to: number) => Effect.map(
         // It ends with the tempo put back, so there's nothing to undo. Unless that fails: then this is a change like any other.
@@ -607,8 +607,9 @@ export class LiveSession {
       );
       // On its own, because it runs to its end: whoever gives up on it stops it first.
       const render = yield* Effect.forkDetach(bpm === undefined || bpm === set ? this.changingUnit([], this.inProject(project1, wav)) : atTempo(bpm));
+      now.fiber = render;
       const done = Fiber.join(render).pipe(
-        Effect.onInterrupt(() => Effect.suspend(() => { this.stopRendering(); return Fiber.await(render); })),
+        Effect.onInterrupt(() => this.stopRendering()),
         Effect.ensuring(Effect.sync(() => { this.rendering = null; })),
       );
       const file = yield* meanwhile ? Effect.raceFirst(done, Effect.andThen(meanwhile(ms), Effect.never)) : done;
@@ -657,16 +658,20 @@ export class LiveSession {
     return Effect.suspend(() => (this.playback ? Effect.asVoid(Fiber.await(this.playback.fiber)) : Effect.void));
   }
 
-  private stopRendering(): boolean {
-    if (!this.rendering) return false;
-    this.rendering.stopped = true;
-    this.client?.stopRender();
-    return true;
+  /** Done once the unit has stopped, and is back as it was. */
+  private stopRendering(): Effect.Effect<boolean> {
+    return Effect.suspend(() => {
+      const now = this.rendering;
+      if (!now) return Effect.succeed(false);
+      now.stopped = true;
+      this.client?.stopRender();
+      return Effect.as(now.fiber ? Fiber.await(now.fiber) : Effect.void, true);
+    });
   }
 
   stop(): Effect.Effect<boolean> {
     return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
-      const rendering = this.stopRendering(), pb = this.playback;
+      const rendering = yield* this.stopRendering(), pb = this.playback;
       if (!pb) return rendering;
       this.playback = null;
       yield* Fiber.interrupt(pb.fiber);
@@ -999,6 +1004,7 @@ export class LiveSession {
       this.keeper?.interruptUnsafe();
       this.keeper = null;
       if (this.connecting) yield* Deferred.await(this.connecting);
+      yield* this.stopRendering();
       yield* this.history.settled();
       yield* this.ports.withPermit(Effect.gen({ self: this }, function* () {
         this.fake?.stopPlayer();

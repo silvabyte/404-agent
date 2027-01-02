@@ -6,6 +6,7 @@ import { compose } from "../src/formats/compose";
 import { renderGrid } from "../src/formats/grid";
 import { noteHz } from "../src/formats/notes";
 import { notes } from "../src/formats/pattern";
+import { Effect } from "effect";
 import { FakeSp404 } from "../src/device/fake";
 import { loopLength, loopPieces, loopSample, sinkIn } from "../src/audio/play";
 import { closeAll, connect } from "./agent";
@@ -47,7 +48,7 @@ async function withLine(clock: Clock, unit = new FakeSp404({ doomos: true })) {
     const { sounds = [] } = (await call("hear_unit", { seconds })).data;
     return { notes: sounds.map((s: any) => s.note), gaps: sounds.slice(1).map((s: any, i: number) => Math.round((s.atMs - sounds[i].atMs) / 20) * 20) };
   };
-  return { ask: agent.call, client: agent.client, unit, call, listen };
+  return { ask: agent.call, client: agent.client, session: agent.session, unit, call, listen };
 }
 
 test("a melody played from chat comes out of the unit at its pitches, in time, as often as asked", () => onClock(async (clock) => {
@@ -122,6 +123,18 @@ test("giving up on a melody stops the render, puts the tempo back and leaves the
   expect(clock.now() - start).toBeLessThan(4000);
   expect((await listen(3)).notes).toEqual(TUNE);
   expect(unit.fingerprint()).toBe(before);
+}));
+
+test("404-agent ending during a render, as with Ctrl-C, stops it and puts the tempo back first", () => onClock(async (clock) => {
+  const { ask, session, unit } = await withLine(clock);
+  const before = unit.fingerprint(), start = clock.now();
+  const asked = ask("play_pattern", { slot: "A9", bpm: 60 });
+  await clock.pass(700);
+  expect(unit.fingerprint()).not.toBe(before);
+  await clock.until(Effect.runPromise(session.close()));
+  expect(clock.now() - start).toBeLessThan(2000);
+  expect(unit.fingerprint()).toBe(before);
+  expect((await clock.until(asked)).isError).toBe(true);
 }));
 
 test("a loop is handed to the player in pieces that add up to all of it", () => {
