@@ -71,6 +71,8 @@ describe.if(!windows)("playing through the helper", () => {
   });
 });
 
+/** Some computers have none, like most CI machines. */
+const speaker = helped ? (() => { try { return usbPorts().find((p) => p.kind === "speaker")?.path; } catch { return undefined; } })() : undefined;
 describe.if(helped)("the helper", () => {
   test("lists what's there, and says why a port won't open", async () => {
     expect(Array.isArray(usbPorts())).toBe(true);
@@ -79,10 +81,8 @@ describe.if(helped)("the helper", () => {
     expect(await playHelped("No such speaker", [new Uint8Array(4)].values(), 4, new AbortController().signal).catch((e) => e)).toMatchObject({ code: "ENOENT" });
   });
 
-  // A computer without sound, like some CI machines, has none to try.
-  test("plays through a sound output to the end", async () => {
-    const speaker = usbPorts().find((p) => p.kind === "speaker");
-    if (speaker) await playHelped(speaker.path, Array.from({ length: 30 }, () => new Uint8Array(4800)).values(), 30 * 4800, new AbortController().signal);
+  test.if(!!speaker)("plays through a sound output to the end", async () => {
+    await playHelped(speaker!, Array.from({ length: 30 }, () => new Uint8Array(4800)).values(), 30 * 4800, new AbortController().signal);
   });
 
   test("a port that's open is busy for others, and free once it's closed", async () => {
