@@ -13,7 +13,8 @@ const helper = () => process.env.SP404_AGENT_USB || beside("404-agent-usb");
 /** Whether ports go through the helper here. */
 export const viaHelper = process.platform !== "linux" || !!process.env.SP404_AGENT_USB;
 
-export interface UsbPort { kind: "serial" | "midi" | "audio"; path: string; ids: string; product: string }
+/** `audio` is something to record, `speaker` something to play through. */
+export interface UsbPort { kind: "serial" | "midi" | "audio" | "speaker"; path: string; ids: string; product: string }
 
 export function parseList(text: string): UsbPort[] {
   return text.split("\n").map((l) => l.replace(/\r$/, "").split("\t")).filter((c) => c.length === 4).map(([kind, path, ids, product]) => ({ kind: kind as UsbPort["kind"], path: path!, ids: ids!, product: product! }));
@@ -146,5 +147,30 @@ export async function recordHelped(name: string, seconds: number): Promise<Uint8
   } finally {
     clearTimeout(stuck);
     try { await p.stdin.end(); } catch {}
+  }
+}
+
+/** Play `size` bytes of 48 kHz 16-bit stereo through a sound output, no faster than it plays. Abort to stop at once. */
+export async function playHelped(name: string, pieces: Iterator<Uint8Array>, size: number, signal: AbortSignal): Promise<void> {
+  let p;
+  try {
+    p = Bun.spawn([helper(), "play", name, String(size)], { stdin: "pipe", stdout: "ignore", stderr: "pipe", windowsHide: true });
+  } catch (e) {
+    throw missing(e as Error);
+  }
+  const stop = () => p.kill("SIGKILL");
+  signal.addEventListener("abort", stop);
+  if (signal.aborted) stop();
+  // A helper that ends early breaks the pipe. Why it did is in its exit code.
+  const feed = (async () => {
+    for (let n = pieces.next(); !n.done && p.exitCode === null; n = pieces.next()) { p.stdin.write(n.value); await p.stdin.flush(); }
+  })().catch(() => {});
+  try {
+    if ((await p.exited) !== 0 && !signal.aborted) throw await failed(p);
+  } finally {
+    signal.removeEventListener("abort", stop);
+    // Not before it's done: the helper stops when its stdin closes.
+    try { await p.stdin.end(); } catch {}
+    await feed;
   }
 }

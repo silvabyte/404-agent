@@ -4,9 +4,9 @@
  */
 import { createHash } from "node:crypto";
 import type { Transport } from "../device/transport";
-import { CARD_PREFIX, DEVICE_ROOT, Op, OpenFlags, parseDirEntry, parseReply, parseRequest, parseStat } from "../protocol/fileapi";
+import { CARD_PREFIX, CMD_REQUEST, DEVICE_ROOT, Op, OpenFlags, parseDirEntry, parseReply, parseRequest, parseStat } from "../protocol/fileapi";
 import { CH_CONTROL, CH_FILE, Deframer, type Message } from "../protocol/frame";
-import { DEVICE_ERRORS, GLOBAL_TARGET, parseDeviceError, parseStatus, STATUS_POLL } from "../protocol/control";
+import { DEVICE_ERRORS, GLOBAL_TARGET, parseDeviceError, parseStatus, RENDER_BEGIN, RENDER_END, renderResult, STATUS_POLL } from "../protocol/control";
 import { BANKS, padLabel, slotFromPatternFileName } from "../formats/pads";
 import { fileKey, parseKey } from "../history/keys";
 import type { MidiPort } from "../midi/io";
@@ -22,6 +22,9 @@ const wire = (port: Wire["port"], what: string, payload: Uint8Array): Wire => ({
   hex: Buffer.from(payload.length > WHOLE ? payload.subarray(0, START) : payload).toString("hex"),
   ...(payload.length > WHOLE ? { sha256: createHash("sha256").update(payload).digest("hex") } : {}),
 });
+
+/** The unit asks for things too, while it writes what it rendered to a file here (client.ts). */
+const isRequest = (m: Message) => m.channel === CH_FILE && m.payload[3] === CMD_REQUEST;
 
 /** The same link, with what's said on it for a call written down. */
 export function recordSerial(t: Transport, recorder: Recorder): Transport {
@@ -40,6 +43,8 @@ export function recordSerial(t: Transport, recorder: Recorder): Transport {
       const call = currentCall();
       out.push(bytes);
       for (const m of out.drain()) {
+        // An answer to the unit. Whoever asked it last still waits for its own.
+        if (m.channel === CH_FILE && !isRequest(m)) continue;
         if (m.channel === CH_CONTROL && m.payload[0] === STATUS_POLL[0]) statusFor = call ?? statusFor;
         else { asker = call; op = m.channel === CH_FILE ? m.payload[4]! : null; }
         if (call) { const { what, writes } = asked(m); recorder.wire("sent", call, writes, () => wire("serial", what, m.payload)); }
@@ -130,6 +135,7 @@ function askedControl(p: Uint8Array): { what: string; writes: boolean } {
     case 0x95: return writes(`${u16(p, 5) ? "swap" : "move"} ${pad(at)} ${u16(p, 5) ? "with" : "to"} ${pad(u16(p, 3))}`);
     case 0x8e: return writes(`play ${pad(at)}`);
     case 0x8f: return writes(`stop ${pad(at)}`);
+    case 0xb8: { const op = u16(p, 3); return reads(op === RENDER_BEGIN ? "get ready to render" : op === RENDER_END ? "stop rendering" : `render pattern ${padLabel(at)}`); }
     case 0xfb: return writes("begin");
     case 0xfc: return writes("end");
     default: return writes(`control ${hex(p[0] ?? 0)}`);
@@ -138,7 +144,12 @@ function askedControl(p: Uint8Array): { what: string; writes: boolean } {
 
 /** What the unit said. `op` is the file request it answers. */
 export function answered(m: Message, op: number | null): string {
-  try { return m.channel === CH_FILE ? answeredFile(m.payload, op) : answeredControl(m.payload); } catch { return "?"; }
+  try { return isRequest(m) ? askedHere(m.payload) : m.channel === CH_FILE ? answeredFile(m.payload, op) : answeredControl(m.payload); } catch { return "?"; }
+}
+
+function askedHere(p: Uint8Array): string {
+  const r = parseRequest(p);
+  return r.op === Op.Write ? `here are ${r.second} bytes` : r.op === Op.Seek ? `go to byte ${r.second}` : `file request ${hex(r.op)}`;
 }
 
 function answeredFile(p: Uint8Array, op: number | null): string {
@@ -151,9 +162,10 @@ function answeredFile(p: Uint8Array, op: number | null): string {
 }
 
 function answeredControl(p: Uint8Array): string {
-  const s = parseStatus(p), error = parseDeviceError(p);
+  const s = parseStatus(p), error = parseDeviceError(p), rendered = renderResult(p);
   if (s) return `project ${s.project + 1}, bank ${BANKS[s.bank] ?? s.bank}, pad ${s.pad + 1}${s.workingMode ? ", on a menu screen" : ""}`;
   if (error !== undefined) return `error ${error}${DEVICE_ERRORS[error] ? ` (${DEVICE_ERRORS[error]})` : ""}`;
+  if (rendered !== undefined) return rendered ? `couldn't render pattern ${padLabel(u16(p, 1))} (${rendered})` : `rendered pattern ${padLabel(u16(p, 1))}`;
   switch (p[0]) {
     case 0x7d: return `settings of project ${p[1]! + 1}`;
     case 0x1e: return `settings of ${pad(u16(p, 1))}`;
@@ -165,7 +177,7 @@ function answeredControl(p: Uint8Array): string {
 function played(e: MidiEvent, map: MidiMapOptions): string {
   if (e.type === "noteon" || e.type === "noteoff") {
     const p = noteToPad(e.channel, e.note, map), on = e.type === "noteon";
-    return `${on ? "hit" : "let go of"} ${p?.kind === "pad" ? pad(p.pad) : `note ${e.note} on channel ${e.channel}`}${on ? ` at ${e.velocity}` : ""}`;
+    return `${on ? "hit" : "let go of"} ${p?.kind === "pad" ? pad(p.pad) : p?.kind === "ext-source" ? "EXT SOURCE" : `note ${e.note} on channel ${e.channel}`}${on ? ` at ${e.velocity}` : ""}`;
   }
   if (e.type === "cc") return `CC ${e.controller} on channel ${e.channel}: ${e.value}`;
   if (e.type === "pc") return `program ${e.program} on channel ${e.channel}`;

@@ -217,6 +217,7 @@ The agent loads DOOM OS's instruments onto pads for you: FM, wave, poly, bass, m
 | The port keeps disappearing | ModemManager is probing it. `404-agent access` tells it not to. |
 | No MIDI port | Linux: `amidi -l` lists the SP-404MKII if it's there. macOS: Audio MIDI Setup, Window > Show MIDI Studio. Windows: Device Manager. |
 | macOS: the agent can't hear the 404 | macOS asks once whether 404-agent may use the microphone, because the 404 is a sound input. To change it: System Settings > Privacy & Security > Microphone. An update can make it ask again. |
+| A melody from `play_pattern` is silent | It plays through the 404's USB input. On the 404, set UTILITY > SYSTEM > MIDI > MIDI EXT SRC to GATE or TOGGLE, and turn EXT SOURCE off before it plays. |
 | Windows: the agent can't hear the 404 | Turn on Settings > Privacy & security > Microphone > Let desktop apps access your microphone. |
 | MIDI port `EBUSY` | Close the other program using it (a DAW in raw MIDI mode, `amidi --dump`, `a2jmidid`). |
 | No velocity on pad hits | Turn on PAD Note Out: hold `SHIFT` and press pad 13, then SYSTEM, the MIDI tab. See the end of [Get started](#get-started). |

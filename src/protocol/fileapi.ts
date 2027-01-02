@@ -116,6 +116,10 @@ export function dataReply(handle: number, data: Uint8Array, last = true): Uint8A
   return Uint8Array.from([...HEAD, CMD_DATA, ...encodeSeptets(handle), ...encodeLength(data.length, last ? FLAG_LAST : 0), ...data, END]);
 }
 
+/** The two answers to a request from the unit, which it makes when it writes to a file on the host. */
+export const HOST_ACK = [...HEAD, CMD_ACK, 0x00, END];
+export const hostReply = (result: number) => statusReply(result, -1);
+
 export interface Stat { mode: number; size: number; isDir: boolean }
 
 export function parseStat(d: Uint8Array): Stat {

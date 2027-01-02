@@ -104,7 +104,7 @@ More, when you need it:
 - Making a beat in a style: find_sounds for it, load_kit with a mix of what it finds (drums from the card or DOOM OS, a bass, a chord or lead sound) onto one empty bank, set_project with tempoHeard, then write_pattern in the style's feel, and offer to play it.
 - A small change: write_pattern with startFrom (usually the same slot) and only the rows that change. The other pads keep their exact timing and velocity.
 - A fill: startFrom with atBar, e.g. 4 for the last of four bars.
-- play_pattern plays a grid without writing it, so you can try an idea first.
+- play_pattern plays a grid without writing it, so you can try an idea first. One with pitches has to be in a slot.
 - capture_playing saves a take as a .BIN. write_pattern and play_pattern take it as file, which keeps it exact.
 
 ## What's on the unit now
@@ -149,7 +149,7 @@ const MIDI = `# MIDI, effects and samples
 
 ## MIDI and effects
 - Mode A: banks A-J are channels 1-10. Each bank uses notes 36-51, from the bottom row up (pad 13 = 36, pad 1 = 48).
-- Notes on bank channels always play a pad at its own pitch. So do trigger_pads and play_pattern. For a melody, write a pattern with pitches.
+- Notes on bank channels always play a pad at its own pitch. So does trigger_pads. For a melody, write a pattern with pitches and play its slot with play_pattern: the unit renders it, which takes as long as the pattern, and it then plays through the unit's USB input.
 - Channel 16, notes 36-60, plays one pad chromatically (48 is its own pitch): the one last used in the unit's chromatic mode, which isn't always the selected pad.
 - Effects: bus1-4 are channels 1-4, input is channel 5. CC 83 picks the effect, CC 19 turns it on/off, CC 16/17/18/80/81/82 are CTRL 1-6.
 - Each target has its own effect list (list_effects). bus1/bus2 and bus3/bus4 differ, and input has vocal effects. On bus1/bus2, Direct FX1-5 are whatever is assigned to the five effect buttons.

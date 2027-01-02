@@ -1,9 +1,9 @@
 /** The ports on macOS and Windows: the real helper program (native/), and what 404-agent makes of it. unplug.test.ts goes through it there too. */
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openHelped, parseList, usbPorts } from "../src/device/usb";
+import { openHelped, parseList, playHelped, usbPorts } from "../src/device/usb";
 import { linkSocket } from "../src/link/release";
 import { plist } from "../src/link/launchd";
 import { keepFile } from "../src/link/startup";
@@ -35,11 +35,54 @@ test("where the link listens fits what each system takes", () => {
   expect(linkSocket(home, "win32")).not.toBe(linkSocket(`${home}2`, "win32"));
 });
 
+/** What the helper is given to play, with a stand-in for it. Windows only starts real programs. */
+describe.if(!windows)("playing through the helper", () => {
+  const withStandIn = async (script: string, use: (dir: string) => Promise<void>) => {
+    const d = mkdtempSync(join(dir, "play-")), file = join(d, "helper"), was = process.env.SP404_AGENT_USB;
+    writeFileSync(file, `#!/bin/sh\ncd '${d}'\n${script}\n`);
+    chmodSync(file, 0o755);
+    process.env.SP404_AGENT_USB = file;
+    try { await use(d); } finally { if (was === undefined) delete process.env.SP404_AGENT_USB; else process.env.SP404_AGENT_USB = was; }
+  };
+  const pieces = (n: number) => Array.from({ length: n }, (_, i) => new Uint8Array(50_000).fill(i)).values();
+
+  test("it gets all of the sound, and its stdin stays open until it has played it", () => withStandIn('echo "$1 $2 $3" > args; head -c "$3" > sound; (cat; echo closed > closed) <&0 & until test -e played; do sleep 0.01; done; test ! -e closed', async (d) => {
+    const playing = playHelped("SP-404MKII", pieces(40), 2_000_000, new AbortController().signal);
+    await until(() => existsSync(join(d, "sound")) && statSync(join(d, "sound")).size === 2_000_000, () => "all of the sound");
+    await pause(50);
+    writeFileSync(join(d, "played"), "");
+    await playing;
+    expect(readFileSync(join(d, "args"), "utf8")).toBe("play SP-404MKII 2000000\n");
+    expect(Buffer.compare(readFileSync(join(d, "sound")), Buffer.concat([...pieces(40)]))).toBe(0);
+  }));
+
+  test("stopping ends it at once, however much is left, and what it says when it fails gets through", async () => {
+    await withStandIn("echo $$ > pid; exec sleep 600", async (d) => {
+      const stop = new AbortController();
+      const playing = playHelped("SP-404MKII", pieces(1000), 50_000_000, stop.signal);
+      await until(() => existsSync(join(d, "pid")) && readFileSync(join(d, "pid"), "utf8") !== "", () => "the player to start");
+      stop.abort();
+      await playing;
+      expect(() => process.kill(Number(readFileSync(join(d, "pid"), "utf8")), 0)).toThrow();
+    });
+    await withStandIn("echo 'it stopped playing' >&2; exit 4", async () => {
+      expect(await playHelped("SP-404MKII", pieces(100), 5_000_000, new AbortController().signal).catch((e) => e)).toMatchObject({ message: "it stopped playing", code: "ENOENT" });
+    });
+  });
+});
+
 describe.if(helped)("the helper", () => {
   test("lists what's there, and says why a port won't open", async () => {
     expect(Array.isArray(usbPorts())).toBe(true);
     expect(await openHelped("serial", windows ? "\\\\.\\COM250" : join(dir, "nothing")).catch((e) => e)).toMatchObject({ code: "ENOENT" });
     expect(await openHelped("midi", "No such port").catch((e) => e)).toMatchObject({ code: "ENOENT" });
+    expect(await playHelped("No such speaker", [new Uint8Array(4)].values(), 4, new AbortController().signal).catch((e) => e)).toMatchObject({ code: "ENOENT" });
+  });
+
+  // A computer without sound, like some CI machines, has none to try.
+  test("plays through a sound output to the end", async () => {
+    const speaker = usbPorts().find((p) => p.kind === "speaker");
+    if (speaker) await playHelped(speaker.path, Array.from({ length: 30 }, () => new Uint8Array(4800)).values(), 30 * 4800, new AbortController().signal);
   });
 
   test("a port that's open is busy for others, and free once it's closed", async () => {

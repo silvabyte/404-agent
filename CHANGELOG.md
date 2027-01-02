@@ -9,6 +9,9 @@ line to a commit message to choose the bump; the default is a patch.
 
 <!-- Notes for the next release go here. Leave empty to use the commit list. -->
 
+- **Melodies play at their pitches from chat.** `play_pattern` used to play a bassline, melody or chord on one note, because pads take no pitch over MIDI. Now the 404 renders the pattern itself, and the result plays through its USB input. The pattern has to be in a slot, and it starts once the 404 has gone through it once, silently. That works for patterns up to 45 seconds. MIDI EXT SRC on the 404 has to be GATE or TOGGLE.
+- `play_pattern` no longer plays a pattern with pitches from a grid or a file. It says to write it to a slot first. Patterns without pitches play as before.
+
 ## 0.7.9 (2026-12-31)
 
 - **Sessions are recorded**, so you can find out later why something went wrong: what your agent asked for, what 404-agent made of it, what went to the 404 and what came back. `404-agent sessions` lists them, and `404-agent sessions show` goes through the last one. They stay on your computer. To turn it off: `404-agent config set sessions off`.

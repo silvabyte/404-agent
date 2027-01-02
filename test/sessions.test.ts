@@ -72,6 +72,18 @@ test("calls at the same time keep their own messages, and what the program does 
   expect(JSON.stringify(of(since, "event"))).toContain("MY KICK");
 }));
 
+test("a melody's recording says the unit rendered it, and which answers belong to that", () => onClock(async (clock) => {
+  const r = recording(), a = await connect({ recorder: r.recorder });
+  await clock.until(a.call("write_pattern", { slot: "A9", grid: "B1 @+3 |x... .... .... ....|" }));
+  await clock.until(a.call("play_pattern", { slot: "A9", loops: 1 }));
+  const entries = r.last(), { call } = of(entries, "call")[1]!;
+  const said = entries.flatMap((e) => ((e.type === "sent" || e.type === "got") && e.call === call ? [e.what] : []));
+  const at = ["get ready to render", "render pattern A9", "go to byte 0", "rendered pattern A9", "stop rendering"].map((w) => said.indexOf(w));
+  expect(at).not.toContain(-1);
+  expect(at).toEqual([...at].sort((x, y) => x - y));
+  expect(said).not.toContain("?");
+}));
+
 test("notes of a pattern that plays on after the answer belong to the call that started it", () => onClock(async (clock) => {
   const r = recording(), a = await connect({ recorder: r.recorder });
   await clock.until(a.call("play_pattern", { grid: "C5 |x... x... x... x...|", bpm: 120, loops: 1 }));

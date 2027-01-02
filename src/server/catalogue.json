@@ -543,7 +543,7 @@
  {
   "name": "play_pattern",
   "title": "Play a pattern",
-  "description": "Play a pattern on the unit in the background: a grid, step notes, a slot on the unit, or a local .BIN file. For a drill, add a click (clickPad, countIn) and muted: true so the person plays along; compare_playing then times them against the click. Stop with stop_playback. Writes nothing.",
+  "description": "Play a pattern on the unit in the background: a grid, step notes, a slot on the unit, or a local .BIN file. For a drill, add a click (clickPad, countIn) and muted: true so the person plays along; compare_playing then times them against the click. Stop with stop_playback. Writes nothing. Pitches play from a slot only. The unit renders those first, silently, for as long as the pattern lasts.",
   "inputSchema": {
    "type": "object",
    "$schema": "https://json-schema.org/draft/2020-12/schema",

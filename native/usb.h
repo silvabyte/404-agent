@@ -2,12 +2,13 @@
  * 404-agent-usb: the 404's USB ports, for macOS and Windows. Linux has them as files (src/device/port.ts). These don't, so
  * this program opens them, and 404-agent talks to it over pipes (src/device/usb.ts):
  *
- *   list                 one line per port:  serial|midi|audio <tab> path or name <tab> vid:pid <tab> product. Fails after
+ *   list                 one line per port:  serial|midi|audio|speaker <tab> path or name <tab> vid:pid <tab> product. Fails after
  *                        LIST_SECONDS if a driver or the system's MIDI service hangs, because 404-agent waits for it
  *   watch                the same, again each time something is plugged in or out. Each list ends with a line "."
  *   serial PATH          stdin goes to the port, and what comes in to stdout
  *   midi NAME            the same, for MIDI
  *   record NAME SECONDS  a WAV of what it plays, on stdout
+ *   play NAME BYTES      plays that much sound from stdin (48 kHz, 16 bits, stereo), and ends when it has been heard
  *
  * serial and midi say "open\n" before anything else. All of them stop when stdin closes, so nothing is left holding a port
  * when 404-agent is gone. Otherwise the last line on stderr says what went wrong, and the exit code which kind it was.
@@ -64,7 +65,7 @@ static void midi_feed(Midi *m, const unsigned char *b, size_t n, void (*emit)(co
 
 static void le(unsigned char *p, unsigned v, int n) { for (int i = 0; i < n; i++) p[i] = (unsigned char)(v >> (8 * i)); }
 
-/* 48 kHz, 16 bits, stereo: what the 404 sends. */
+/* 48 kHz, 16 bits, stereo: what the 404 sends and takes. */
 #define RATE 48000
 #define FRAME 4
 static void wav_header(unsigned char h[44], unsigned bytes) {
