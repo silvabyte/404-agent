@@ -110,6 +110,8 @@ static void list(Text *t) {
   for (UINT i = 0, n = midiInGetNumDevs(); i < n; i++) if (!midiInGetDevCapsW(i, &m, sizeof m)) line(t, "midi", m.szPname, "", L"");
   WAVEINCAPSW w;
   for (UINT i = 0, n = waveInGetNumDevs(); i < n; i++) if (!waveInGetDevCapsW(i, &w, sizeof w)) line(t, "audio", w.szPname, "", L"");
+  WAVEOUTCAPSW o;
+  for (UINT i = 0, n = waveOutGetNumDevs(); i < n; i++) if (!waveOutGetDevCapsW(i, &o, sizeof o)) line(t, "speaker", o.szPname, "", L"");
 }
 
 /* Stop when 404-agent does. */
@@ -337,6 +339,58 @@ static void record(const wchar_t *name, double seconds) {
   }
 }
 
+/* As much of `size` as there is before stdin closes. */
+static DWORD take(char *to, DWORD size) {
+  DWORD got = 0;
+  for (DWORD n; got < size && ReadFile(GetStdHandle(STD_INPUT_HANDLE), to + got, size - got, &n, NULL) && n; got += n) {}
+  return got;
+}
+
+static void play_check(MMRESULT r) {
+  if (!r) return;
+  wchar_t text[MAXERRORLENGTH] = L"can't play through it";
+  waveOutGetErrorTextW(r, text, MAXERRORLENGTH);
+  die(r == MMSYSERR_ALLOCATED ? BUSY : r == MMSYSERR_BADDEVICEID || r == MMSYSERR_NODRIVER ? UNPLUGGED : FAILED, text);
+}
+
+static void play(const wchar_t *name, unsigned long long left) {
+  int dev = -1;
+  WAVEOUTCAPSW c;
+  for (UINT i = 0, n = waveOutGetNumDevs(); i < n && dev < 0; i++) if (!waveOutGetDevCapsW(i, &c, sizeof c) && !wcscmp(c.szPname, name)) dev = (int)i;
+  if (dev < 0) die(MISSING, L"there's no sound output with that name");
+  WAVEFORMATEX f = { WAVE_FORMAT_PCM, 2, RATE, RATE * FRAME, FRAME, 16, 0 };
+  HWAVEOUT h;
+  HANDLE played = CreateEventW(NULL, FALSE, FALSE, NULL);
+  play_check(waveOutOpen(&h, (UINT)dev, &f, (DWORD_PTR)played, 0, CALLBACK_EVENT));
+  /* It starts once there's enough to go on with. */
+  play_check(waveOutPause(h));
+  static WAVEHDR b[8];
+  static char room[8][RATE / 20 * FRAME];
+  int waiting = 0, paused = 1, all_in = !left;
+  for (int next = 0; left || waiting; next = (next + 1) % 8) {
+    /* The oldest one, unless it has never been used. */
+    if (b[next].dwFlags & WHDR_PREPARED) {
+      while (!(b[next].dwFlags & WHDR_DONE)) if (WaitForSingleObject(played, 5000) == WAIT_TIMEOUT && !(b[next].dwFlags & WHDR_DONE)) die(UNPLUGGED, L"it stopped playing");
+      waveOutUnprepareHeader(h, &b[next], sizeof b[next]);
+      b[next].dwFlags = 0;
+      waiting--;
+    }
+    if (left) {
+      DWORD size = left < sizeof room[next] ? (DWORD)left : (DWORD)sizeof room[next];
+      if (take(room[next], size) < size) ExitProcess(OK); /* 404-agent is gone */
+      left -= size;
+      b[next].lpData = room[next];
+      b[next].dwBufferLength = size;
+      play_check(waveOutPrepareHeader(h, &b[next], sizeof b[next]));
+      play_check(waveOutWrite(h, &b[next], sizeof b[next]));
+      waiting++;
+    }
+    if (!left && !all_in) { all_in = 1; CreateThread(NULL, 0, until_stdin_ends, NULL, 0, NULL); }
+    if (paused && (waiting == 8 || !left)) { paused = 0; play_check(waveOutRestart(h)); }
+  }
+  waveOutClose(h);
+}
+
 /* ---- the background link */
 
 #define STOP_MS 20000
@@ -458,6 +512,7 @@ int WINAPI WinMain(HINSTANCE a, HINSTANCE b, LPSTR c, int d) {
   else if (!wcscmp(what, L"serial") && argc > 2) serial(argv[2]);
   else if (!wcscmp(what, L"midi") && argc > 2) midi(argv[2]);
   else if (!wcscmp(what, L"record") && argc > 3) record(argv[2], wcstod(argv[3], NULL));
+  else if (!wcscmp(what, L"play") && argc > 3) play(argv[2], _wcstoui64(argv[3], NULL, 10));
   else if (!wcscmp(what, L"keep") && argc > 2) keep(argv[2]);
   else if (!wcscmp(what, L"stop") && argc > 2) return stop(argv[2]);
   else die(FAILED, L"404-agent runs this program to reach the 404's USB ports. Run 404-agent instead.");

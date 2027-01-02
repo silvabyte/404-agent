@@ -4,22 +4,23 @@
  * filesystem for both volumes, reports status, and emits pad hits over a fake MIDI port.
  * It is a model of the protocol, not of Roland's firmware: behaviour on real hardware wins.
  */
-import { encodeStatus, ID_BANK, ID_PAD, type DeviceStatus } from "../protocol/control";
+import { encodeStatus, ID_BANK, ID_PAD, RENDER_BEGIN, RENDER_END, RENDER_PATTERN, type DeviceStatus } from "../protocol/control";
 import { ADDR_DEVICE, CH_CONTROL, CH_FILE, Deframer, encodeMessage, longMessage, shortMessage, type Message } from "../protocol/frame";
-import { CHUNK, dataReply, DEVICE_ROOT, encodeDirEntry, encodeStat, Op, parseRequest, statusReply } from "../protocol/fileapi";
-import { FLAG_LAST } from "../protocol/septet";
+import { CHUNK, CMD_REQUEST, dataReply, DEVICE_ROOT, encodeDirEntry, encodeStat, Op, parseRequest, statusReply } from "../protocol/fileapi";
+import { encodeLength, encodeSeptets, FLAG_LAST } from "../protocol/septet";
 import { buildChain } from "../formats/chain";
 import { noteToPad, padToNote, type MidiMapOptions } from "../midi/map";
 import { MidiParser, noteOff, noteOn } from "../midi/parse";
 import { buildPadconf } from "../formats/padconf";
 import { blockFromPadconf, blockName, blockToPadconf, emptyBlock, framesToBytes, ID_END, ID_LOOP_TOP, ID_START, IMPORT_BLOCK_LEN, newSampleBlock, rawName, sampleBytes, setName, settleTempo, setWord, wordForParam, word, type PadBlock } from "../formats/padblock";
 import { bindingsPath, buildBindings, parseBindings, type Bindings } from "../formats/bindings";
-import { decodeSettings, encodeSettings, encodeSettingsReply, newProject, ID_BANK_PROTECT, ID_BANK_TEMPO, ID_BANK_VOLUME, ID_TEMPO, ID_TEMPO_SELECT, SETTINGS_WORDS } from "../formats/project";
-import { projectDir } from "../formats/pads";
-import { buildPattern, serializePattern } from "../formats/pattern";
+import { decodeSettings, tempoHeard, encodeSettings, encodeSettingsReply, newProject, ID_BANK_PROTECT, ID_BANK_TEMPO, ID_BANK_VOLUME, ID_TEMPO, ID_TEMPO_SELECT, SETTINGS_WORDS } from "../formats/project";
+import { patternFileName, projectDir } from "../formats/pads";
+import { buildPattern, info, notes, parsePattern, PPQ, semitonesOf, serializePattern } from "../formats/pattern";
 import { buildSmpHeader } from "../formats/smp";
 import { Effect } from "effect";
-import { RATE, type Pcm } from "../audio/pcm";
+import { encodeWav, RATE, type Pcm } from "../audio/pcm";
+import { loopLength, loopSample, type Loop } from "../audio/play";
 import { rootNote } from "../doomos/instruments";
 import { noteHz } from "../formats/notes";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -43,6 +44,16 @@ export interface FakeOptions {
   slowLoad?: number;
   /** A pad is deleted only after it was read this many times, though the unit said it was done. */
   slowDelete?: number;
+  /** MIDI EXT SRC on TOGGLE: each note switches EXT SOURCE. Otherwise it's on while the note is (GATE). */
+  extToggles?: boolean;
+}
+
+/** Add a short tone to a stereo recording. */
+function addTone(samples: Int16Array, start: number, hz: number) {
+  for (let i = 0; i < RATE / 4 && start + i < samples.length / 2; i++) {
+    const v = Math.round(8000 * Math.exp(-i / 6000) * Math.sin((2 * Math.PI * hz * i) / RATE));
+    samples[(start + i) * 2]! += v; samples[(start + i) * 2 + 1]! += v;
+  }
 }
 
 export class FakeSp404 {
@@ -213,14 +224,67 @@ export class FakeSp404 {
         this.midiReceived.push(b);
         // The unit sounds pads it receives notes for; it does not echo them back as PAD Note Out.
         for (const ev of this.midiIn.push(b)) {
-          if (ev.type !== "noteon") continue;
-          const p = noteToPad(ev.channel, ev.note, this.opts.midiMap);
+          if (ev.type !== "noteon" && ev.type !== "noteoff") continue;
+          const p = noteToPad(ev.channel, ev.note, this.opts.midiMap), on = ev.type === "noteon" && ev.velocity > 0;
+          if (p?.kind === "ext-source") this.extSource = this.opts.extToggles ? this.extSource !== on : on;
+          if (!on) continue;
           if (p?.kind === "pad") { this.sound(p.pad); this.padsPlayedByHost.push(p.pad); }
         }
       },
       close: async () => { if (cable === this.cable) this.midiListeners = this.midiLostListeners = []; },
     };
   }
+
+  /** The EXT SOURCE button. What the computer plays into the unit is only heard while it's on. */
+  extSource = false;
+  /** Sound from the computer, and when it came. */
+  private fromUsb: Array<{ at: number; until: number; loop: Loop }> = [];
+
+  /** Play a sound into the unit's USB input. */
+  readonly play = (loop: Loop): Effect.Effect<void> => Effect.suspend(() => {
+    const ms = (loopLength(loop) / loop.sound.channels / loop.sound.rate) * 1000, heard = { at: Date.now(), until: Date.now() + ms, loop };
+    if (this.extSource) this.fromUsb.push(heard);
+    return Effect.ensuring(Effect.sleep(ms), Effect.sync(() => { heard.until = Math.min(heard.until, Date.now()); }));
+  });
+
+  /** A pattern as the unit's own sequencer plays it: a tone for each note, at its pitch. */
+  private rendered(slot: number, file: Uint8Array): Pcm {
+    const pattern = parsePattern(file);
+    const s = this.state(), settings = decodeSettings(this.status.project + 1, s.words, s.name);
+    const perTick = (RATE * 60) / tempoHeard(settings, slot >> 4).bpm / PPQ;
+    const samples = new Int16Array(Math.round(info(pattern).endTick * perTick) * 2);
+    for (const n of notes(pattern)) addTone(samples, Math.round(n.tick * perTick), noteHz((this.noteOf(n.pad) ?? 69) + (semitonesOf(n.pitch) ?? 0)));
+    return { rate: RATE, channels: 2, samples };
+  }
+
+  /** Write a file to the host, as the unit does with what it rendered: the start of it, then the header again. */
+  private writeToHost(bytes: Uint8Array) {
+    const ask = (op: number, arg: number[], tail: Uint8Array) => this.reply(Uint8Array.from([0xf0, 0x41, 0x7a, CMD_REQUEST, op, ...encodeSeptets(0), ...arg, ...tail, 0xf7]));
+    const write = (b: Uint8Array) => ask(Op.Write, encodeLength(b.length, FLAG_LAST), b);
+    write(new Uint8Array(44));
+    for (let o = 44; o < bytes.length; o += CHUNK) write(bytes.slice(o, o + CHUNK));
+    ask(Op.Seek, encodeSeptets(0), Uint8Array.of(0));
+    write(bytes.slice(0, 44));
+  }
+
+  private lastPoll = 0;
+  private renderTimer: ReturnType<typeof setInterval> | null = null;
+
+  /** Render in real time, and only while the host keeps polling. */
+  private render(slot: number) {
+    const done = (result: number) => this.ctl([0x39, slot & 0xff, slot >> 8, RENDER_PATTERN & 0xff, RENDER_PATTERN >> 8, 0, 0, result & 0xff, result >> 8]);
+    const file = this.files.get(`${this.projectKey(this.status.project)}/PTN/${patternFileName(slot)}`);
+    if (!file) return done(1002);
+    const sound = this.rendered(slot, file);
+    let left = (sound.samples.length / 2 / RATE) * 1000;
+    this.renderTimer = setInterval(() => {
+      if (Date.now() - this.lastPoll > 3500 || (left -= 100) > 0) return;
+      this.endRender();
+      this.writeToHost(encodeWav(sound));
+      done(0);
+    }, 100);
+  }
+  private endRender() { if (this.renderTimer) clearInterval(this.renderTimer); this.renderTimer = null; }
 
   /** When pads were played, for recordings. */
   readonly played: Array<{ at: number; pad: number }> = [];
@@ -232,9 +296,11 @@ export class FakeSp404 {
       return Effect.andThen(Effect.sleep(seconds * 1000), Effect.sync(() => {
         const samples = new Int16Array(Math.round(seconds * RATE) * 2);
         for (const { at, pad } of this.played) {
-          const start = Math.round(((at - from) / 1000) * RATE), hz = noteHz(this.noteOf(pad) ?? 69);
-          if (start < 0) continue;
-          for (let i = 0; i < RATE / 4 && start + i < samples.length / 2; i++) samples[(start + i) * 2] = samples[(start + i) * 2 + 1] = Math.round(8000 * Math.exp(-i / 6000) * Math.sin((2 * Math.PI * hz * i) / RATE));
+          if (at >= from) addTone(samples, Math.round(((at - from) / 1000) * RATE), noteHz(this.noteOf(pad) ?? 69));
+        }
+        for (const { at, until, loop } of this.fromUsb) {
+          const first = Math.round(((at - from) / 1000) * RATE) * 2, end = Math.min(samples.length, Math.round(((until - from) / 1000) * RATE) * 2);
+          for (let i = Math.max(0, first); i < end; i++) samples[i]! += loopSample(loop, i - first);
         }
         return { rate: RATE, channels: 2, samples };
       }));
@@ -524,6 +590,7 @@ export class FakeSp404 {
     this.controlSeen.push(p[0]!);
     switch (p[0]) {
       case 0xfe:
+        this.lastPoll = Date.now();
         if (this.loading && --this.loading.polls <= 0) this.finishLoading();
         return this.out(longMessage(CH_CONTROL, encodeStatus(this.currentStatus()), ADDR_DEVICE));
       case 0x9a: {
@@ -610,6 +677,13 @@ export class FakeSp404 {
       // DOOM OS plays the pad that was selected before this selects another. So a 404 with it did, on 2026-12-30.
       case 0x8e: { const pad = pad16(); this.sound(this.opts.doomos ? this.status.bank * 16 + this.status.pad : pad); this.status = { ...this.status, bank: pad >> 4, pad: pad & 15 }; return this.ctl([0x0e, ...p.slice(1, 3), 0x00]); }
       case 0x8f: return this.ctl([0x0f, ...p.slice(1, 3), 0x00]);
+      case 0xb8: {
+        const op = v.getUint16(3, true);
+        this.ctl([0x38, ...p.slice(1, 7)]);
+        if (op === RENDER_BEGIN || op === RENDER_END) this.endRender();
+        if (op === RENDER_PATTERN) this.render(pad16());
+        return;
+      }
       case 0xfb: case 0xfc: return;
       default: return;
     }

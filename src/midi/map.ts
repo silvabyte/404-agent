@@ -51,6 +51,9 @@ export function noteToPad(channel: number, note: number, o: MidiMapOptions = DEF
   return { kind: "pad", pad: (group * 5 + bankInGroup) * 16 + padFromOffset((n - 12) % 16) };
 }
 
+/** The note that holds the unit's EXT SOURCE button down: [channel (1-based), note]. */
+export const extSourceNote = (o: MidiMapOptions = DEFAULT_MAP): [number, number] => (o.mode === "A" ? [1, 35] : [o.pairChannel ?? 1, o.noteOffset ?? 0]);
+
 /** Returns [channel (1-based), note]. */
 export function padToNote(pad: number, o: MidiMapOptions = DEFAULT_MAP): [number, number] {
   const bank = Math.floor(pad / 16);

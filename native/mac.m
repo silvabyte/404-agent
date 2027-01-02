@@ -56,7 +56,8 @@ static NSString *audio_string(AudioObjectID dev, AudioObjectPropertySelector wha
   return AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, &s) == noErr && s ? clean(CFBridgingRelease(s)) : @"";
 }
 
-static NSArray<NSNumber *> *audio_inputs(void) {
+/* The sound devices that go one way: kAudioObjectPropertyScopeInput or Output. */
+static NSArray<NSNumber *> *audio_devices(AudioObjectPropertyScope way) {
   AudioObjectPropertyAddress a = { kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, 0 };
   UInt32 size = 0;
   NSMutableArray *out = [NSMutableArray array];
@@ -65,11 +66,21 @@ static NSArray<NSNumber *> *audio_inputs(void) {
   if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, &size, ids.mutableBytes) != noErr) return out;
   for (UInt32 i = 0; i < size / sizeof(AudioObjectID); i++) {
     AudioObjectID dev = ((AudioObjectID *)ids.mutableBytes)[i];
-    AudioObjectPropertyAddress in = { kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, 0 };
+    AudioObjectPropertyAddress in = { kAudioDevicePropertyStreams, way, 0 };
     UInt32 streams = 0;
     if (AudioObjectGetPropertyDataSize(dev, &in, 0, NULL, &streams) == noErr && streams) [out addObject:@(dev)];
   }
   return out;
+}
+
+/* What CoreAudio knows the one with this name by. Nil if there's none. */
+static NSString *audio_uid(NSString *name, AudioObjectPropertyScope way) {
+  for (NSNumber *dev in audio_devices(way)) {
+    if (![audio_string(dev.unsignedIntValue, kAudioObjectPropertyName) isEqualToString:name]) continue;
+    NSString *uid = audio_string(dev.unsignedIntValue, kAudioDevicePropertyDeviceUID);
+    if (uid.length) return uid;
+  }
+  return nil;
 }
 
 static NSString *list(void) {
@@ -85,7 +96,8 @@ static NSString *list(void) {
     IOObjectRelease(it);
   }
   for (ItemCount i = 0, n = MIDIGetNumberOfSources(); i < n; i++) [out appendFormat:@"midi\t%@\t\t\n", midi_name(MIDIGetSource(i))];
-  for (NSNumber *dev in audio_inputs()) [out appendFormat:@"audio\t%@\t\t\n", audio_string(dev.unsignedIntValue, kAudioObjectPropertyName)];
+  for (NSNumber *dev in audio_devices(kAudioObjectPropertyScopeInput)) [out appendFormat:@"audio\t%@\t\t\n", audio_string(dev.unsignedIntValue, kAudioObjectPropertyName)];
+  for (NSNumber *dev in audio_devices(kAudioObjectPropertyScopeOutput)) [out appendFormat:@"speaker\t%@\t\t\n", audio_string(dev.unsignedIntValue, kAudioObjectPropertyName)];
   return out;
 }
 
@@ -278,7 +290,12 @@ static void answer_for_yourself(char **argv) {
   posix_spawn(NULL, path, NULL, &a, argv, environ);
 }
 
-static size_t sound_left;
+static const AudioStreamBasicDescription SOUND = {
+  .mSampleRate = RATE, .mFormatID = kAudioFormatLinearPCM, .mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+  .mBytesPerPacket = FRAME, .mFramesPerPacket = 1, .mBytesPerFrame = FRAME, .mChannelsPerFrame = 2, .mBitsPerChannel = 16,
+};
+
+static _Atomic size_t sound_left;
 static void sound_heard(void *q, AudioQueueRef queue, AudioQueueBufferRef b, const AudioTimeStamp *t, UInt32 n, const AudioStreamPacketDescription *d) {
   size_t k = b->mAudioDataByteSize < sound_left ? b->mAudioDataByteSize : sound_left;
   put(b->mAudioData, k);
@@ -288,20 +305,15 @@ static void sound_heard(void *q, AudioQueueRef queue, AudioQueueBufferRef b, con
 
 static void record(NSString *name, double seconds) {
   leave_with_parent();
-  NSString *uid = nil;
-  for (NSNumber *dev in audio_inputs()) if (!uid && [audio_string(dev.unsignedIntValue, kAudioObjectPropertyName) isEqualToString:name]) uid = audio_string(dev.unsignedIntValue, kAudioDevicePropertyDeviceUID);
-  if (!uid.length) die(MISSING, [NSString stringWithFormat:@"there's no sound input called %@", name]);
+  NSString *uid = audio_uid(name, kAudioObjectPropertyScopeInput);
+  if (!uid) die(MISSING, [NSString stringWithFormat:@"there's no sound input called %@", name]);
   dispatch_semaphore_t answered = dispatch_semaphore_create(0);
   __block BOOL allowed = NO;
   [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL yes) { allowed = yes; dispatch_semaphore_signal(answered); }];
   BOOL late = dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC)) != 0;
   if (late || !allowed) die(DENIED, @"macOS doesn't let 404-agent listen yet. Turn it on in System Settings > Privacy & Security > Microphone");
-  AudioStreamBasicDescription f = {
-    .mSampleRate = RATE, .mFormatID = kAudioFormatLinearPCM, .mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
-    .mBytesPerPacket = FRAME, .mFramesPerPacket = 1, .mBytesPerFrame = FRAME, .mChannelsPerFrame = 2, .mBitsPerChannel = 16,
-  };
   AudioQueueRef q;
-  OSStatus e = AudioQueueNewInput(&f, sound_heard, NULL, NULL, NULL, 0, &q);
+  OSStatus e = AudioQueueNewInput(&SOUND, sound_heard, NULL, NULL, NULL, 0, &q);
   CFStringRef id = (__bridge CFStringRef)uid;
   if (e == noErr) e = AudioQueueSetProperty(q, kAudioQueueProperty_CurrentDevice, &id, sizeof id);
   if (e != noErr) die(FAILED, [NSString stringWithFormat:@"can't record %@ (error %d)", name, (int)e]);
@@ -319,6 +331,60 @@ static void record(NSString *name, double seconds) {
   die(FAILED, [NSString stringWithFormat:@"%@ sends no sound", name]);
 }
 
+static _Atomic int sound_taken;
+/* Fill a buffer from stdin, and hand it over. */
+static void sound_wanted(void *u, AudioQueueRef queue, AudioQueueBufferRef b) {
+  if (!sound_left) return;
+  size_t size = sound_left < b->mAudioDataBytesCapacity ? sound_left : b->mAudioDataBytesCapacity;
+  for (size_t got = 0; got < size;) {
+    ssize_t n = read(0, (char *)b->mAudioData + got, size - got);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) exit(OK); /* 404-agent is gone */
+    got += (size_t)n;
+  }
+  b->mAudioDataByteSize = (UInt32)size;
+  OSStatus e = AudioQueueEnqueueBuffer(queue, b, 0, NULL);
+  if (e != noErr) die(UNPLUGGED, [NSString stringWithFormat:@"it stopped playing (error %d)", (int)e]);
+  sound_left -= size;
+  sound_taken++;
+}
+
+static BOOL is_running(AudioQueueRef q) {
+  UInt32 yes = 0, n = sizeof yes;
+  return AudioQueueGetProperty(q, kAudioQueueProperty_IsRunning, &yes, &n) == noErr && yes;
+}
+
+static void play(NSString *name, size_t size) {
+  NSString *uid = audio_uid(name, kAudioObjectPropertyScopeOutput);
+  if (!uid) die(MISSING, [NSString stringWithFormat:@"there's no sound output called %@", name]);
+  if (!(sound_left = size)) return;
+  AudioQueueRef q;
+  OSStatus e = AudioQueueNewOutput(&SOUND, sound_wanted, NULL, NULL, NULL, 0, &q);
+  CFStringRef id = (__bridge CFStringRef)uid;
+  if (e == noErr) e = AudioQueueSetProperty(q, kAudioQueueProperty_CurrentDevice, &id, sizeof id);
+  for (int i = 0; e == noErr && i < 8; i++) {
+    AudioQueueBufferRef b;
+    if ((e = AudioQueueAllocateBuffer(q, RATE / 20 * FRAME, &b)) == noErr) sound_wanted(NULL, q, b);
+  }
+  if (e == noErr) e = AudioQueueStart(q, NULL);
+  if (e != noErr) die(FAILED, [NSString stringWithFormat:@"can't play through %@ (error %d)", name, (int)e]);
+  /* It takes a buffer each time it has played one. */
+  for (int before = -1, still = 0; sound_left; usleep(50000)) {
+    still = sound_taken == before ? still + 1 : 0;
+    before = sound_taken;
+    if (still > 100) die(UNPLUGGED, [NSString stringWithFormat:@"%@ stopped playing", name]);
+  }
+  leave_with_parent();
+  /* Plays what it has, then stops. A short sound can be all in before it has started. */
+  for (int i = 0; i < 40 && !is_running(q); i++) usleep(50000);
+  AudioQueueStop(q, false);
+  for (int i = 0; i < 100; i++) {
+    if (!is_running(q)) return;
+    usleep(50000);
+  }
+  die(UNPLUGGED, [NSString stringWithFormat:@"%@ stopped playing", name]);
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     signal(SIGPIPE, SIG_IGN);
@@ -330,6 +396,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "serial") && argc > 2) serial(argv[2]);
     else if (!strcmp(what, "midi") && argc > 2) midi(@(argv[2]));
     else if (!strcmp(what, "record") && argc > 3) { answer_for_yourself(argv); record(@(argv[2]), atof(argv[3])); }
+    else if (!strcmp(what, "play") && argc > 3) play(@(argv[2]), strtoull(argv[3], NULL, 10));
     else die(FAILED, @"404-agent runs this program to reach the 404's USB ports. Run 404-agent instead.");
   }
   return OK;

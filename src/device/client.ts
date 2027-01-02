@@ -9,10 +9,10 @@ import { attempt, DeviceError, messageOf, type Problem, type WriteRefused } from
 import { CH_CONTROL, CH_FILE, Deframer, encodeMessage, longMessage, shortMessage, type Message } from "../protocol/frame";
 import {
   BEFORE_SAMPLE_WRITE, BRACKET_END, bracketBegin, commitPad, deletePad, DEVICE_ERRORS, emphasisPad, GLOBAL_TARGET, ID_BANK, ID_PAD, movePad, normalizePad,
-  parseDeviceError, parseStatus, prepareImport, previewStart, previewStop, projectSettings, readPadBlock, selectProject, setPadName,
+  isRenderReply, parseDeviceError, parseStatus, prepareImport, previewStart, previewStop, projectSettings, readPadBlock, render, RENDER_BEGIN, RENDER_END, RENDER_PATTERN, renderResult, selectProject, setPadName,
   setParam, setProjectName, STATUS_POLL, truncatePad, type DeviceStatus,
 } from "../protocol/control";
-import { CHUNK, OpenFlags, parseDirEntry, parseReply, parseStat, req, WRITE_BATCH, type DirEntry, type Reply, type Stat } from "../protocol/fileapi";
+import { CHUNK, HOST_ACK, hostReply, Op, OpenFlags, parseDirEntry, parseReply, parseRequest, parseStat, req, WRITE_BATCH, type DirEntry, type Reply, type Stat } from "../protocol/fileapi";
 import { encodeBlock, IMPORT_BLOCK_LEN, isEmpty, parseBlock, sampleBytes, type PadBlock, type SetParam } from "../formats/padblock";
 import { savedSettings } from "../formats/padconf";
 import { projectDir } from "../formats/pads";
@@ -65,10 +65,29 @@ const fail = (message: string) => Effect.fail(new DeviceError({ message }));
 const parse = <A>(f: () => A) => Effect.try({ try: f, catch: (e) => new DeviceError({ message: messageOf(e) }) });
 const u16 = (p: Uint8Array, at: number) => p[at]! | (p[at + 1]! << 8);
 
+/** A file on the host that the unit writes to. It comes back to fill in the header, so it seeks. */
+class HostFile {
+  private data = new Uint8Array(1 << 20);
+  private size = 0;
+  private at = 0;
+  write(b: Uint8Array): number {
+    const end = this.at + b.length;
+    if (end > this.data.length) { const more = new Uint8Array(Math.max(end, this.data.length * 2)); more.set(this.data); this.data = more; }
+    this.data.set(b, this.at);
+    this.at = end;
+    this.size = Math.max(this.size, end);
+    return b.length;
+  }
+  seek(to: number): number { return (this.at = to); }
+  bytes(): Uint8Array { return this.data.slice(0, this.size); }
+}
+
 export class Sp404Client {
   private deframer = new Deframer();
   /** The file exchange under way. */
   private pending: OnFile | null = null;
+  /** The pattern render under way: the file the unit is writing, and what waits for it. */
+  private rendering: { file: HostFile; done: Deferred.Deferred<void, DeviceError> } | null = null;
   /** The last exchange in line, done or not. */
   private line: Deferred.Deferred<void> | null = null;
   private lastSend = 0;
@@ -217,6 +236,7 @@ export class Sp404Client {
   private dispatch(m: Message) {
     if (m.channel === CH_FILE) {
       if (m.short) return; // 7C acks and unsolicited notices
+      if (this.rendering && this.serve(this.rendering.file, m.payload)) return;
       let r: Reply;
       try { r = parseReply(m.payload); } catch { return; }
       if (r.type === "ack") return;
@@ -233,6 +253,11 @@ export class Sp404Client {
         // A bare 1A 00 only acknowledges a project switch. This is the end of one, or of an edit to a sample.
         if (m.payload.length >= 5) { this.loadingUntil = 0; this.loaded = m.payload[1]!; }
         for (const l of this.reloadListeners) l();
+      }
+      const rendered = renderResult(m.payload);
+      if (rendered !== undefined) {
+        if (this.rendering) Deferred.doneUnsafe(this.rendering.done, rendered === 0 ? Effect.void : fail(`the unit couldn't render the pattern (${rendered})`));
+        return;
       }
       const w = this.controlWaiters.findIndex((x) => x.match(m.payload));
       if (w >= 0) {
@@ -491,7 +516,12 @@ export class Sp404Client {
 
   /** Send a control payload and wait for the reply `match` accepts. Takes turns with file requests. */
   control(what: string, payload: number[], match: (p: Uint8Array) => boolean, timeoutMs = this.opts.timeoutMs): Effect.Effect<Uint8Array, DeviceError> {
-    const run = Effect.suspend(() => {
+    return this.inTurn(this.ask(what, payload, match, timeoutMs));
+  }
+
+  /** The same, for something that already has its turn. */
+  private ask(what: string, payload: number[], match: (p: Uint8Array) => boolean, timeoutMs = this.opts.timeoutMs): Effect.Effect<Uint8Array, DeviceError> {
+    return Effect.suspend(() => {
       const waiter: ControlWaiter = { match, reply: Deferred.makeUnsafe() };
       this.controlWaiters.push(waiter);
       return this.sendControl(payload).pipe(
@@ -499,7 +529,43 @@ export class Sp404Client {
         Effect.ensuring(Effect.sync(() => { this.controlWaiters = this.controlWaiters.filter((w) => w !== waiter); })),
       );
     });
-    return this.inTurn(run);
+  }
+
+  /**
+   * Have the unit render a pattern of the current project, and return the WAV. It takes as long as the pattern does
+   * (`ms`), and the unit is silent and busy meanwhile. It stops rendering if it isn't polled, so the poll has to run.
+   */
+  renderPattern(slot: number, ms: number): Effect.Effect<Uint8Array, DeviceError> {
+    return this.inTurn(Effect.suspend(() => {
+      const now = (this.rendering = { file: new HostFile(), done: Deferred.makeUnsafe<void, DeviceError>() });
+      const control = (op: number) => this.ask("a pattern render", render(slot, op), (p) => isRenderReply(p, op));
+      return this.sendControl(bracketBegin(0)).pipe(
+        Effect.andThen(control(RENDER_BEGIN)),
+        Effect.andThen(this.sendControl(render(slot, RENDER_PATTERN))),
+        // Its load on the unit varies, and the file has to come over too.
+        Effect.andThen(this.answer(now.done, ms * 1.5 + 15000, "the unit didn't finish rendering the pattern")),
+        Effect.ensuring(Effect.ignore(control(RENDER_END))),
+        Effect.ensuring(Effect.ignore(this.sendControl(BRACKET_END))),
+        Effect.ensuring(Effect.sync(() => { this.rendering = null; })),
+        Effect.map(() => now.file.bytes()),
+      );
+    }));
+  }
+
+  /** Give up on the render under way, if there is one. */
+  stopRender(): boolean {
+    if (!this.rendering) return false;
+    Deferred.doneUnsafe(this.rendering.done, fail("stopped before it played"));
+    return true;
+  }
+
+  /** Do what the unit asks of the file it writes here. False if this isn't a request. */
+  private serve(file: HostFile, payload: Uint8Array): boolean {
+    let r;
+    try { r = parseRequest(payload); } catch { return false; }
+    const result = r.op === Op.Write ? file.write(r.tail.subarray(0, r.second)) : r.op === Op.Seek ? file.seek(r.second) : -1;
+    Effect.runFork(Effect.ignore(Effect.andThen(this.send(shortMessage(CH_FILE, HOST_ACK)), this.send(longMessage(CH_FILE, hostReply(result))))));
+    return true;
   }
 
   /** Run an edit and fail if the unit pushes an error for it (it acknowledges failed edits with 0). */

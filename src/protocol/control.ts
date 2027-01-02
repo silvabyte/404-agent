@@ -68,6 +68,16 @@ export const previewStop = (pad: number) => [0x8f, ...u16(pad), 0x00];
 export const bracketBegin = (kind: number) => [0xfb, ...u16(kind)];
 export const BRACKET_END = [0xfc, 0x00, 0x00];
 
+/**
+ * The unit plays a pattern to itself, silently and in real time, and writes a WAV of it to a file the host serves
+ * (SparkyMK2 docs/re/04-patterns.md, "Bounce"). It's the only way to have its sequencer play from here, and so to get a pattern's pitches.
+ */
+export const RENDER_BEGIN = 1000, RENDER_END = 1001, RENDER_PATTERN = 1003;
+export const render = (slot: number, op: number) => [0xb8, ...u16(slot), ...u16(op), 0, 0];
+export const isRenderReply = (p: Uint8Array, op: number) => p[0] === 0x38 && p.length >= 5 && (p[3]! | (p[4]! << 8)) === op;
+/** `39 slot op handle result`, when it's done: the result, 0 if it worked. */
+export const renderResult = (p: Uint8Array): number | undefined => (p[0] === 0x39 && p.length >= 9 ? p[7]! | (p[8]! << 8) : undefined);
+
 /** Global parameters: the selected bank and pad. */
 export const ID_BANK = 0x00, ID_PAD = 0x01;
 

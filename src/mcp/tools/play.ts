@@ -6,7 +6,7 @@ import { notes } from "../../formats/pattern";
 import type { MidiOut } from "../../live/session";
 import { hasPitches, resolvePattern } from "../playing";
 import { Hits, padIndex, PadLabel, PatternSource, PLAYS } from "../schemas";
-import { fail, ok, type Kit } from "../tool";
+import { fail, ok, waitAWhile, type Kit } from "../tool";
 
 // One flat object rather than a union: some model providers reject oneOf/const in tool schemas.
 const MIDI_FIELDS = {
@@ -33,7 +33,7 @@ function toMidiOut(m: MidiIn): Effect.Effect<MidiOut, Problem> {
   return missing.length ? problem(`${m.type} needs ${missing.join(", ")}`) : Effect.succeed(m as MidiOut);
 }
 
-const PITCHES = "Pads played from here sound at their own pitch, so its melody plays on one note. The unit plays the pitches when it plays the pattern itself";
+const VIA = "The unit rendered it with its pitches, and it plays through its USB input. If they hear nothing: UTILITY > SYSTEM > MIDI > MIDI EXT SRC has to be GATE or TOGGLE, and EXT SOURCE off before it plays";
 
 export function playTools(kit: Kit) {
   const { session, tool } = kit;
@@ -51,7 +51,8 @@ export function playTools(kit: Kit) {
     title: "Play a pattern",
     description:
       "Play a pattern on the unit in the background: a grid, step notes, a slot on the unit, or a local .BIN file. " +
-      "For a drill, add a click (clickPad, countIn) and muted: true so the person plays along; compare_playing then times them against the click. Stop with stop_playback. Writes nothing.",
+      "For a drill, add a click (clickPad, countIn) and muted: true so the person plays along; compare_playing then times them against the click. Stop with stop_playback. Writes nothing. " +
+      "Pitches play from a slot only. The unit renders those first, silently, for as long as the pattern lasts.",
     inputSchema: z.object({
       ...PatternSource,
       bpm: z.number().min(30).max(300).optional().describe("Default: the tempo set on the unit"),
@@ -62,16 +63,24 @@ export function playTools(kit: Kit) {
       muted: z.boolean().optional().describe("Leave the pattern's notes out, so the person plays them"),
     }),
     annotations: PLAYS,
-  }, function* (a) {
+  }, function* (a, ctx) {
     if ((a.click || a.countIn) && !a.clickPad) return fail("click and countIn need clickPad");
     if (a.muted && (!a.clickPad || (a.countIn === 0 && !a.click))) return fail("muted needs a click to play along with: clickPad, and countIn or click");
     yield* session.ensure();
     const { p, what, dropped, project } = yield* resolvePattern(kit, a);
-    const bpm = a.bpm ?? (yield* session.view.tempoNow(project))?.bpm ?? 90;
     const loops = a.loops ?? 2;
     const clickPad = a.clickPad === undefined ? undefined : yield* padIndex(a.clickPad);
     const countIn = clickPad === undefined ? 0 : (a.countIn ?? 1);
-    const len = yield* session.play(p, bpm, loops, what, { clickPad, countIn, click: a.click, muted: a.muted });
+    const click = { clickPad, countIn, click: a.click, muted: a.muted }, pitched = hasPitches(p) && !a.muted;
+    if (pitched && (a.slot === undefined || a.notes || a.grid !== undefined || project === undefined)) {
+      return fail("This has pitches, and only the unit can play those, from a slot. write_pattern it to a free slot, then play_pattern with that slot. undo takes it off again");
+    }
+    const { bpm, ...len } = pitched
+      ? yield* session.playSlot(p, { project1: project!, slot: yield* padIndex(a.slot!), bpm: a.bpm, loops, what, click, meanwhile: (ms) => waitAWhile(ms, ctx, "the unit is rendering it") })
+      : yield* Effect.gen(function* () {
+        const at = a.bpm ?? (yield* session.view.tempoNow(project))?.bpm ?? 90;
+        return { ...(yield* session.play(p, at, loops, what, click)), bpm: at };
+      });
     const s1 = (ms: number) => Math.round(ms / 100) / 10;
     const clickOnly = clickPad !== undefined && (a.muted || !notes(p).length);
     const listenFor = Math.min(50, Math.ceil(Math.round(len.totalMs) / 1000) + 1);
@@ -82,7 +91,7 @@ export function playTools(kit: Kit) {
       seconds: s1(len.totalMs),
       ...(countIn ? { countInSeconds: s1(len.countInMs) } : {}),
       ...(dropped ? { droppedNotes: dropped } : {}),
-      ...(hasPitches(p) && !a.muted ? { pitches: PITCHES } : {}),
+      ...(pitched ? { pitches: VIA } : {}),
       ...(clickPad === undefined ? {} : notes(p).length
         ? { next: `To score the take: compare_playing with listenSeconds ${listenFor}` }
         : { next: `To time playing over it: analyze_playing with listenSeconds ${listenFor}` }),

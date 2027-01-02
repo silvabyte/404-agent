@@ -9,7 +9,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Scope, Semaphore } from "effect";
-import { attempt, DeviceError, DeviceUnavailable, messageOf, Problem, type UnitError } from "../errors";
+import { attempt, DeviceError, DeviceUnavailable, messageOf, problem, Problem, type UnitError } from "../errors";
 import type { PadHit, Sp404Client } from "../device/client";
 import type { FakeSp404 } from "../device/fake";
 import { grooveReport, timing, transcribe, type GrooveReport, type Reference } from "../analysis/groove";
@@ -17,10 +17,10 @@ import { compareToTarget, type DrillReport } from "../analysis/drill";
 import { patternToSteps } from "../formats/steps";
 import { patternToSmf } from "../formats/smf";
 import { BANKS, padLabel, parsePadLabel, patternFileName, projectDir } from "../formats/pads";
-import { serializePattern, type Pattern } from "../formats/pattern";
+import { info, serializePattern, type Pattern } from "../formats/pattern";
 import { audition, auditionLength, type ClickOptions } from "../midi/audition";
 import type { MidiPort } from "../midi/io";
-import { noteToPad, padToNote } from "../midi/map";
+import { extSourceNote, noteToPad, padToNote } from "../midi/map";
 import { MidiParser, noteOff, noteOn } from "../midi/parse";
 import { EventLog, type LiveEvent, type LiveEventBody } from "./events";
 import { History, type ChangeInfo } from "../history/history";
@@ -31,8 +31,9 @@ import { describeBlock, diffBlocks, isEmpty, newSampleBlock, planEdit, type PadB
 import { planSettings, setTempoHeard, tempoHeard, type SettingsEdit } from "../formats/project";
 import { GLOBAL_TARGET } from "../protocol/control";
 import { assertWritable, normalizeToolPath } from "../device/safety";
+import { PLAY_LEAD_MS, unitPlayer } from "../audio/play";
 import { recordUnit } from "../audio/record";
-import { frames as pcmFrames, pcmToSmp, type Pcm } from "../audio/pcm";
+import { frames as pcmFrames, parseWav, pcmToSmp, type Pcm } from "../audio/pcm";
 import { changeInstruments, linkedPads, readInstruments, type InstrumentSettings } from "../doomos/unit";
 import type { Binding } from "../formats/bindings";
 import { describeInstrumentOn } from "../doomos/instruments";
@@ -83,6 +84,16 @@ interface Playback { fiber: Fiber.Fiber<void>; what: string; grid: PlayedGrid }
 /** The open unit and everything running on it. Closing `scope` closes both ports. */
 interface Open<T> { value: T; scope: Scope.Closeable }
 
+/** A pattern is played only once the unit has rendered it, and nobody waits for longer than this. */
+const LONGEST_RENDER_MS = 45_000;
+
+/** A pattern in a slot, and how to play it. `bpm`: without one, what's set for it. */
+interface PlaySlot {
+  project1: number; slot: number; bpm?: number; loops: number; what: string; click?: Omit<ClickOptions, "onStart">;
+  /** Something to do while the unit renders it, which takes about `ms`. */
+  meanwhile?: (ms: number) => Effect.Effect<void>;
+}
+
 /** Recording takes a moment to start, so what's played for it waits this long. */
 const HEAR_LEAD_MS = 500;
 /** How often to look for a unit that isn't there, and the least time between two tries at opening it. */
@@ -113,6 +124,8 @@ export class LiveSession {
   private clockStart: number | undefined;
   private lastSel: { project: number; bank: number } | null = null;
   private playback: Playback | null = null;
+  /** The pattern being rendered to play it, if there is one. */
+  private rendering: { stopped: boolean; fiber?: Fiber.Fiber<unknown, unknown> } | null = null;
   /** Starting one playback at a time: two at once could both stop the old one and leave one unstoppable. */
   private starting = Semaphore.makeUnsafe(1);
   /** Notes still to be let go of, a moment after trigger. */
@@ -535,18 +548,85 @@ export class LiveSession {
     }));
   }
 
-  /** Start playing a pattern on the unit in the background. Replaces whatever is playing. */
+  /**
+   * Start playing a pattern on the unit in the background, a note at a time over MIDI. Replaces whatever is playing. The unit
+   * takes no pitch with a pad's note, so this is for patterns without pitches: playSlot plays the others.
+   */
   play(p: Pattern, bpm: number, loops: number, what: string, click: Omit<ClickOptions, "onStart"> = {}): Effect.Effect<{ countInMs: number; totalMs: number }, UnitError> {
     return this.starting.withPermit(Effect.gen({ self: this }, function* () {
       yield* this.ensure();
       const port = yield* this.requireMidi();
       yield* this.stop();
+      return yield* this.startPlaying(p, bpm, loops, what, click, (clicks) => audition(port, p, bpm, loops, this.opts.midiMap, clicks));
+    }));
+  }
+
+  /**
+   * Play a pattern from a slot with its pitches. Nothing starts the unit's sequencer from outside, and pads take no pitch
+   * over MIDI, but the unit renders a pattern on request. So have it do that, then play the sound through the unit's USB
+   * input. That takes as long as the pattern first. Returns the tempo it really rendered it at.
+   */
+  playSlot(p: Pattern, o: PlaySlot): Effect.Effect<{ countInMs: number; totalMs: number; bpm: number }, UnitError> {
+    return this.starting.withPermit(Effect.gen({ self: this }, function* () {
+      yield* this.ensure();
+      const port = yield* this.requireMidi(), { loops, what, click = {} } = o;
+      const player = yield* this.fake ? Effect.succeed(this.fake.play) : unitPlayer;
+      yield* this.stop();
+      const sound = yield* this.renderSlot(p, o);
+      const { bars, beatsPerBar } = info(p);
+      const bpm = Math.round((bars * beatsPerBar * 60 * sound.rate * 100) / pcmFrames(sound)) / 100;
+      const [ch, note] = extSourceNote(this.opts.midiMap), open = this.send(port, noteOn(ch, note, 127)), shut = this.send(port, noteOff(ch, note));
+      const silenceMs = click.clickPad === undefined ? 0 : auditionLength(p, bpm, loops, click.countIn).countInMs;
+      const len = yield* this.startPlaying(p, bpm, loops, what, click, (clicks) => Effect.acquireUseRelease(
+        open,
+        () => Effect.all([player({ sound, times: loops, silenceMs }), Effect.andThen(Effect.sleep(PLAY_LEAD_MS), audition(port, p, bpm, loops, this.opts.midiMap, { ...clicks, muted: true }))], { concurrency: "unbounded", discard: true }),
+        // The unit can be set to switch with each note, not to follow it. A note on and off ends with it off either way.
+        () => Effect.ignore(Effect.andThen(open, shut)),
+      ));
+      return { ...len, bpm };
+    }));
+  }
+
+  /** The sound of a pattern played once by the unit. */
+  private renderSlot(p: Pattern, { project1, slot, bpm, meanwhile }: PlaySlot): Effect.Effect<Pcm, UnitError> {
+    return Effect.gen({ self: this }, function* () {
+      const { bars, beatsPerBar } = info(p), bank = slot >> 4;
+      const set = tempoHeard(yield* (yield* this.requireClient()).projectSettings(project1), bank).bpm;
+      const ms = (bars * beatsPerBar * 60000) / (bpm ?? set);
+      if (ms > LONGEST_RENDER_MS) return yield* new Problem({ message: `this pattern has pitches and is ${Math.round(ms / 1000)} s long. The unit has to play it to itself first, which works up to ${LONGEST_RENDER_MS / 1000} s. The person can play it on the unit` });
+      const now: NonNullable<LiveSession["rendering"]> = (this.rendering = { stopped: false });
+      const wav = (c: Sp404Client) => Effect.suspend((): Effect.Effect<Uint8Array, UnitError> => (now.stopped ? problem("stopped before it played") : c.renderPattern(slot, ms)));
+      const atTempo = (to: number) => Effect.map(
+        // It ends with the tempo put back, so there's nothing to undo. Unless that fails: then this is a change like any other.
+        this.change(`play a pattern at ${to} BPM`, [projectKey(project1)], this.inProject(project1, (c) => Effect.gen(function* () {
+          const cur = yield* c.projectSettings(project1);
+          const tempo = (t: number) => Effect.flatMap(attempt(() => planSettings(cur, setTempoHeard(cur, bank, t, {}))), (plan) => c.setParams(GLOBAL_TARGET, plan.params));
+          return yield* Effect.acquireUseRelease(tempo(to), () => wav(c), () => tempo(tempoHeard(cur, bank).bpm));
+        }))),
+        (r) => r.result,
+      );
+      // On its own, because it runs to its end: whoever gives up on it stops it first.
+      const render = yield* Effect.forkDetach(bpm === undefined || bpm === set ? this.changingUnit([], this.inProject(project1, wav)) : atTempo(bpm));
+      now.fiber = render;
+      const done = Fiber.join(render).pipe(
+        Effect.onInterrupt(() => this.stopRendering()),
+        Effect.ensuring(Effect.sync(() => { this.rendering = null; })),
+      );
+      const file = yield* meanwhile ? Effect.raceFirst(done, Effect.andThen(meanwhile(ms), Effect.never)) : done;
+      if (now.stopped) return yield* problem("stopped before it played");
+      return yield* attempt(() => parseWav(file)).pipe(Effect.mapError((e) => new Problem({ message: `can't read what the unit rendered: ${e.message}` })));
+    });
+  }
+
+  /** Run a playback in the background, and keep track of it. */
+  private startPlaying(p: Pattern, bpm: number, loops: number, what: string, click: Omit<ClickOptions, "onStart">, sounding: (click: ClickOptions) => Effect.Effect<void, UnitError>): Effect.Effect<{ countInMs: number; totalMs: number }> {
+    return Effect.gen({ self: this }, function* () {
       const len = auditionLength(p, bpm, loops, click.clickPad === undefined ? 0 : click.countIn);
       const grid: PlayedGrid = { bpm, fromMs: Date.now(), stepZeroMs: Date.now() + len.countInMs, toMs: Date.now() + len.totalMs, click: click.clickPad !== undefined,
         // What the person hears through the take: the click, or the pattern itself after a count-in.
         against: click.clickPad !== undefined && (click.muted || click.click) ? "the click" : "the demo" };
       this.played = grid;
-      const run = audition(port, p, bpm, loops, this.opts.midiMap, {
+      const run = sounding({
         ...click,
         onStart: (stepZeroMs) => { grid.stepZeroMs = stepZeroMs; grid.fromMs = stepZeroMs - len.countInMs; grid.toMs = grid.fromMs + len.totalMs; },
       }).pipe(
@@ -561,7 +641,7 @@ export class LiveSession {
       this.playback = { fiber: yield* Effect.forkDetach(run), what, grid };
       this.events.push({ type: "agent", action: "playback-started", detail: { what, bpm, loops, ...click } });
       return len;
-    }));
+    });
   }
 
   /** A click take from play_pattern that is still going, if there is one. */
@@ -578,10 +658,21 @@ export class LiveSession {
     return Effect.suspend(() => (this.playback ? Effect.asVoid(Fiber.await(this.playback.fiber)) : Effect.void));
   }
 
+  /** Done once the unit has stopped, and is back as it was. */
+  private stopRendering(): Effect.Effect<boolean> {
+    return Effect.suspend(() => {
+      const now = this.rendering;
+      if (!now) return Effect.succeed(false);
+      now.stopped = true;
+      this.client?.stopRender();
+      return Effect.as(now.fiber ? Fiber.await(now.fiber) : Effect.void, true);
+    });
+  }
+
   stop(): Effect.Effect<boolean> {
     return Effect.uninterruptible(Effect.gen({ self: this }, function* () {
-      const pb = this.playback;
-      if (!pb) return false;
+      const rendering = yield* this.stopRendering(), pb = this.playback;
+      if (!pb) return rendering;
       this.playback = null;
       yield* Fiber.interrupt(pb.fiber);
       // Stopped early: the grid only holds up to here.
@@ -913,6 +1004,7 @@ export class LiveSession {
       this.keeper?.interruptUnsafe();
       this.keeper = null;
       if (this.connecting) yield* Deferred.await(this.connecting);
+      yield* this.stopRendering();
       yield* this.history.settled();
       yield* this.ports.withPermit(Effect.gen({ self: this }, function* () {
         this.fake?.stopPlayer();

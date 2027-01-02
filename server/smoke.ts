@@ -12,7 +12,8 @@ import { bearerAccount, toBase64Url } from "../src/server/signing";
 const server = (process.argv[2] ?? "https://mcp.404agent.dev").replace(/\/$/, "");
 const CLI = resolve(import.meta.dir, "../src/cli.ts");
 const home = mkdtempSync(join(tmpdir(), "404-agent-smoke-"));
-const env = { ...process.env, SP404_AGENT_HOME: home, SP404_SERVER: server, SP404_AGENT_TEST: "1" };
+// XDG_CONFIG_HOME: so that it can't touch the real background link of whoever runs this.
+const env = { ...process.env, XDG_CONFIG_HOME: home, SP404_AGENT_HOME: home, SP404_SERVER: server, SP404_AGENT_TEST: "1" };
 const mark = marks(true);
 
 const ok = (what: string, pass: unknown, detail: unknown = "") => {
